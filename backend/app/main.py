@@ -5,8 +5,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.agents import router as agents_router
 from app.api.auth import router as auth_router
 from app.api.deps import bootstrap_owner_user
+from app.api.projects import router as projects_router
 from app.core.config import Settings, get_settings
 from app.core.security import SecretVault, SessionManager
 from app.infrastructure.db.session import (
@@ -62,6 +64,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         }
 
     app.include_router(auth_router)
+    app.include_router(projects_router)
+    app.include_router(agents_router)
     return app
 
 

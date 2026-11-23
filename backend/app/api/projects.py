@@ -1,0 +1,251 @@
+from __future__ import annotations
+
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_user, get_db_session, get_secret_vault
+from app.core.security import SecretVault
+from app.infrastructure.db.models import Project, ProviderConnection, SecretCredential, User
+
+router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = ""
+
+
+class ProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = None
+    status: str | None = None
+
+
+class ProjectOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class SecretCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kind: str = Field(default="api_key", max_length=64)
+    value: str = Field(min_length=1)
+
+
+class SecretOut(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    kind: str
+    created_at: datetime
+
+
+class ProviderCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    provider_type: str = Field(default="openai_compatible", max_length=64)
+    base_url: str = Field(min_length=1, max_length=512)
+    credential_id: str | None = None
+
+
+class ProviderOut(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    provider_type: str
+    base_url: str
+    credential_id: str | None
+    is_enabled: bool
+
+
+async def get_owned_project(
+    project_id: str,
+    current_user: User,
+    session: AsyncSession,
+) -> Project:
+    project = await session.get(Project, project_id)
+    if not project or project.owner_user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proyecto no encontrado")
+    return project
+
+
+@router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
+async def create_project(
+    payload: ProjectCreate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ProjectOut:
+    project = Project(
+        owner_user_id=current_user.id,
+        name=payload.name.strip(),
+        description=payload.description.strip(),
+    )
+    session.add(project)
+    await session.commit()
+    await session.refresh(project)
+    return ProjectOut.model_validate(project, from_attributes=True)
+
+
+@router.get("", response_model=list[ProjectOut])
+async def list_projects(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[ProjectOut]:
+    stmt = (
+        select(Project)
+        .where(Project.owner_user_id == current_user.id)
+        .order_by(Project.created_at.desc())
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return [ProjectOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.get("/{project_id}", response_model=ProjectOut)
+async def get_project(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ProjectOut:
+    project = await get_owned_project(project_id, current_user, session)
+    return ProjectOut.model_validate(project, from_attributes=True)
+
+
+@router.patch("/{project_id}", response_model=ProjectOut)
+async def update_project(
+    project_id: str,
+    payload: ProjectUpdate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ProjectOut:
+    project = await get_owned_project(project_id, current_user, session)
+    if payload.name is not None:
+        project.name = payload.name.strip()
+    if payload.description is not None:
+        project.description = payload.description.strip()
+    if payload.status is not None:
+        project.status = payload.status
+    await session.commit()
+    await session.refresh(project)
+    return ProjectOut.model_validate(project, from_attributes=True)
+
+
+@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_project(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    project = await get_owned_project(project_id, current_user, session)
+    await session.delete(project)
+    await session.commit()
+
+
+@router.post(
+    "/{project_id}/secrets",
+    response_model=SecretOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_secret(
+    project_id: str,
+    payload: SecretCreate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    vault: SecretVault = Depends(get_secret_vault),
+) -> SecretOut:
+    await get_owned_project(project_id, current_user, session)
+    secret = SecretCredential(
+        project_id=project_id,
+        name=payload.name.strip(),
+        kind=payload.kind,
+        encrypted_value=vault.encrypt(payload.value),
+    )
+    session.add(secret)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ya existe una credencial con ese nombre en el proyecto",
+        ) from exc
+    await session.refresh(secret)
+    return SecretOut.model_validate(secret, from_attributes=True)
+
+
+@router.get("/{project_id}/secrets", response_model=list[SecretOut])
+async def list_secrets(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[SecretOut]:
+    await get_owned_project(project_id, current_user, session)
+    stmt = (
+        select(SecretCredential)
+        .where(SecretCredential.project_id == project_id)
+        .order_by(SecretCredential.created_at.desc())
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return [SecretOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.post(
+    "/{project_id}/providers",
+    response_model=ProviderOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_provider(
+    project_id: str,
+    payload: ProviderCreate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ProviderOut:
+    await get_owned_project(project_id, current_user, session)
+    if payload.credential_id:
+        cred = await session.get(SecretCredential, payload.credential_id)
+        if not cred or cred.project_id != project_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Credencial inválida para este proyecto",
+            )
+    provider = ProviderConnection(
+        project_id=project_id,
+        name=payload.name.strip(),
+        provider_type=payload.provider_type,
+        base_url=payload.base_url.strip(),
+        credential_id=payload.credential_id,
+    )
+    session.add(provider)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ya existe un proveedor con ese nombre en el proyecto",
+        ) from exc
+    await session.refresh(provider)
+    return ProviderOut.model_validate(provider, from_attributes=True)
+
+
+@router.get("/{project_id}/providers", response_model=list[ProviderOut])
+async def list_providers(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[ProviderOut]:
+    await get_owned_project(project_id, current_user, session)
+    stmt = (
+        select(ProviderConnection)
+        .where(ProviderConnection.project_id == project_id)
+        .order_by(ProviderConnection.created_at.desc())
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return [ProviderOut.model_validate(r, from_attributes=True) for r in rows]
