@@ -97,6 +97,12 @@ async def _orchestrator_delegate_placeholder(
     raise RuntimeError("orchestrator.delegate_task debe ejecutarse a través de AgentRuntime")
 
 
+async def _runtime_internal_placeholder(
+    args: dict[str, Any], settings: Settings
+) -> dict[str, Any]:
+    raise RuntimeError("Esta herramienta interna debe ejecutarse a través de AgentRuntime")
+
+
 def build_default_tool_registry() -> dict[str, ToolSpec]:
     specs = [
         ToolSpec(
@@ -121,6 +127,61 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
                 "required": ["target_agent_slug", "objective"],
             },
             handler=_orchestrator_delegate_placeholder,
+        ),
+        ToolSpec(
+            tool_name="task",
+            action_name="request_human_input",
+            description=(
+                "Pausa la corrida y solicita información o decisión al usuario "
+                "en la bandeja de tareas pendientes."
+            ),
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "question": {"type": "string"},
+                    "priority": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "urgent"],
+                    },
+                },
+                "required": ["title", "question"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="board",
+            action_name="post_note",
+            description=(
+                "Publica una nota informativa (finding, decision, blocker, progress) "
+                "en el tablero compartido del proyecto."
+            ),
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["finding", "decision", "blocker", "progress"],
+                    },
+                    "title": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["kind", "title", "content"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="board",
+            action_name="list_notes",
+            description="Consulta las notas recientes del tablero del proyecto (solo lectura).",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {"limit": {"type": "integer"}},
+            },
+            handler=_runtime_internal_placeholder,
         ),
         ToolSpec(
             tool_name="sandbox",

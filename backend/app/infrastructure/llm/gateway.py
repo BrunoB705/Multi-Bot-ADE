@@ -37,6 +37,7 @@ class ModelGateway(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         timeout_seconds: float = 60.0,
+        extra_headers: dict[str, str] | None = None,
     ) -> ModelResponse: ...
 
 
@@ -64,6 +65,7 @@ class OpenAICompatibleAdapter:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         timeout_seconds: float = 60.0,
+        extra_headers: dict[str, str] | None = None,
     ) -> ModelResponse:
         kwargs: dict[str, Any] = {
             "model": model_id,
@@ -72,6 +74,8 @@ class OpenAICompatibleAdapter:
         }
         if tools:
             kwargs["tools"] = tools
+        if extra_headers:
+            kwargs["extra_headers"] = extra_headers
 
         try:
             completion = await self._client.chat.completions.create(**kwargs)
@@ -121,6 +125,7 @@ class DeterministicMockAdapter:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         timeout_seconds: float = 60.0,
+        extra_headers: dict[str, str] | None = None,
     ) -> ModelResponse:
         if self._queue:
             resp = self._queue.pop(0)

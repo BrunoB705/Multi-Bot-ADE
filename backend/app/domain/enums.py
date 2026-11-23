@@ -93,6 +93,37 @@ class JobStatus(StrEnum):
     DEAD = "dead"
 
 
+class TaskType(StrEnum):
+    NORMAL = "normal"
+    HUMAN_INPUT_REQUEST = "human_input_request"
+    APPROVAL_LINK = "approval_link"
+
+
+class TaskStatus(StrEnum):
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    AWAITING_INPUT = "awaiting_input"
+    AWAITING_APPROVAL = "awaiting_approval"
+    DONE = "done"
+    BLOCKED = "blocked"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class TaskPriority(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    URGENT = "urgent"
+
+
+class BoardNoteKind(StrEnum):
+    FINDING = "finding"
+    DECISION = "decision"
+    BLOCKER = "blocker"
+    PROGRESS = "progress"
+
+
 VALID_RUN_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     RunStatus.QUEUED: {RunStatus.RUNNING, RunStatus.CANCELLED},
     RunStatus.RUNNING: {

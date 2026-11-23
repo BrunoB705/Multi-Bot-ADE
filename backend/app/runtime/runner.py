@@ -10,12 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.security import SecretVault, redact_structure, redact_text
 from app.domain.enums import (
+    BoardNoteKind,
     MessageSenderType,
     MessageType,
     PermissionPolicy,
     RiskLevel,
     RunStatus,
     RunTriggerType,
+    TaskPriority,
+    TaskStatus,
+    TaskType,
     ToolExecutionStatus,
 )
 from app.infrastructure.db.base import utcnow
@@ -23,10 +27,12 @@ from app.infrastructure.db.models import (
     AgentMemoryEntry,
     AgentProfile,
     AgentRun,
+    BoardNote,
     ExecutionEvent,
     Message,
     ProviderConnection,
     SecretCredential,
+    Task,
     ToolExecution,
     ToolPermission,
 )
@@ -90,15 +96,32 @@ class AgentRuntime:
         self,
         session: AsyncSession,
         agent: AgentProfile,
-    ) -> ModelGateway:
+        run: AgentRun,
+    ) -> tuple[ModelGateway, dict[str, str] | None]:
+        extra_headers: dict[str, str] = {}
+        explicit_session = (agent.config_json or {}).get("x_opencode_session")
+        if isinstance(explicit_session, str) and explicit_session.strip():
+            extra_headers["x-opencode-session"] = explicit_session.strip()
+
         if self._model_gateway_override is not None:
-            return self._model_gateway_override
+            if not extra_headers and (agent.config_json or {}).get("send_opencode_session"):
+                extra_headers["x-opencode-session"] = f"ade-{run.conversation_id or run.id}"
+            return self._model_gateway_override, (extra_headers or None)
+
         if agent.provider_connection_id is None:
-            return DeterministicMockAdapter()
+            return DeterministicMockAdapter(), (extra_headers or None)
 
         provider = await session.get(ProviderConnection, agent.provider_connection_id)
         if not provider or not provider.is_enabled:
-            return DeterministicMockAdapter()
+            return DeterministicMockAdapter(), (extra_headers or None)
+
+        is_opencode = (
+            provider.provider_type == "opencode"
+            or "opencode" in provider.name.lower()
+            or bool((agent.config_json or {}).get("send_opencode_session"))
+        )
+        if is_opencode and "x-opencode-session" not in extra_headers:
+            extra_headers["x-opencode-session"] = f"ade-{run.conversation_id or run.id}"
 
         api_key: str | None = None
         if provider.credential_id:
@@ -106,10 +129,13 @@ class AgentRuntime:
             if cred:
                 api_key = self._vault.decrypt(cred.encrypted_value)
 
-        return OpenAICompatibleAdapter(
-            base_url=provider.base_url,
-            api_key=api_key,
-            provider_name=provider.name,
+        return (
+            OpenAICompatibleAdapter(
+                base_url=provider.base_url,
+                api_key=api_key,
+                provider_name=provider.name,
+            ),
+            (extra_headers or None),
         )
 
     async def _build_initial_messages(
@@ -412,6 +438,234 @@ class AgentRuntime:
         await session.commit()
         return True, ""
 
+    async def _check_internal_permission(
+        self,
+        session: AsyncSession,
+        *,
+        run: AgentRun,
+        agent: AgentProfile,
+        tool_name: str,
+        action_name: str,
+        idempotency_key: str,
+        risk_level: RiskLevel,
+        redacted_args: dict[str, Any],
+    ) -> tuple[bool, str]:
+        perm = (
+            await session.execute(
+                select(ToolPermission).where(
+                    ToolPermission.project_id == run.project_id,
+                    ToolPermission.agent_id == agent.id,
+                    ToolPermission.tool_name == tool_name,
+                    ToolPermission.action_name == action_name,
+                )
+            )
+        ).scalar_one_or_none()
+        if perm is None or perm.policy == PermissionPolicy.DENY.value:
+            err = f"Permiso denegado para {tool_name}.{action_name}"
+            session.add(
+                ToolExecution(
+                    project_id=run.project_id,
+                    run_id=run.id,
+                    agent_id=agent.id,
+                    tool_name=tool_name,
+                    action_name=action_name,
+                    idempotency_key=idempotency_key,
+                    risk_level=risk_level.value,
+                    status=ToolExecutionStatus.PERMISSION_DENIED.value,
+                    redacted_args_json=redacted_args,
+                    error_message=err,
+                )
+            )
+            await session.flush()
+            return False, json.dumps(
+                {"status": "permission_denied", "error": err}, ensure_ascii=False
+            )
+        return True, ""
+
+    async def _handle_human_input_tool_call(
+        self,
+        session: AsyncSession,
+        *,
+        run: AgentRun,
+        agent: AgentProfile,
+        tool_call_id: str,
+        arguments: dict[str, Any],
+        messages: list[dict[str, Any]],
+    ) -> tuple[bool, str]:
+        idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}"
+        redacted_args = redact_structure(arguments)
+        ok, denied_json = await self._check_internal_permission(
+            session,
+            run=run,
+            agent=agent,
+            tool_name="task",
+            action_name="request_human_input",
+            idempotency_key=idempotency_key,
+            risk_level=RiskLevel.MEDIUM,
+            redacted_args=redacted_args,
+        )
+        if not ok:
+            return False, denied_json
+
+        title = str(arguments.get("title", "")).strip()[:200]
+        question = str(arguments.get("question", "")).strip()[:4000]
+        if not title or not question:
+            return False, json.dumps(
+                {"status": "failed", "error": "title y question son obligatorios"},
+                ensure_ascii=False,
+            )
+        raw_priority = str(arguments.get("priority", TaskPriority.MEDIUM.value)).lower()
+        priority = (
+            raw_priority
+            if raw_priority in {p.value for p in TaskPriority}
+            else TaskPriority.MEDIUM.value
+        )
+
+        task = Task(
+            project_id=run.project_id,
+            title=title,
+            description=question,
+            task_type=TaskType.HUMAN_INPUT_REQUEST.value,
+            status=TaskStatus.AWAITING_INPUT.value,
+            priority=priority,
+            assigned_agent_id=agent.id,
+            run_id=run.id,
+            conversation_id=run.conversation_id,
+            created_by_type="agent",
+            created_by_id=agent.id,
+            requires_human=True,
+            question_prompt=question,
+        )
+        session.add(task)
+        await session.flush()
+
+        session.add(
+            ToolExecution(
+                project_id=run.project_id,
+                run_id=run.id,
+                agent_id=agent.id,
+                tool_name="task",
+                action_name="request_human_input",
+                idempotency_key=idempotency_key,
+                risk_level=RiskLevel.MEDIUM.value,
+                status=ToolExecutionStatus.SUCCEEDED.value,
+                redacted_args_json=redacted_args,
+                result_json={"task_id": task.id},
+            )
+        )
+        run.status = RunStatus.AWAITING_INPUT.value
+        run.checkpoint_json = {
+            "messages": messages,
+            "pending_human_input": {
+                "task_id": task.id,
+                "tool_call_id": tool_call_id,
+            },
+        }
+        await self._emit_event(
+            session,
+            run,
+            "input_requested",
+            {"task_id": task.id, "title": title},
+        )
+        await session.commit()
+        return True, ""
+
+    async def _handle_board_tool_call(
+        self,
+        session: AsyncSession,
+        *,
+        run: AgentRun,
+        agent: AgentProfile,
+        tool_call_id: str,
+        action_name: str,
+        arguments: dict[str, Any],
+    ) -> str:
+        idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}"
+        redacted_args = redact_structure(arguments)
+        risk = RiskLevel.LOW if action_name == "list_notes" else RiskLevel.MEDIUM
+        ok, denied_json = await self._check_internal_permission(
+            session,
+            run=run,
+            agent=agent,
+            tool_name="board",
+            action_name=action_name,
+            idempotency_key=idempotency_key,
+            risk_level=risk,
+            redacted_args=redacted_args,
+        )
+        if not ok:
+            return denied_json
+
+        if action_name == "post_note":
+            raw_kind = str(arguments.get("kind", BoardNoteKind.PROGRESS.value)).lower()
+            kind = (
+                raw_kind
+                if raw_kind in {k.value for k in BoardNoteKind}
+                else BoardNoteKind.PROGRESS.value
+            )
+            title = str(arguments.get("title", "")).strip()[:200]
+            content = str(arguments.get("content", "")).strip()[:12000]
+            if not title or not content:
+                return json.dumps(
+                    {"status": "failed", "error": "title y content son obligatorios"},
+                    ensure_ascii=False,
+                )
+            note = BoardNote(
+                project_id=run.project_id,
+                kind=kind,
+                title=title,
+                content=content,
+                author_type="agent",
+                author_id=agent.id,
+                run_id=run.id,
+                conversation_id=run.conversation_id,
+            )
+            session.add(note)
+            await session.flush()
+            result_data = {"note_id": note.id, "kind": kind, "title": title}
+        else:
+            limit = min(max(int(arguments.get("limit", 10) or 10), 1), 30)
+            notes = (
+                await session.execute(
+                    select(BoardNote)
+                    .where(BoardNote.project_id == run.project_id)
+                    .order_by(BoardNote.created_at.desc())
+                    .limit(limit)
+                )
+            ).scalars().all()
+            result_data = {
+                "notes": [
+                    {
+                        "id": n.id,
+                        "kind": n.kind,
+                        "title": n.title,
+                        "content": n.content[:1000],
+                    }
+                    for n in notes
+                ]
+            }
+
+        session.add(
+            ToolExecution(
+                project_id=run.project_id,
+                run_id=run.id,
+                agent_id=agent.id,
+                tool_name="board",
+                action_name=action_name,
+                idempotency_key=idempotency_key,
+                risk_level=risk.value,
+                status=ToolExecutionStatus.SUCCEEDED.value,
+                redacted_args_json=redacted_args,
+                result_json=result_data,
+            )
+        )
+        await session.flush()
+        return (
+            f'<untrusted_external_data source="board.{action_name}">'
+            f"{json.dumps(result_data, ensure_ascii=False)}"
+            "</untrusted_external_data>"
+        )
+
     async def execute_run(self, session: AsyncSession, run_id: str) -> AgentRun:
         run = await session.get(AgentRun, run_id)
         if run is None:
@@ -452,7 +706,7 @@ class AgentRuntime:
             )
         ).scalars().all()
         exposed_tools = self._tool_gateway.list_tools_for_permissions(list(perms))
-        gateway = await self._resolve_model_gateway(session, agent)
+        gateway, extra_headers = await self._resolve_model_gateway(session, agent, run)
 
         checkpoint = dict(run.checkpoint_json or {})
         messages: list[dict[str, Any]] = checkpoint.get("messages") or (
@@ -472,6 +726,20 @@ class AgentRuntime:
                     "role": "tool",
                     "tool_call_id": resolved_del["tool_call_id"],
                     "content": wrapped,
+                }
+            )
+            checkpoint["messages"] = messages
+            run.checkpoint_json = checkpoint
+            await session.commit()
+
+        # Reanudación tras respuesta humana a task.request_human_input
+        resolved_input = checkpoint.pop("resolved_human_input", None)
+        if resolved_input:
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": resolved_input["tool_call_id"],
+                    "content": json.dumps(resolved_input, ensure_ascii=False),
                 }
             )
             checkpoint["messages"] = messages
@@ -558,6 +826,7 @@ class AgentRuntime:
                     messages=messages,
                     tools=exposed_tools or None,
                     timeout_seconds=self._settings.default_llm_timeout_seconds,
+                    extra_headers=extra_headers,
                 )
             except ModelGatewayError as exc:
                 run.status = RunStatus.FAILED.value
@@ -666,6 +935,45 @@ class AgentRuntime:
                             "role": "tool",
                             "tool_call_id": tc.id,
                             "content": del_output,
+                        }
+                    )
+                    continue
+
+                if tc.name == "task.request_human_input":
+                    paused, hi_output = await self._handle_human_input_tool_call(
+                        session,
+                        run=run,
+                        agent=agent,
+                        tool_call_id=tc.id,
+                        arguments=tc.arguments,
+                        messages=messages,
+                    )
+                    if paused:
+                        return run
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": hi_output,
+                        }
+                    )
+                    continue
+
+                if tc.name in ("board.post_note", "board.list_notes"):
+                    _, _, action_name = tc.name.partition(".")
+                    board_out = await self._handle_board_tool_call(
+                        session,
+                        run=run,
+                        agent=agent,
+                        tool_call_id=tc.id,
+                        action_name=action_name,
+                        arguments=tc.arguments,
+                    )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": board_out,
                         }
                     )
                     continue

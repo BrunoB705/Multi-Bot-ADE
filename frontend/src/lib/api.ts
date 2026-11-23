@@ -54,6 +54,71 @@ export interface PostMessageResult {
   ignored_mentions: string[];
 }
 
+export interface TaskItem {
+  id: string;
+  project_id: string;
+  title: string;
+  description: string;
+  task_type: string;
+  status: string;
+  priority: string;
+  assigned_agent_id: string | null;
+  run_id: string | null;
+  requires_human: boolean;
+  question_prompt: string | null;
+  human_response: string | null;
+  created_at: string;
+}
+
+export interface BoardNoteItem {
+  id: string;
+  project_id: string;
+  kind: string;
+  title: string;
+  content: string;
+  author_type: string;
+  author_id: string | null;
+  run_id: string | null;
+  created_at: string;
+}
+
+export interface ActivityRunSummary {
+  id: string;
+  agent_id: string;
+  parent_run_id: string | null;
+  depth: number;
+  status: string;
+  trigger_type: string;
+  step_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  error_message: string | null;
+  created_at: string;
+  tool_executions: Array<{
+    id: string;
+    tool: string;
+    risk_level: string;
+    status: string;
+    duration_ms: number | null;
+    error_message: string | null;
+  }>;
+}
+
+export interface ProjectMetrics {
+  total_runs: number;
+  completed_runs: number;
+  failed_runs: number;
+  cancelled_runs: number;
+  awaiting_human_runs: number;
+  delegated_runs: number;
+  succeeded_tool_calls: number;
+  permission_denied_tool_calls: number;
+  failed_tool_calls: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  avg_duration_ms: number | null;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
@@ -81,14 +146,22 @@ export async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
-    ...options,
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      ...options,
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(options.headers || {}),
+      },
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : "Error de red";
+    throw new Error(
+      `No se pudo conectar con la API (${API_URL}): ${detail}. Verificá que el backend esté corriendo.`
+    );
+  }
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);

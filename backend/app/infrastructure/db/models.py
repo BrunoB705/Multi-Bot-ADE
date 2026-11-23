@@ -19,6 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.security import generate_uuidv7
 from app.domain.enums import (
     ApprovalStatus,
+    BoardNoteKind,
     ConversationType,
     JobStatus,
     MessageSenderType,
@@ -28,6 +29,9 @@ from app.domain.enums import (
     RiskLevel,
     RunStatus,
     RunTriggerType,
+    TaskPriority,
+    TaskStatus,
+    TaskType,
     ToolExecutionStatus,
 )
 from app.infrastructure.db.base import Base, TimestampMixin, utcnow
@@ -368,4 +372,68 @@ class IdempotencyRecord(Base):
     response_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class Task(Base, TimestampMixin):
+    __tablename__ = "tasks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    task_type: Mapped[str] = mapped_column(
+        String(32), default=TaskType.NORMAL.value, nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), default=TaskStatus.PENDING.value, nullable=False, index=True
+    )
+    priority: Mapped[str] = mapped_column(
+        String(16), default=TaskPriority.MEDIUM.value, nullable=False
+    )
+    assigned_agent_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by_type: Mapped[str] = mapped_column(String(16), default="user", nullable=False)
+    created_by_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    requires_human: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    question_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    human_response: Mapped[str | None] = mapped_column(Text, nullable=True)
+    responded_by_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class BoardNote(Base, TimestampMixin):
+    __tablename__ = "board_notes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(
+        String(24), default=BoardNoteKind.PROGRESS.value, nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    author_type: Mapped[str] = mapped_column(String(16), default="user", nullable=False)
+    author_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    task_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
     )

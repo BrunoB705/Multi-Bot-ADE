@@ -32,8 +32,16 @@ class RecordingScriptedGateway:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         timeout_seconds: float = 60.0,
+        extra_headers: dict[str, str] | None = None,
     ) -> ModelResponse:
-        self.calls.append({"model_id": model_id, "messages": messages, "tools": tools})
+        self.calls.append(
+            {
+                "model_id": model_id,
+                "messages": messages,
+                "tools": tools,
+                "extra_headers": extra_headers,
+            }
+        )
         return self._handler(model_id, messages)
 
 
