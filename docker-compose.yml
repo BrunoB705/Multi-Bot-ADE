@@ -1,0 +1,79 @@
+name: mb-ade
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ade}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_local_only}
+      POSTGRES_DB: ${POSTGRES_DB:-mb_ade}
+    ports:
+      - "5432:5432"
+    volumes:
+      - ade_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ade} -d ${POSTGRES_DB:-mb_ade}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ADE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ade}:${POSTGRES_PASSWORD:-changeme_local_only}@db:5432/${POSTGRES_DB:-mb_ade}
+    ports:
+      - "${ADE_API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./sandbox_workspace:/app/sandbox_workspace
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["uv", "run", "python", "-m", "app.worker"]
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ADE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ade}:${POSTGRES_PASSWORD:-changeme_local_only}@db:5432/${POSTGRES_DB:-mb_ade}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./sandbox_workspace:/app/sandbox_workspace
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      NEXT_PUBLIC_APP_DISPLAY_NAME: ${ADE_APP_DISPLAY_NAME:-Multi-Bot ADE}
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  ade_pgdata:

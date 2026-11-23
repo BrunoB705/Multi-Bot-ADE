@@ -1,0 +1,36 @@
+# Override de producción para VPS personal:
+# - Cierra los puertos públicos de PostgreSQL, API y Web
+# - Expone únicamente Caddy (80/443) con HTTPS automático vía Let's Encrypt
+# Uso: docker compose -f docker-compose.yml -f docker-compose.vps.yml up -d
+
+services:
+  db:
+    ports: !reset []
+
+  api:
+    ports: !reset []
+
+  web:
+    ports: !reset []
+    environment:
+      NEXT_PUBLIC_API_URL: https://${ADE_PUBLIC_DOMAIN}/api
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ADE_PUBLIC_DOMAIN: ${ADE_PUBLIC_DOMAIN}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ade_caddy_data:/data
+      - ade_caddy_config:/config
+    depends_on:
+      - api
+      - web
+
+volumes:
+  ade_caddy_data:
+  ade_caddy_config:
