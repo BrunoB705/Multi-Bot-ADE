@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class AgentObservableStatus(StrEnum):
+    IDLE = "idle"
+    THINKING = "thinking"
+    WORKING = "working"
+    WAITING_FOR_INPUT = "waiting_for_input"
+    AWAITING_APPROVAL = "awaiting_approval"
+    IN_CALL = "in_call"
+    FAILED = "failed"
+    DISABLED = "disabled"
+
+
+class ConversationType(StrEnum):
+    DIRECT = "direct"
+    GROUP = "group"
+
+
+class ParticipantType(StrEnum):
+    USER = "user"
+    AGENT = "agent"
+
+
+class MessageSenderType(StrEnum):
+    USER = "user"
+    AGENT = "agent"
+    SYSTEM = "system"
+
+
+class MessageType(StrEnum):
+    CHAT = "chat"
+    PROGRESS_ACK = "progress_ack"
+    RESULT = "result"
+    ERROR = "error"
+
+
+class RunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    AWAITING_APPROVAL = "awaiting_approval"
+    AWAITING_INPUT = "awaiting_input"
+    AWAITING_SUBRUN = "awaiting_subrun"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class RunTriggerType(StrEnum):
+    USER_MESSAGE = "user_message"
+    MENTION = "mention"
+    DELEGATION = "delegation"
+    MANUAL_TASK = "manual_task"
+    SCHEDULED_ROUTINE = "scheduled_routine"
+
+
+class RiskLevel(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class PermissionPolicy(StrEnum):
+    DENY = "deny"
+    ALLOW_AUTO = "allow_auto"
+    REQUIRE_APPROVAL = "require_approval"
+
+
+class ApprovalStatus(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+
+
+class ToolExecutionStatus(StrEnum):
+    PENDING_APPROVAL = "pending_approval"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    PERMISSION_DENIED = "permission_denied"
+    REJECTED = "rejected"
+
+
+class JobStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    DEAD = "dead"
+
+
+VALID_RUN_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
+    RunStatus.QUEUED: {RunStatus.RUNNING, RunStatus.CANCELLED},
+    RunStatus.RUNNING: {
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_INPUT,
+        RunStatus.AWAITING_SUBRUN,
+        RunStatus.COMPLETED,
+        RunStatus.FAILED,
+        RunStatus.CANCELLED,
+    },
+    RunStatus.AWAITING_APPROVAL: {
+        RunStatus.QUEUED,
+        RunStatus.RUNNING,
+        RunStatus.CANCELLED,
+        RunStatus.FAILED,
+    },
+    RunStatus.AWAITING_INPUT: {RunStatus.QUEUED, RunStatus.CANCELLED, RunStatus.FAILED},
+    RunStatus.AWAITING_SUBRUN: {RunStatus.QUEUED, RunStatus.CANCELLED, RunStatus.FAILED},
+    RunStatus.COMPLETED: set(),
+    RunStatus.FAILED: set(),
+    RunStatus.CANCELLED: set(),
+}
+
+
+def can_transition_run(current: RunStatus, target: RunStatus) -> bool:
+    return target in VALID_RUN_TRANSITIONS.get(current, set())
+
+
+def derive_agent_status(
+    *,
+    is_enabled: bool,
+    active_run_statuses: list[RunStatus],
+    last_run_failed: bool = False,
+    in_call: bool = False,
+) -> AgentObservableStatus:
+    """Deriva de forma determinista el estado visible de un agente."""
+    if not is_enabled:
+        return AgentObservableStatus.DISABLED
+    if in_call:
+        return AgentObservableStatus.IN_CALL
+    if RunStatus.AWAITING_APPROVAL in active_run_statuses:
+        return AgentObservableStatus.AWAITING_APPROVAL
+    if RunStatus.AWAITING_INPUT in active_run_statuses:
+        return AgentObservableStatus.WAITING_FOR_INPUT
+    if RunStatus.RUNNING in active_run_statuses or RunStatus.AWAITING_SUBRUN in active_run_statuses:
+        return AgentObservableStatus.WORKING
+    if RunStatus.QUEUED in active_run_statuses:
+        return AgentObservableStatus.THINKING
+    if last_run_failed:
+        return AgentObservableStatus.FAILED
+    return AgentObservableStatus.IDLE

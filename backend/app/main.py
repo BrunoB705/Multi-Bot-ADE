@@ -5,21 +5,45 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.core.config import get_settings
+from app.api.auth import router as auth_router
+from app.api.deps import bootstrap_owner_user
+from app.core.config import Settings, get_settings
+from app.core.security import SecretVault, SessionManager
+from app.infrastructure.db.session import (
+    create_engine_from_settings,
+    create_session_factory,
+    init_db_schema,
+)
 
 
-def create_app() -> FastAPI:
-    settings = get_settings()
+def create_app(settings_override: Settings | None = None) -> FastAPI:
+    settings = settings_override or get_settings()
+    engine = create_engine_from_settings(settings)
+    session_factory = create_session_factory(engine)
+    session_manager = SessionManager(
+        secret=settings.session_secret,
+        max_age_seconds=settings.session_max_age_seconds,
+    )
+    secret_vault = SecretVault(settings.master_key)
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI):
+    async def lifespan(app: FastAPI):
+        await init_db_schema(engine)
+        async with session_factory() as session:
+            await bootstrap_owner_user(session, settings)
         yield
+        await engine.dispose()
 
     app = FastAPI(
         title=settings.app_display_name,
         version="0.1.0",
         lifespan=lifespan,
     )
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.session_factory = session_factory
+    app.state.session_manager = session_manager
+    app.state.secret_vault = secret_vault
 
     app.add_middleware(
         CORSMiddleware,
@@ -37,6 +61,7 @@ def create_app() -> FastAPI:
             "env": settings.env,
         }
 
+    app.include_router(auth_router)
     return app
 
 
