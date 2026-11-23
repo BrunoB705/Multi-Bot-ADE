@@ -8,15 +8,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db_session
+from app.api.deps import get_app_settings, get_current_user, get_db_session
 from app.api.projects import get_owned_project
+from app.core.config import Settings
 from app.domain.enums import (
     ConversationType,
     MessageSenderType,
     MessageType,
     ParticipantType,
     RunStatus,
-    RunTriggerType,
 )
 from app.infrastructure.db.models import (
     AgentProfile,
@@ -29,6 +29,7 @@ from app.infrastructure.db.models import (
     User,
 )
 from app.infrastructure.queue.postgres_queue import enqueue_job
+from app.orchestration.policies import ParticipantAgentInfo, resolve_turn_targets
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/conversations", tags=["conversations"])
 
@@ -46,6 +47,7 @@ class ConversationOut(BaseModel):
     type: str
     title: str
     coordinator_agent_id: str | None
+    participant_agent_ids: list[str] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -67,6 +69,40 @@ class MessageOut(BaseModel):
 class PostMessageResult(BaseModel):
     message: MessageOut
     enqueued_run_ids: list[str]
+    routing_reason: str = "no_target"
+    mentioned_slugs: list[str] = Field(default_factory=list)
+    ignored_mentions: list[str] = Field(default_factory=list)
+
+
+async def _get_participant_agent_ids(
+    session: AsyncSession,
+    conversation_id: str,
+) -> list[str]:
+    stmt = (
+        select(ConversationParticipant.participant_id)
+        .where(
+            ConversationParticipant.conversation_id == conversation_id,
+            ConversationParticipant.participant_type == ParticipantType.AGENT.value,
+        )
+        .order_by(ConversationParticipant.joined_at.asc())
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def _serialize_conversation(
+    session: AsyncSession,
+    conv: Conversation,
+) -> ConversationOut:
+    agent_ids = await _get_participant_agent_ids(session, conv.id)
+    return ConversationOut(
+        id=conv.id,
+        project_id=conv.project_id,
+        type=conv.type,
+        title=conv.title,
+        coordinator_agent_id=conv.coordinator_agent_id,
+        participant_agent_ids=agent_ids,
+        created_at=conv.created_at,
+    )
 
 
 @router.post("", response_model=ConversationOut, status_code=status.HTTP_201_CREATED)
@@ -78,20 +114,33 @@ async def create_conversation(
 ) -> ConversationOut:
     await get_owned_project(project_id, current_user, session)
 
+    unique_agent_ids = list(dict.fromkeys(payload.agent_ids))
+    if payload.type == ConversationType.GROUP and len(unique_agent_ids) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Una conversación grupal requiere al menos 2 agentes",
+        )
+    if payload.coordinator_agent_id and payload.coordinator_agent_id not in unique_agent_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El coordinador debe ser uno de los agentes participantes",
+        )
+
     agents = (
         await session.execute(
             select(AgentProfile).where(
                 AgentProfile.project_id == project_id,
-                AgentProfile.id.in_(payload.agent_ids),
+                AgentProfile.id.in_(unique_agent_ids),
             )
         )
     ).scalars().all()
-    if len(agents) != len(set(payload.agent_ids)):
+    if len(agents) != len(unique_agent_ids):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uno o más agentes no pertenecen a este proyecto",
         )
 
+    agents_by_id = {a.id: a for a in agents}
     conv = Conversation(
         project_id=project_id,
         type=payload.type.value,
@@ -108,18 +157,18 @@ async def create_conversation(
             participant_id=current_user.id,
         )
     )
-    for agent in agents:
+    for aid in unique_agent_ids:
         session.add(
             ConversationParticipant(
                 conversation_id=conv.id,
                 participant_type=ParticipantType.AGENT.value,
-                participant_id=agent.id,
+                participant_id=agents_by_id[aid].id,
             )
         )
 
     await session.commit()
     await session.refresh(conv)
-    return ConversationOut.model_validate(conv, from_attributes=True)
+    return await _serialize_conversation(session, conv)
 
 
 @router.get("", response_model=list[ConversationOut])
@@ -135,7 +184,7 @@ async def list_conversations(
         .order_by(Conversation.updated_at.desc())
     )
     rows = (await session.execute(stmt)).scalars().all()
-    return [ConversationOut.model_validate(r, from_attributes=True) for r in rows]
+    return [await _serialize_conversation(session, r) for r in rows]
 
 
 @router.get("/{conversation_id}/messages", response_model=list[MessageOut])
@@ -173,6 +222,7 @@ async def post_message(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
 ) -> PostMessageResult:
     await get_owned_project(project_id, current_user, session)
     conv = await session.get(Conversation, conversation_id)
@@ -195,31 +245,50 @@ async def post_message(
             response.status_code = existing_idem.status_code
             return PostMessageResult.model_validate(existing_idem.response_json)
 
+    participant_agent_ids = await _get_participant_agent_ids(session, conversation_id)
+    participant_agents: list[ParticipantAgentInfo] = []
+    agents_by_id: dict[str, AgentProfile] = {}
+    if participant_agent_ids:
+        db_agents = (
+            await session.execute(
+                select(AgentProfile).where(AgentProfile.id.in_(participant_agent_ids))
+            )
+        ).scalars().all()
+        agents_by_id = {a.id: a for a in db_agents}
+        for aid in participant_agent_ids:
+            ag = agents_by_id.get(aid)
+            if ag is not None:
+                participant_agents.append(
+                    ParticipantAgentInfo(id=ag.id, slug=ag.slug, is_enabled=ag.is_enabled)
+                )
+
+    routing = resolve_turn_targets(
+        conversation_type=ConversationType(conv.type),
+        sender_type=MessageSenderType.USER,
+        content=payload.content.strip(),
+        participants=participant_agents,
+        coordinator_agent_id=conv.coordinator_agent_id,
+        max_mentions_per_message=settings.max_mentions_per_message,
+    )
+
     msg = Message(
         conversation_id=conversation_id,
         sender_type=MessageSenderType.USER.value,
         sender_id=current_user.id,
         message_type=MessageType.CHAT.value,
         content=payload.content.strip(),
+        metadata_json={
+            "routing_reason": routing.routing_reason,
+            "mentioned_slugs": routing.mentioned_slugs,
+            "ignored_mentions": routing.ignored_mentions,
+        },
     )
     session.add(msg)
     await session.flush()
 
-    # Seleccionar agentes objetivo (en 1:1 el agente participante; en grupal el coordinador)
-    part_stmt = select(ConversationParticipant.participant_id).where(
-        ConversationParticipant.conversation_id == conversation_id,
-        ConversationParticipant.participant_type == ParticipantType.AGENT.value,
-    )
-    participant_agent_ids = list((await session.execute(part_stmt)).scalars().all())
-    target_agent_ids: list[str] = []
-    if conv.type == ConversationType.DIRECT.value and participant_agent_ids:
-        target_agent_ids = [participant_agent_ids[0]]
-    elif conv.coordinator_agent_id and conv.coordinator_agent_id in participant_agent_ids:
-        target_agent_ids = [conv.coordinator_agent_id]
-
     enqueued_run_ids: list[str] = []
-    for target_agent_id in target_agent_ids:
-        agent = await session.get(AgentProfile, target_agent_id)
+    for target_agent_id in routing.target_agent_ids:
+        agent = agents_by_id.get(target_agent_id)
         if not agent or not agent.is_enabled:
             continue
         run = AgentRun(
@@ -227,8 +296,8 @@ async def post_message(
             agent_id=agent.id,
             conversation_id=conversation_id,
             status=RunStatus.QUEUED.value,
-            trigger_type=RunTriggerType.USER_MESSAGE.value,
-            input_json={"message_id": msg.id},
+            trigger_type=routing.trigger_type.value,
+            input_json={"message_id": msg.id, "routing_reason": routing.routing_reason},
         )
         session.add(run)
         await session.flush()
@@ -237,7 +306,11 @@ async def post_message(
                 project_id=project_id,
                 run_id=run.id,
                 event_type="run_queued",
-                payload_json={"message_id": msg.id, "agent_slug": agent.slug},
+                payload_json={
+                    "message_id": msg.id,
+                    "agent_slug": agent.slug,
+                    "trigger_type": routing.trigger_type.value,
+                },
             )
         )
         await enqueue_job(session, job_type="execute_run", payload={"run_id": run.id})
@@ -246,6 +319,9 @@ async def post_message(
     result = PostMessageResult(
         message=MessageOut.model_validate(msg, from_attributes=True),
         enqueued_run_ids=enqueued_run_ids,
+        routing_reason=routing.routing_reason,
+        mentioned_slugs=routing.mentioned_slugs,
+        ignored_mentions=routing.ignored_mentions,
     )
 
     if idempotency_key:

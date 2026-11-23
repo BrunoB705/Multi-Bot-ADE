@@ -139,6 +139,27 @@ class DeterministicMockAdapter:
 
         user_text = str(last_msg.get("content", ""))
         lower = user_text.lower()
+        if "delegar a @" in lower:
+            target = lower.split("delegar a @", 1)[1].split()[0].strip(".,;:!?")
+            return ModelResponse(
+                content=f"Delego la subtarea al agente @{target}.",
+                tool_calls=[
+                    ModelToolCall(
+                        id="tc_delegate_1",
+                        name="orchestrator.delegate_task",
+                        arguments={
+                            "target_agent_slug": target,
+                            "objective": f"Ejecutar subtarea solicitada: {user_text[:200]}",
+                            "relevant_facts": ["Incidente #12 confirmado en checkout-worker."],
+                            "expected_output": "Plan breve y verificable.",
+                        },
+                    )
+                ],
+                input_tokens=30,
+                output_tokens=25,
+                provider_name="mock",
+                model_id=model_id,
+            )
         if "leer incidente" in lower or "read_file" in lower:
             return ModelResponse(
                 content="Voy a leer el archivo de incidente en el sandbox.",

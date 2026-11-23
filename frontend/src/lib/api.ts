@@ -29,6 +29,29 @@ export interface Conversation {
   project_id: string;
   type: string;
   title: string;
+  coordinator_agent_id: string | null;
+  participant_agent_ids: string[];
+}
+
+export interface AgentRunItem {
+  id: string;
+  agent_id: string;
+  conversation_id: string | null;
+  parent_run_id: string | null;
+  correlation_id: string;
+  depth: number;
+  status: string;
+  trigger_type: string;
+  step_count: number;
+  created_at: string;
+}
+
+export interface PostMessageResult {
+  message: ChatMessage;
+  enqueued_run_ids: string[];
+  routing_reason: string;
+  mentioned_slugs: string[];
+  ignored_mentions: string[];
 }
 
 export interface ChatMessage {

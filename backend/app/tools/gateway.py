@@ -91,8 +91,37 @@ async def _sandbox_delete_all(args: dict[str, Any], settings: Settings) -> dict[
     raise PermissionError("Operación crítica bloqueada por política")
 
 
+async def _orchestrator_delegate_placeholder(
+    args: dict[str, Any], settings: Settings
+) -> dict[str, Any]:
+    raise RuntimeError("orchestrator.delegate_task debe ejecutarse a través de AgentRuntime")
+
+
 def build_default_tool_registry() -> dict[str, ToolSpec]:
     specs = [
+        ToolSpec(
+            tool_name="orchestrator",
+            action_name="delegate_task",
+            description=(
+                "Delega una subtarea acotada a otro agente del mismo proyecto "
+                "enviando únicamente un ContextPacket explícito."
+            ),
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "target_agent_slug": {"type": "string"},
+                    "objective": {"type": "string"},
+                    "relevant_facts": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "expected_output": {"type": "string"},
+                },
+                "required": ["target_agent_slug", "objective"],
+            },
+            handler=_orchestrator_delegate_placeholder,
+        ),
         ToolSpec(
             tool_name="sandbox",
             action_name="read_file",

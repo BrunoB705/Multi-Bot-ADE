@@ -36,6 +36,8 @@ class RunOut(BaseModel):
     agent_id: str
     conversation_id: str | None
     parent_run_id: str | None
+    correlation_id: str
+    depth: int
     status: str
     trigger_type: str
     step_count: int
@@ -130,6 +132,26 @@ async def list_runs(
     return [RunOut.model_validate(r, from_attributes=True) for r in rows]
 
 
+@router.get("/runs/{run_id}/children", response_model=list[RunOut])
+async def list_run_children(
+    project_id: str,
+    run_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[RunOut]:
+    await get_owned_project(project_id, current_user, session)
+    parent = await session.get(AgentRun, run_id)
+    if not parent or parent.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Corrida no encontrada")
+    stmt = (
+        select(AgentRun)
+        .where(AgentRun.project_id == project_id, AgentRun.parent_run_id == run_id)
+        .order_by(AgentRun.created_at.asc())
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return [RunOut.model_validate(r, from_attributes=True) for r in rows]
+
+
 @router.get("/runs/{run_id}/events", response_model=list[ExecutionEventOut])
 async def list_run_events(
     project_id: str,
@@ -197,6 +219,35 @@ async def cancel_run(
                 payload_json={"requested_by": current_user.id},
             )
         )
+        if run.parent_run_id:
+            parent = await session.get(AgentRun, run.parent_run_id)
+            if parent and parent.status == RunStatus.AWAITING_SUBRUN.value:
+                cp = dict(parent.checkpoint_json or {})
+                pending = cp.get("pending_delegation")
+                if pending and pending.get("child_run_id") == run.id:
+                    cp.pop("pending_delegation", None)
+                    cp["resolved_delegation"] = {
+                        "tool_call_id": pending["tool_call_id"],
+                        "child_run_id": run.id,
+                        "target_agent_slug": pending.get("target_agent_slug", "unknown"),
+                        "status": RunStatus.CANCELLED.value,
+                        "result_text": None,
+                        "error_message": "Subtarea cancelada por el usuario",
+                    }
+                    parent.checkpoint_json = cp
+                    parent.status = RunStatus.QUEUED.value
+                    session.add(
+                        ExecutionEvent(
+                            project_id=project_id,
+                            run_id=parent.id,
+                            event_type="delegation_resolved",
+                            payload_json={
+                                "child_run_id": run.id,
+                                "child_status": RunStatus.CANCELLED.value,
+                            },
+                        )
+                    )
+                    await enqueue_job(session, job_type="resume_run", payload={"run_id": parent.id})
     await notify_channel(session, "ade_cancel", run.id)
     await session.commit()
     await session.refresh(run)
