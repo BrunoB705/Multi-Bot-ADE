@@ -50,7 +50,7 @@ async def test_failure_modes_llm_down_tool_timeout_and_rejected_approval(tmp_pat
     )
     app = create_app(settings_override=settings)
 
-    async def _slow_tool(args: dict[str, Any], cfg: Settings) -> dict[str, Any]:
+    async def _slow_tool(args: dict[str, Any], ctx) -> dict[str, Any]:
         await asyncio.sleep(0.5)
         return {"ok": True}
 

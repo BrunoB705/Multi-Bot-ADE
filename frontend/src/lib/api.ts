@@ -119,6 +119,42 @@ export interface ProjectMetrics {
   avg_duration_ms: number | null;
 }
 
+export interface SecretItem {
+  id: string;
+  project_id: string;
+  name: string;
+  kind: string;
+  created_at: string;
+}
+
+export interface ProviderItem {
+  id: string;
+  project_id: string;
+  name: string;
+  provider_type: string;
+  base_url: string;
+  credential_id: string | null;
+  is_enabled: boolean;
+}
+
+export interface ToolCatalogItem {
+  tool_name: string;
+  action_name: string;
+  full_name: string;
+  description: string;
+  risk_level: string;
+}
+
+export interface McpServerItem {
+  id: string;
+  project_id: string;
+  name: string;
+  transport: string;
+  url: string;
+  credential_id: string | null;
+  is_enabled: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;

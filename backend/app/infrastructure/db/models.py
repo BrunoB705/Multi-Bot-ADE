@@ -437,3 +437,20 @@ class BoardNote(Base, TimestampMixin):
     conversation_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
     )
+
+
+class McpServerConfig(Base, TimestampMixin):
+    __tablename__ = "mcp_server_configs"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_mcp_project_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    transport: Mapped[str] = mapped_column(String(32), default="streamable_http", nullable=False)
+    url: Mapped[str] = mapped_column(String(512), nullable=False)
+    credential_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("secret_credentials.id", ondelete="SET NULL"), nullable=True
+    )
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

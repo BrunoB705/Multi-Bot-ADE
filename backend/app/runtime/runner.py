@@ -60,7 +60,7 @@ class AgentRuntime:
     ) -> None:
         self._settings = settings
         self._vault = secret_vault
-        self._tool_gateway = tool_gateway or ToolGateway(settings)
+        self._tool_gateway = tool_gateway or ToolGateway(settings, secret_vault=secret_vault)
         self._model_gateway_override = model_gateway_override
 
     async def _emit_event(

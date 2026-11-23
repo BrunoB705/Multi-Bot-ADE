@@ -18,7 +18,9 @@ import {
   TaskItem,
 } from "@/lib/api";
 
-type WorkspaceTab = "chat" | "pending" | "board" | "activity";
+import { SettingsPanel } from "@/features/settings/SettingsPanel";
+
+type WorkspaceTab = "chat" | "pending" | "board" | "activity" | "settings";
 
 const STATUS_BADGE: Record<string, string> = {
   idle: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
@@ -580,6 +582,7 @@ export default function WorkspacePage() {
                 { id: "pending", label: `Pending & Tasks (${pendingHumanCount})` },
                 { id: "board", label: `Board (${notes.length})` },
                 { id: "activity", label: `Activity & Metrics (${activity.length})` },
+                { id: "settings", label: "Settings" },
               ] as const
             ).map((tab) => (
               <button
@@ -965,6 +968,15 @@ export default function WorkspacePage() {
               })}
             </div>
           </div>
+        )}
+
+        {/* TAB 5: SETTINGS & INTEGRATIONS */}
+        {activeTab === "settings" && activeProject && (
+          <SettingsPanel
+            projectId={activeProject.id}
+            agents={agents}
+            onError={setError}
+          />
         )}
       </main>
     </div>

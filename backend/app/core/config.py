@@ -32,6 +32,7 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:3000"
     sandbox_root: Path = Path("./sandbox_workspace")
+    github_api_base_url: str = "https://api.github.com"
 
     # Parámetros de ejecución y seguridad por defecto
     default_llm_timeout_seconds: float = 60.0
