@@ -1,5 +1,20 @@
 "use client";
 
+import {
+  Activity,
+  AlertTriangle,
+  Check,
+  Clock,
+  LayoutGrid,
+  Lock,
+  MessageSquare,
+  Mic,
+  Plus,
+  Send,
+  Settings,
+  Sparkles,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
@@ -16,6 +31,7 @@ import {
   Project,
   ProjectMetrics,
   ProviderItem,
+  ProviderModelItem,
   TaskItem,
 } from "@/lib/api";
 
@@ -25,22 +41,25 @@ import { RoutinesPanel, VoiceCallPanel } from "@/features/voice/VoiceAndRoutines
 type WorkspaceTab = "chat" | "pending" | "board" | "activity" | "voice" | "routines" | "settings";
 
 const STATUS_BADGE: Record<string, string> = {
-  idle: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  thinking: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  working: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
-  awaiting_approval: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  waiting_for_input: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  in_call: "bg-purple-500/15 text-purple-300 border-purple-500/30",
-  failed: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  disabled: "bg-slate-700/40 text-slate-400 border-slate-700",
+  idle: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  thinking: "bg-indigo-50 text-indigo-800 border-indigo-200",
+  working: "bg-cyan-50 text-cyan-800 border-cyan-200",
+  awaiting_approval: "bg-amber-50 text-amber-800 border-amber-200",
+  waiting_for_input: "bg-amber-50 text-amber-800 border-amber-200",
+  in_call: "bg-purple-50 text-purple-800 border-purple-200",
+  failed: "bg-red-50 text-red-800 border-red-200",
+  disabled: "bg-elevated text-muted border-border-subtle",
 };
 
 const NOTE_KIND_BADGE: Record<string, string> = {
-  finding: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  decision: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  blocker: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  progress: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
+  finding: "bg-indigo-50 text-indigo-800 border-indigo-200",
+  decision: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  blocker: "bg-red-50 text-red-800 border-red-200",
+  progress: "bg-cyan-50 text-cyan-800 border-cyan-200",
 };
+
+const inputBase =
+  "rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent";
 
 export default function WorkspacePage() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("chat");
@@ -64,6 +83,7 @@ export default function WorkspacePage() {
   const [newAgentProviderId, setNewAgentProviderId] = useState("");
   const [newAgentModelId, setNewAgentModelId] = useState("");
   const [providers, setProviders] = useState<ProviderItem[]>([]);
+  const [sidebarModels, setSidebarModels] = useState<ProviderModelItem[]>([]);
   const [sendOpencodeSession, setSendOpencodeSession] = useState(true);
 
   const [showGroupForm, setShowGroupForm] = useState(false);
@@ -369,56 +389,87 @@ export default function WorkspacePage() {
     .map((id) => agentsById[id])
     .filter(Boolean);
 
+  const anyParticipantThinking = activeParticipants.some(
+    (a) => a.observable_status === "thinking" || a.observable_status === "working"
+  );
+
   const visibleNotes =
     noteFilter === "all" ? notes : notes.filter((n) => n.kind === noteFilter);
 
+  const tabs = [
+    { id: "chat", label: "Chat", icon: MessageSquare },
+    { id: "pending", label: `Pending & Tasks (${pendingHumanCount})`, icon: AlertTriangle },
+    { id: "board", label: `Board (${notes.length})`, icon: LayoutGrid },
+    { id: "activity", label: `Activity & Metrics (${activity.length})`, icon: Activity },
+    { id: "voice", label: "Voice", icon: Mic },
+    { id: "routines", label: "Routines", icon: Clock },
+    { id: "settings", label: "Settings", icon: Settings },
+  ] as const;
+
   return (
-    <div className="min-h-screen grid grid-cols-12 bg-slate-950 text-slate-100">
-      {/* Sidebar Izquierda */}
-      <aside className="col-span-3 border-r border-slate-800 p-4 flex flex-col gap-5 overflow-y-auto">
+    <div className="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-canvas text-foreground">
+      {/* Sidebar Izquierda (Minimal Chrome) */}
+      <aside className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-border-subtle bg-surface p-4 flex flex-col gap-5 overflow-y-auto">
         <div className="flex items-center justify-between">
-          <span className="font-semibold text-sm tracking-tight">{APP_DISPLAY_NAME}</span>
-          <Link href="/login" className="text-xs text-sky-400 hover:underline">
-            Auth
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <span className="font-semibold text-sm tracking-tight text-foreground">
+              {APP_DISPLAY_NAME}
+            </span>
+          </div>
+          <Link
+            href="/login"
+            className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+          >
+            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Auth</span>
           </Link>
         </div>
 
         {error && (
-          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+          <div
+            role="alert"
+            className="rounded-xl border border-danger/30 bg-red-50 p-2.5 text-xs font-medium text-red-700"
+          >
             {error}
           </div>
         )}
 
         <section className="space-y-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">
             Proyectos
           </h2>
           <form onSubmit={handleCreateProject} className="flex gap-1.5">
             <input
+              aria-label="Nombre del nuevo proyecto"
               value={newProjectName}
               onChange={(e) => setNewProjectName(e.target.value)}
               placeholder="Nuevo proyecto..."
-              className="flex-1 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs focus:border-sky-500 focus:outline-none"
+              className={`flex-1 ${inputBase}`}
             />
             <button
               type="submit"
-              className="rounded-md bg-sky-500 px-2.5 py-1.5 text-xs font-medium text-slate-950"
+              aria-label="Crear proyecto"
+              className="inline-flex items-center justify-center rounded-xl bg-accent px-2.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
             >
-              +
+              <Plus className="h-4 w-4" aria-hidden="true" />
             </button>
           </form>
           <ul className="space-y-1">
             {projects.map((p) => (
               <li key={p.id}>
                 <button
+                  type="button"
                   onClick={() => {
                     setActiveProject(p);
                     setActiveConv(null);
                   }}
-                  className={`w-full text-left rounded-md px-2.5 py-1.5 text-xs transition ${
+                  className={`w-full text-left rounded-xl px-3 py-2 text-xs transition-colors cursor-pointer ${
                     activeProject?.id === p.id
-                      ? "bg-slate-800 text-sky-300 font-medium"
-                      : "text-slate-300 hover:bg-slate-900"
+                      ? "bg-indigo-50 text-accent font-semibold border border-indigo-200"
+                      : "text-secondary hover:bg-elevated"
                   }`}
                 >
                   {p.name}
@@ -431,14 +482,14 @@ export default function WorkspacePage() {
         {activeProject && (
           <section className="space-y-2">
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">
                 Conversaciones ({conversations.length})
               </h2>
               {agents.length >= 2 && (
                 <button
                   type="button"
                   onClick={() => setShowGroupForm((v) => !v)}
-                  className="text-[11px] text-sky-400 hover:underline"
+                  className="text-xs font-medium text-accent hover:underline cursor-pointer"
                 >
                   {showGroupForm ? "Cerrar" : "+ Sala grupal"}
                 </button>
@@ -448,18 +499,22 @@ export default function WorkspacePage() {
             {showGroupForm && (
               <form
                 onSubmit={handleCreateGroupConversation}
-                className="rounded-lg border border-slate-800 bg-slate-900/80 p-2.5 space-y-2"
+                className="rounded-xl border border-border-subtle bg-elevated p-3 space-y-2.5"
               >
                 <input
+                  aria-label="Nombre de la sala grupal"
                   value={groupTitle}
                   onChange={(e) => setGroupTitle(e.target.value)}
                   placeholder="Nombre de la sala grupal..."
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+                  className={`w-full ${inputBase}`}
                 />
-                <div className="space-y-1">
-                  <p className="text-[11px] text-slate-400">Participantes (mín. 2):</p>
+                <div className="space-y-1.5">
+                  <p className="text-xs text-muted">Participantes (mín. 2):</p>
                   {agents.map((a) => (
-                    <label key={a.id} className="flex items-center gap-1.5 text-xs">
+                    <label
+                      key={a.id}
+                      className="flex items-center gap-2 text-xs text-secondary cursor-pointer"
+                    >
                       <input
                         type="checkbox"
                         checked={groupAgentIds.includes(a.id)}
@@ -472,9 +527,10 @@ export default function WorkspacePage() {
                   ))}
                 </div>
                 <select
+                  aria-label="Coordinador de sala grupal"
                   value={groupCoordinatorId}
                   onChange={(e) => setGroupCoordinatorId(e.target.value)}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+                  className={`w-full ${inputBase}`}
                 >
                   <option value="">Sin coordinador (solo @menciones)</option>
                   {groupAgentIds.map((id) => {
@@ -489,7 +545,7 @@ export default function WorkspacePage() {
                 <button
                   type="submit"
                   disabled={groupAgentIds.length < 2 || !groupTitle.trim()}
-                  className="w-full rounded bg-sky-500 py-1 text-xs font-medium text-slate-950 disabled:opacity-40"
+                  className="w-full rounded-xl bg-accent py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
                 >
                   Crear sala grupal
                 </button>
@@ -500,18 +556,19 @@ export default function WorkspacePage() {
               {conversations.map((c) => (
                 <li key={c.id}>
                   <button
+                    type="button"
                     onClick={() => {
                       setActiveConv(c);
                       setActiveTab("chat");
                     }}
-                    className={`w-full text-left rounded-md px-2.5 py-1.5 text-xs flex items-center justify-between transition ${
+                    className={`w-full text-left rounded-xl px-3 py-2 text-xs flex items-center justify-between transition-colors cursor-pointer ${
                       activeConv?.id === c.id && activeTab === "chat"
-                        ? "bg-slate-800 text-sky-300 font-medium"
-                        : "text-slate-300 hover:bg-slate-900"
+                        ? "bg-indigo-50 text-accent font-semibold border border-indigo-200"
+                        : "text-secondary hover:bg-elevated"
                     }`}
                   >
                     <span className="truncate">{c.title}</span>
-                    <span className="ml-2 rounded bg-slate-950 px-1.5 py-0.5 text-[10px] text-slate-400">
+                    <span className="ml-2 rounded-md bg-surface border border-border-subtle px-1.5 py-0.5 font-mono text-xs text-muted">
                       {c.type === "group" ? "Grupal" : "1:1"}
                     </span>
                   </button>
@@ -523,36 +580,54 @@ export default function WorkspacePage() {
 
         {activeProject && (
           <section className="space-y-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">
               Agentes ({agents.length})
             </h2>
             <form onSubmit={handleCreateAgent} className="space-y-1.5">
               <input
+                aria-label="Slug del agente"
                 value={newAgentSlug}
                 onChange={(e) => setNewAgentSlug(e.target.value)}
                 placeholder="slug (ej: investigador)"
-                className="w-full rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs focus:border-sky-500 focus:outline-none"
+                className={`w-full ${inputBase}`}
               />
               <div className="flex gap-1.5">
                 <input
+                  aria-label="Nombre visible del agente"
                   value={newAgentName}
                   onChange={(e) => setNewAgentName(e.target.value)}
                   placeholder="Nombre visible"
-                  className="flex-1 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs focus:border-sky-500 focus:outline-none"
+                  className={`flex-1 ${inputBase}`}
                 />
                 <button
                   type="submit"
-                  className="rounded-md bg-slate-800 px-2.5 py-1.5 text-xs hover:bg-slate-700"
+                  className="rounded-xl border border-border-strong bg-elevated px-3 py-2 text-xs font-medium text-foreground hover:bg-canvas transition-colors cursor-pointer"
                 >
                   Crear
                 </button>
               </div>
               {providers.length > 0 && (
-                <div className="space-y-1.5">
+                <div className="space-y-1.5 pt-1">
                   <select
+                    aria-label="Proveedor para nuevo agente"
                     value={newAgentProviderId}
-                    onChange={(e) => setNewAgentProviderId(e.target.value)}
-                    className="w-full rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-xs"
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      setNewAgentProviderId(pid);
+                      if (!pid || !activeProject) {
+                        setSidebarModels([]);
+                        return;
+                      }
+                      void apiFetch<ProviderModelItem[]>(
+                        `/api/v1/projects/${activeProject.id}/providers/${pid}/models`
+                      )
+                        .then((list) => {
+                          setSidebarModels(list);
+                          if (list[0]) setNewAgentModelId(list[0].id);
+                        })
+                        .catch(() => setSidebarModels([]));
+                    }}
+                    className={`w-full ${inputBase}`}
                   >
                     <option value="">Proveedor: Mock local</option>
                     {providers.map((p) => (
@@ -561,15 +636,31 @@ export default function WorkspacePage() {
                       </option>
                     ))}
                   </select>
-                  <input
-                    value={newAgentModelId}
-                    onChange={(e) => setNewAgentModelId(e.target.value)}
-                    placeholder="model_id (ej: gpt-4o-mini)"
-                    className="w-full rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs"
-                  />
+                  {sidebarModels.length > 0 ? (
+                    <select
+                      aria-label="Modelo para nuevo agente"
+                      value={newAgentModelId}
+                      onChange={(e) => setNewAgentModelId(e.target.value)}
+                      className={`w-full ${inputBase}`}
+                    >
+                      {sidebarModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      aria-label="Model ID para nuevo agente"
+                      value={newAgentModelId}
+                      onChange={(e) => setNewAgentModelId(e.target.value)}
+                      placeholder="model_id (ej: deepseek-v4.1-flash)"
+                      className={`w-full ${inputBase}`}
+                    />
+                  )}
                 </div>
               )}
-              <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <label className="flex items-center gap-2 text-xs text-muted cursor-pointer pt-1">
                 <input
                   type="checkbox"
                   checked={sendOpencodeSession}
@@ -582,14 +673,14 @@ export default function WorkspacePage() {
               {agents.map((a) => (
                 <li
                   key={a.id}
-                  className="rounded-lg border border-slate-800 bg-slate-900/60 p-2 flex items-center justify-between"
+                  className="rounded-xl border border-border-subtle bg-elevated p-2.5 flex items-center justify-between gap-2"
                 >
-                  <div>
-                    <p className="text-xs font-medium text-slate-200">{a.name}</p>
-                    <p className="text-[11px] text-slate-400">@{a.slug}</p>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-foreground truncate">{a.name}</p>
+                    <p className="font-mono text-xs text-muted truncate">@{a.slug}</p>
                   </div>
                   <span
-                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                    className={`rounded-full border px-2.5 py-0.5 font-mono text-xs font-medium shrink-0 ${
                       STATUS_BADGE[a.observable_status] || STATUS_BADGE.idle
                     }`}
                   >
@@ -603,42 +694,46 @@ export default function WorkspacePage() {
       </aside>
 
       {/* Área Principal con Pestañas Operativas */}
-      <main className="col-span-9 flex flex-col">
-        <header className="border-b border-slate-800 px-5 py-3 flex items-center justify-between">
-          <nav className="flex items-center gap-2">
-            {(
-              [
-                { id: "chat", label: "Chat" },
-                { id: "pending", label: `Pending & Tasks (${pendingHumanCount})` },
-                { id: "board", label: `Board (${notes.length})` },
-                { id: "activity", label: `Activity & Metrics (${activity.length})` },
-                { id: "voice", label: "Voice" },
-                { id: "routines", label: "Routines" },
-                { id: "settings", label: "Settings" },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                  activeTab === tab.id
-                    ? "bg-sky-500 text-slate-950"
-                    : "text-slate-300 hover:bg-slate-900"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+      <main className="lg:col-span-9 flex flex-col min-w-0">
+        <header className="border-b border-border-subtle bg-surface px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+          <nav
+            role="tablist"
+            aria-label="Secciones del workspace"
+            className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-1 sm:pb-0"
+          >
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                    selected
+                      ? "bg-accent text-accent-foreground font-semibold shadow-xs"
+                      : "text-secondary hover:bg-elevated"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
           </nav>
           {activeProject && (
-            <span className="text-xs text-slate-400">Proyecto: {activeProject.name}</span>
+            <span className="text-xs text-muted">
+              Proyecto: <strong className="text-foreground">{activeProject.name}</strong>
+            </span>
           )}
         </header>
 
-        {/* TAB 1: CHAT */}
+        {/* TAB 1: CHAT (Conversational AI-Native Layout) */}
         {activeTab === "chat" && (
           <div className="flex-1 flex flex-col min-h-0">
-            <div className="border-b border-slate-800/70 px-5 py-2 text-xs text-slate-400">
+            <div className="border-b border-border-subtle bg-elevated/70 px-4 sm:px-6 py-2.5 text-xs text-muted">
               {activeConv
                 ? activeConv.type === "group"
                   ? `${activeConv.title} · Sala grupal (${activeParticipants
@@ -647,34 +742,50 @@ export default function WorkspacePage() {
                   : `${activeConv.title} · Chat directo 1:1`
                 : "Seleccioná o creá una conversación"}
             </div>
-            <div className="flex-1 overflow-y-auto p-5 space-y-3">
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
               {messages.map((m) => {
                 const senderAgent = m.sender_id ? agentsById[m.sender_id] : null;
                 return (
                   <div
                     key={m.id}
-                    className={`max-w-[80%] rounded-xl px-4 py-2.5 text-sm ${
+                    className={`max-w-[85%] sm:max-w-[78%] px-4 py-3 text-sm ${
                       m.sender_type === "user"
-                        ? "ml-auto bg-sky-500/20 border border-sky-500/30 text-slate-100"
+                        ? "ml-auto rounded-2xl rounded-br-sm bg-user-bubble border border-indigo-200 text-foreground"
                         : m.message_type === "progress_ack"
-                        ? "bg-slate-900/60 border border-slate-800 text-slate-400 italic"
-                        : "bg-slate-900 border border-slate-800 text-slate-200"
+                        ? "rounded-2xl rounded-bl-sm bg-surface/80 border border-border-subtle border-l-4 border-l-info text-muted italic"
+                        : "rounded-2xl rounded-bl-sm bg-ai-bubble border border-border-subtle border-l-4 border-l-accent text-foreground shadow-xs"
                     }`}
                   >
                     {senderAgent && (
-                      <p className="mb-1 text-[11px] font-semibold text-sky-400">
+                      <p className="mb-1 font-mono text-xs font-semibold text-accent">
                         {senderAgent.name} (@{senderAgent.slug})
                       </p>
                     )}
-                    <p className="whitespace-pre-wrap">{m.content}</p>
+                    <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
                   </div>
                 );
               })}
+
+              {anyParticipantThinking && (
+                <div
+                  aria-live="polite"
+                  className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm border border-border-subtle border-l-4 border-l-accent bg-surface px-4 py-3 shadow-xs"
+                >
+                  <span className="text-xs font-medium text-muted">Agente pensando</span>
+                  <span className="inline-flex items-center gap-1" aria-hidden="true">
+                    <span className="ai-typing-dot" />
+                    <span className="ai-typing-dot" />
+                    <span className="ai-typing-dot" />
+                  </span>
+                </div>
+              )}
             </div>
-            <div className="border-t border-slate-800 p-4 space-y-2">
+
+            <div className="sticky bottom-0 border-t border-border-subtle bg-surface/95 backdrop-blur-xs p-4 space-y-2">
               {activeConv?.type === "group" && activeParticipants.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-slate-400">Mencionar:</span>
+                  <span className="text-xs text-muted">Mencionar:</span>
                   {activeParticipants.map((a) => (
                     <button
                       key={a.id}
@@ -682,7 +793,7 @@ export default function WorkspacePage() {
                       onClick={() =>
                         setDraftMsg((prev) => `${prev}${prev ? " " : ""}@${a.slug} `)
                       }
-                      className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-sky-300 hover:border-sky-500"
+                      className="rounded-full border border-border-strong bg-elevated px-2.5 py-1 font-mono text-xs text-accent hover:border-accent transition-colors cursor-pointer"
                     >
                       @{a.slug}
                     </button>
@@ -690,12 +801,16 @@ export default function WorkspacePage() {
                 </div>
               )}
               {routingHint && (
-                <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300">
+                <p
+                  role="status"
+                  className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800"
+                >
                   {routingHint}
                 </p>
               )}
               <form onSubmit={handleSendMessage} className="flex gap-2">
                 <input
+                  aria-label="Mensaje para el agente"
                   value={draftMsg}
                   onChange={(e) => setDraftMsg(e.target.value)}
                   placeholder={
@@ -704,14 +819,15 @@ export default function WorkspacePage() {
                       : "Escribí una instrucción para el agente..."
                   }
                   disabled={!activeConv}
-                  className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none disabled:opacity-50"
+                  className="flex-1 min-h-[48px] rounded-2xl border border-border-strong bg-input px-4 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent disabled:opacity-50"
                 />
                 <button
                   type="submit"
                   disabled={!activeConv}
-                  className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                  className="min-h-[48px] inline-flex items-center gap-1.5 rounded-2xl bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
                 >
-                  Enviar
+                  <Send className="h-4 w-4" aria-hidden="true" />
+                  <span>Enviar</span>
                 </button>
               </form>
             </div>
@@ -720,40 +836,44 @@ export default function WorkspacePage() {
 
         {/* TAB 2: PENDING & TASKS */}
         {activeTab === "pending" && (
-          <div className="flex-1 overflow-y-auto p-6 grid grid-cols-2 gap-6">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
             <section className="space-y-4">
-              <h2 className="text-sm font-semibold text-amber-300">
+              <h2 className="text-sm font-semibold text-amber-800">
                 Requieren Intervención Humana ({pendingHumanCount})
               </h2>
 
               {approvals.map((appr) => (
                 <div
                   key={appr.id}
-                  className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-2.5"
+                  className="rounded-2xl border border-amber-200 border-l-4 border-l-warning bg-surface p-4 shadow-xs space-y-3"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-amber-300">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-amber-900">
                       Aprobación: {appr.tool_name}.{appr.action_name}
                     </span>
-                    <span className="text-[10px] uppercase text-amber-400">
+                    <span className="font-mono text-xs uppercase text-amber-700">
                       {appr.risk_level}
                     </span>
                   </div>
-                  <pre className="rounded bg-slate-950 p-2 text-[11px] text-slate-300 overflow-x-auto">
+                  <pre className="rounded-xl border border-border-subtle bg-elevated p-2.5 font-mono text-xs text-secondary overflow-x-auto">
                     {JSON.stringify(appr.redacted_args_json, null, 2)}
                   </pre>
                   <div className="flex gap-2">
                     <button
+                      type="button"
                       onClick={() => void handleDecision(appr, "approved")}
-                      className="flex-1 rounded-md bg-emerald-500 py-1.5 text-xs font-medium text-slate-950 hover:bg-emerald-400"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-success py-2 text-xs font-semibold text-white hover:opacity-90 transition-opacity cursor-pointer"
                     >
-                      Aprobar
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Aprobar</span>
                     </button>
                     <button
+                      type="button"
                       onClick={() => void handleDecision(appr, "rejected")}
-                      className="flex-1 rounded-md border border-rose-500/40 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/10"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-300 bg-red-50 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 transition-colors cursor-pointer"
                     >
-                      Rechazar
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Rechazar</span>
                     </button>
                   </div>
                 </div>
@@ -762,27 +882,29 @@ export default function WorkspacePage() {
               {humanInputTasks.map((t) => (
                 <div
                   key={t.id}
-                  className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-4 space-y-2.5"
+                  className="rounded-2xl border border-indigo-200 border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-sky-300">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-accent">
                       Input requerido: {t.title}
                     </span>
-                    <span className="text-[10px] uppercase text-sky-400">{t.priority}</span>
+                    <span className="font-mono text-xs uppercase text-accent">{t.priority}</span>
                   </div>
-                  <p className="text-xs text-slate-300">{t.question_prompt || t.description}</p>
+                  <p className="text-xs text-secondary">{t.question_prompt || t.description}</p>
                   <div className="flex gap-2">
                     <input
+                      aria-label={`Respuesta para ${t.title}`}
                       value={taskResponses[t.id] || ""}
                       onChange={(e) =>
                         setTaskResponses((prev) => ({ ...prev, [t.id]: e.target.value }))
                       }
                       placeholder="Escribí tu respuesta para reanudar al agente..."
-                      className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+                      className={`flex-1 ${inputBase}`}
                     />
                     <button
+                      type="button"
                       onClick={() => void handleRespondTask(t.id)}
-                      className="rounded-md bg-sky-500 px-3 py-1.5 text-xs font-medium text-slate-950"
+                      className="rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
                     >
                       Responder
                     </button>
@@ -791,26 +913,27 @@ export default function WorkspacePage() {
               ))}
 
               {pendingHumanCount === 0 && (
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-muted">
                   No hay aprobaciones ni solicitudes de información pendientes.
                 </p>
               )}
             </section>
 
             <section className="space-y-4">
-              <h2 className="text-sm font-semibold text-slate-200">
+              <h2 className="text-sm font-semibold text-foreground">
                 Tareas del Proyecto ({tasks.length})
               </h2>
               <form onSubmit={handleCreateTask} className="flex gap-2">
                 <input
+                  aria-label="Título de nueva tarea"
                   value={newTaskTitle}
                   onChange={(e) => setNewTaskTitle(e.target.value)}
                   placeholder="Nueva tarea operativa..."
-                  className="flex-1 rounded-md border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs"
+                  className={`flex-1 ${inputBase}`}
                 />
                 <button
                   type="submit"
-                  className="rounded-md bg-slate-800 px-3 py-1.5 text-xs hover:bg-slate-700"
+                  className="rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-xs font-medium text-foreground hover:bg-elevated transition-colors cursor-pointer"
                 >
                   Agregar
                 </button>
@@ -819,14 +942,14 @@ export default function WorkspacePage() {
                 {tasks.map((t) => (
                   <li
                     key={t.id}
-                    className="rounded-lg border border-slate-800 bg-slate-900/60 p-3 text-xs space-y-1"
+                    className="rounded-2xl border border-border-subtle bg-surface p-3 text-xs shadow-xs space-y-1"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-slate-200">{t.title}</span>
-                      <span className="text-[10px] uppercase text-slate-400">{t.status}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-foreground">{t.title}</span>
+                      <span className="font-mono text-xs uppercase text-muted">{t.status}</span>
                     </div>
                     {t.human_response && (
-                      <p className="text-[11px] text-emerald-300">
+                      <p className="text-xs font-medium text-emerald-700">
                         Respuesta: {t.human_response}
                       </p>
                     )}
@@ -839,20 +962,21 @@ export default function WorkspacePage() {
 
         {/* TAB 3: BOARD */}
         {activeTab === "board" && (
-          <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
             <form
               onSubmit={handleCreateNote}
-              className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
+              className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3"
             >
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <select
+                  aria-label="Tipo de nota"
                   value={noteKind}
                   onChange={(e) =>
                     setNoteKind(
                       e.target.value as "finding" | "decision" | "blocker" | "progress"
                     )
                   }
-                  className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+                  className={inputBase}
                 >
                   <option value="finding">Finding</option>
                   <option value="decision">Decision</option>
@@ -860,36 +984,39 @@ export default function WorkspacePage() {
                   <option value="progress">Progress</option>
                 </select>
                 <input
+                  aria-label="Título de la nota"
                   value={noteTitle}
                   onChange={(e) => setNoteTitle(e.target.value)}
                   placeholder="Título de la nota (pasiva, no ejecutable)..."
-                  className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs"
+                  className={`flex-1 ${inputBase}`}
                 />
               </div>
               <textarea
+                aria-label="Contenido de la nota"
                 value={noteContent}
                 onChange={(e) => setNoteContent(e.target.value)}
                 rows={3}
                 placeholder="Hallazgo, decisión o bloqueo..."
-                className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs"
+                className={`w-full ${inputBase}`}
               />
               <button
                 type="submit"
-                className="rounded-md bg-sky-500 px-4 py-1.5 text-xs font-medium text-slate-950"
+                className="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
               >
                 Publicar nota
               </button>
             </form>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {["all", "finding", "decision", "blocker", "progress"].map((k) => (
                 <button
                   key={k}
+                  type="button"
                   onClick={() => setNoteFilter(k)}
-                  className={`rounded-full px-3 py-1 text-xs capitalize ${
+                  className={`rounded-full px-3 py-1.5 text-xs capitalize transition-colors cursor-pointer ${
                     noteFilter === k
-                      ? "bg-slate-800 text-sky-300"
-                      : "text-slate-400 hover:bg-slate-900"
+                      ? "bg-indigo-50 text-accent font-semibold border border-indigo-200"
+                      : "text-muted hover:bg-surface"
                   }`}
                 >
                   {k}
@@ -897,23 +1024,25 @@ export default function WorkspacePage() {
               ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {visibleNotes.map((n) => (
                 <article
                   key={n.id}
-                  className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-2"
+                  className="rounded-2xl border border-border-subtle bg-surface p-4 shadow-xs space-y-2"
                 >
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-slate-100">{n.title}</h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">{n.title}</h3>
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[10px] uppercase ${
+                      className={`rounded-full border px-2.5 py-0.5 font-mono text-xs uppercase ${
                         NOTE_KIND_BADGE[n.kind] || NOTE_KIND_BADGE.progress
                       }`}
                     >
                       {n.kind}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-300 whitespace-pre-wrap">{n.content}</p>
+                  <p className="text-xs text-secondary whitespace-pre-wrap leading-relaxed">
+                    {n.content}
+                  </p>
                 </article>
               ))}
             </div>
@@ -922,9 +1051,9 @@ export default function WorkspacePage() {
 
         {/* TAB 4: ACTIVITY & METRICS */}
         {activeTab === "activity" && (
-          <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
             {metrics && (
-              <div className="grid grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 {[
                   { label: "Total Corridas", value: metrics.total_runs },
                   { label: "Completadas", value: metrics.completed_runs },
@@ -943,17 +1072,19 @@ export default function WorkspacePage() {
                 ].map((card) => (
                   <div
                     key={card.label}
-                    className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5"
+                    className="rounded-2xl border border-border-subtle bg-surface p-3.5 shadow-xs"
                   >
-                    <p className="text-[11px] text-slate-400">{card.label}</p>
-                    <p className="mt-1 text-lg font-semibold text-slate-100">{card.value}</p>
+                    <p className="text-xs text-muted">{card.label}</p>
+                    <p className="mt-1 font-mono text-lg font-semibold text-foreground">
+                      {card.value}
+                    </p>
                   </div>
                 ))}
               </div>
             )}
 
             <div className="space-y-3">
-              <h2 className="text-sm font-semibold text-slate-200">
+              <h2 className="text-sm font-semibold text-foreground">
                 Traza de Ejecuciones y Tool Calls
               </h2>
               {activity.map((r) => {
@@ -961,33 +1092,35 @@ export default function WorkspacePage() {
                 return (
                   <div
                     key={r.id}
-                    className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-2 text-xs"
+                    className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-2 text-xs"
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="font-semibold text-sky-300">
+                        <span className="font-mono font-semibold text-accent">
                           @{ag?.slug || r.agent_id.slice(0, 6)}
                         </span>
-                        <span className="text-slate-400">{r.trigger_type}</span>
+                        <span className="text-muted">{r.trigger_type}</span>
                         {r.parent_run_id && (
-                          <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                          <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-xs text-indigo-700">
                             Delegada · depth {r.depth}
                           </span>
                         )}
                       </div>
-                      <span className="uppercase font-medium text-slate-200">{r.status}</span>
+                      <span className="font-mono uppercase font-medium text-foreground">
+                        {r.status}
+                      </span>
                     </div>
                     {r.error_message && (
-                      <p className="text-rose-300">Error: {r.error_message}</p>
+                      <p className="font-medium text-red-700">Error: {r.error_message}</p>
                     )}
                     {r.tool_executions.length > 0 && (
-                      <ul className="space-y-1 border-t border-slate-800 pt-2">
+                      <ul className="space-y-1 border-t border-border-subtle pt-2">
                         {r.tool_executions.map((te) => (
-                          <li key={te.id} className="flex items-center justify-between text-[11px]">
-                            <span className="text-slate-300">
+                          <li key={te.id} className="flex items-center justify-between text-xs">
+                            <span className="font-mono text-secondary">
                               {te.tool} ({te.risk_level})
                             </span>
-                            <span className="text-slate-400">
+                            <span className="font-mono text-muted">
                               {te.status}
                               {te.duration_ms !== null ? ` · ${te.duration_ms}ms` : ""}
                             </span>

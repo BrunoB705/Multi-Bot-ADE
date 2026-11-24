@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -64,6 +65,11 @@ class ProviderOut(BaseModel):
     base_url: str
     credential_id: str | None
     is_enabled: bool
+
+
+class ProviderModelOut(BaseModel):
+    id: str
+    owned_by: str | None = None
 
 
 async def get_owned_project(
@@ -249,3 +255,61 @@ async def list_providers(
     )
     rows = (await session.execute(stmt)).scalars().all()
     return [ProviderOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.get(
+    "/{project_id}/providers/{provider_id}/models",
+    response_model=list[ProviderModelOut],
+)
+async def list_provider_models(
+    project_id: str,
+    provider_id: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    vault: SecretVault = Depends(get_secret_vault),
+) -> list[ProviderModelOut]:
+    """Consulta el endpoint /models del proveedor usando el secreto cifrado en servidor."""
+    await get_owned_project(project_id, current_user, session)
+    provider = await session.get(ProviderConnection, provider_id)
+    if not provider or provider.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Proveedor no encontrado"
+        )
+
+    headers = {"Accept": "application/json"}
+    if provider.credential_id:
+        cred = await session.get(SecretCredential, provider.credential_id)
+        if cred and cred.project_id == project_id:
+            api_key = vault.decrypt(cred.encrypted_value)
+            headers["Authorization"] = f"Bearer {api_key}"
+
+    url = f"{provider.base_url.rstrip('/')}/models"
+    transport = getattr(request.app.state, "provider_http_transport", None)
+    client_kwargs = {"timeout": 10.0}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    try:
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            resp = await client.get(url, headers=headers)
+            resp.raise_for_status()
+            payload = resp.json()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"No se pudieron listar modelos desde {url}: {exc}",
+        ) from exc
+
+    raw_items = payload.get("data", []) if isinstance(payload, dict) else []
+    models: list[ProviderModelOut] = []
+    for item in raw_items:
+        if isinstance(item, dict) and item.get("id"):
+            models.append(
+                ProviderModelOut(
+                    id=str(item["id"]),
+                    owned_by=str(item["owned_by"]) if item.get("owned_by") else None,
+                )
+            )
+    models.sort(key=lambda m: m.id.lower())
+    return models

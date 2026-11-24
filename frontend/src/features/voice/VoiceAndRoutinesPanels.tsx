@@ -1,5 +1,6 @@
 "use client";
 
+import { Clock, Mic, Pause, Phone, PhoneOff, Play } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
   AgentProfile,
@@ -103,17 +104,19 @@ export function VoiceCallPanel({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 space-y-6">
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-slate-100">
-          Sala de Voz en Tiempo Real (LiveKit-ready)
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+      <section className="rounded-2xl border border-border-subtle border-l-4 border-l-voice bg-surface p-5 shadow-xs space-y-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <Mic className="h-4 w-4 text-voice" aria-hidden="true" />
+          <span>Sala de Voz en Tiempo Real (LiveKit-ready)</span>
         </h2>
         {!activeSession ? (
-          <form onSubmit={handleStartCall} className="flex gap-2">
+          <form onSubmit={handleStartCall} className="flex flex-col sm:flex-row gap-2">
             <select
+              aria-label="Conversación para llamada de voz"
               value={selectedConvId || conversations[0]?.id || ""}
               onChange={(e) => setSelectedConvId(e.target.value)}
-              className="flex-1 rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs"
+              className="flex-1 rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground focus:border-accent"
             >
               {conversations.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -124,19 +127,20 @@ export function VoiceCallPanel({
             <button
               type="submit"
               disabled={conversations.length === 0}
-              className="rounded bg-purple-500 px-4 py-1.5 text-xs font-medium text-slate-950 disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-voice px-4 py-2 text-xs font-semibold text-white disabled:opacity-40 transition-opacity cursor-pointer"
             >
-              Iniciar llamada
+              <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Iniciar llamada</span>
             </button>
           </form>
         ) : (
           <div className="space-y-3">
-            <div className="flex items-center justify-between rounded-lg border border-purple-500/30 bg-purple-500/10 p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-purple-200 bg-purple-50 p-3.5 text-xs">
               <div>
-                <p className="font-semibold text-purple-200">
+                <p className="font-semibold text-purple-900">
                   En llamada · Sala {activeSession.room_name} ({activeSession.mode})
                 </p>
-                <p className="text-purple-300/80">
+                <p className="text-purple-700 mt-0.5">
                   Agentes conectados:{" "}
                   {activeSession.participant_agent_ids
                     .map((id) => `@${agentsById[id]?.slug || id.slice(0, 6)}`)
@@ -144,29 +148,32 @@ export function VoiceCallPanel({
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => void handleEndCall(activeSession.id)}
-                className="rounded bg-rose-500 px-3 py-1.5 text-xs font-medium text-slate-950"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-danger px-3 py-2 text-xs font-semibold text-white cursor-pointer"
               >
-                Colgar
+                <PhoneOff className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Colgar</span>
               </button>
             </div>
 
             <form onSubmit={handleUtterance} className="space-y-2">
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
+                  aria-label="Transcripción o turno hablado"
                   value={transcript}
                   onChange={(e) => setTranscript(e.target.value)}
                   placeholder="Transcripción / turno hablado (usá @slug en salas grupales)..."
-                  className="flex-1 rounded border border-slate-700 bg-slate-950 px-3 py-2 text-xs"
+                  className="flex-1 min-h-[44px] rounded-xl border border-border-strong bg-input px-3.5 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
                 />
                 <button
                   type="submit"
-                  className="rounded bg-sky-500 px-4 py-2 text-xs font-medium text-slate-950"
+                  className="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
                 >
                   Hablar
                 </button>
               </div>
-              <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
                 <input
                   type="checkbox"
                   checked={bargeIn}
@@ -174,7 +181,11 @@ export function VoiceCallPanel({
                 />
                 <span>Permitir interrupción (barge-in) sobre corrida activa</span>
               </label>
-              {feedback && <p className="text-xs text-sky-300">{feedback}</p>}
+              {feedback && (
+                <p role="status" className="text-xs font-medium text-accent">
+                  {feedback}
+                </p>
+              )}
             </form>
           </div>
         )}
@@ -267,23 +278,28 @@ export function RoutinesPanel({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 space-y-6">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
       <form
         onSubmit={handleCreate}
-        className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
+        className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3"
       >
-        <h2 className="text-sm font-semibold text-slate-100">Nueva Rutina Programada</h2>
-        <div className="grid grid-cols-3 gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <Clock className="h-4 w-4 text-accent" aria-hidden="true" />
+          <span>Nueva Rutina Programada</span>
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <input
+            aria-label="Nombre de la rutina"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Nombre (ej: Revisar errores diarios)"
-            className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            className="rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
           />
           <select
+            aria-label="Agente asignado"
             value={agentId || agents[0]?.id || ""}
             onChange={(e) => setAgentId(e.target.value)}
-            className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            className="rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground focus:border-accent"
           >
             {agents.map((a) => (
               <option key={a.id} value={a.id}>
@@ -292,25 +308,27 @@ export function RoutinesPanel({
             ))}
           </select>
           <input
+            aria-label="Intervalo en minutos"
             type="number"
             min={1}
             max={10080}
             value={intervalMinutes}
             onChange={(e) => setIntervalMinutes(Number(e.target.value))}
-            className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            className="rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground focus:border-accent"
           />
         </div>
         <textarea
+          aria-label="Instrucción periódica"
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
           rows={2}
           placeholder="Instrucción periódica que ejecutará el agente..."
-          className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-xs"
+          className="w-full rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
         />
         <button
           type="submit"
           disabled={agents.length === 0}
-          className="rounded bg-sky-500 px-4 py-1.5 text-xs font-medium text-slate-950 disabled:opacity-40"
+          className="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
         >
           Programar rutina
         </button>
@@ -320,32 +338,45 @@ export function RoutinesPanel({
         {routines.map((r) => (
           <div
             key={r.id}
-            className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 flex items-center justify-between text-xs"
+            className="rounded-2xl border border-border-subtle bg-surface p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
           >
             <div className="space-y-1">
-              <p className="font-semibold text-slate-100">
+              <p className="font-semibold text-foreground">
                 {r.name}{" "}
-                <span className="text-sky-400">
+                <span className="font-mono text-accent">
                   (@{agentsById[r.agent_id]?.slug || r.agent_id.slice(0, 6)})
                 </span>
               </p>
-              <p className="text-slate-400">
+              <p className="text-muted">
                 Cada {r.interval_minutes} min · Estado: {r.is_enabled ? "Activa" : "Pausada"} ·
                 Fallos consecutivos: {r.consecutive_failures}/{r.max_consecutive_failures}
               </p>
             </div>
             <div className="flex gap-2">
               <button
+                type="button"
                 onClick={() => void handleTrigger(r.id)}
-                className="rounded bg-indigo-500 px-3 py-1.5 text-xs font-medium text-slate-950"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
               >
-                Ejecutar ahora
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Ejecutar ahora</span>
               </button>
               <button
+                type="button"
                 onClick={() => void handleToggle(r)}
-                className="rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-200"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3 py-2 text-xs font-medium text-foreground hover:bg-elevated transition-colors cursor-pointer"
               >
-                {r.is_enabled ? "Pausar" : "Activar"}
+                {r.is_enabled ? (
+                  <>
+                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Pausar</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Activar</span>
+                  </>
+                )}
               </button>
             </div>
           </div>

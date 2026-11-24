@@ -1,33 +1,37 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 
-  /* Dark Mode (OLED) Surface Hierarchy */
-  --bg-canvas: #000000;
-  --bg-surface: #0e1117;
-  --bg-elevated: #161b22;
-  --bg-input: #05070a;
+  /* AI-Native UI Surface Hierarchy (Minimal Chrome) */
+  --bg-canvas: #f5f5f7;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f9fafb;
+  --bg-input: #ffffff;
+
+  /* Conversational Bubbles */
+  --user-bubble-bg: #e0e7ff;
+  --ai-bubble-bg: #ffffff;
 
   /* Borders */
-  --border-subtle: #242933;
-  --border-strong: #363d4a;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
 
-  /* Text (WCAG AA >= 4.5:1 on #000000 and #0e1117) */
-  --text-primary: #f8fafc;
-  --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
+  /* Text (WCAG AA >= 4.5:1 on light surfaces) */
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #475569;
 
-  /* Semantic & Neon Accents (OLED-optimized) */
-  --accent: #38bdf8;
-  --accent-hover: #7dd3fc;
-  --accent-foreground: #000000;
+  /* AI-Native Accents */
+  --accent: #6366f1;
+  --accent-hover: #4f46e5;
+  --accent-foreground: #ffffff;
 
-  --success: #22c55e;
+  --success: #10b981;
   --warning: #f59e0b;
-  --danger: #ef4444;
-  --info: #818cf8;
-  --voice: #c084fc;
+  --danger: #dc2626;
+  --info: #0891b2;
+  --voice: #7c3aed;
 }
 
 @theme inline {
@@ -35,6 +39,8 @@
   --color-surface: var(--bg-surface);
   --color-elevated: var(--bg-elevated);
   --color-input: var(--bg-input);
+  --color-user-bubble: var(--user-bubble-bg);
+  --color-ai-bubble: var(--ai-bubble-bg);
   --color-border-subtle: var(--border-subtle);
   --color-border-strong: var(--border-strong);
   --color-foreground: var(--text-primary);
@@ -49,7 +55,7 @@
   --color-info: var(--info);
   --color-voice: var(--voice);
 
-  --font-sans: var(--font-ibm-plex-sans), system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-inter), system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -63,6 +69,33 @@ body {
 :where(a, button, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+@keyframes ai-dot-pulse {
+  0%, 80%, 100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ai-typing-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background-color: var(--accent);
+  animation: ai-dot-pulse 1.4s infinite ease-in-out both;
+}
+
+.ai-typing-dot:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.ai-typing-dot:nth-child(3) {
+  animation-delay: 0.4s;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
@@ -108,3 +109,24 @@ def test_projects_secrets_providers_and_agents_crud(tmp_path: Path) -> None:
         listed_mem = client.get(f"/api/v1/projects/{project_id}/agents/{agent1_id}/memory")
         assert len(listed_mem.json()) == 1
         assert listed_mem.json()[0]["key"] == "arquitectura"
+
+        # Descubrimiento de modelos desde /models del proveedor
+        def _models_mock(request: httpx.Request) -> httpx.Response:
+            assert request.headers.get("Authorization") == "Bearer sk-super-secret-value"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "glm-5", "owned_by": "opencode"},
+                        {"id": "deepseek-v4.1-flash", "owned_by": "opencode"},
+                    ]
+                },
+            )
+
+        client.app.state.provider_http_transport = httpx.MockTransport(_models_mock)  # type: ignore[attr-defined]
+        models_resp = client.get(
+            f"/api/v1/projects/{project_id}/providers/{provider_id}/models"
+        )
+        assert models_resp.status_code == 200
+        model_ids = [m["id"] for m in models_resp.json()]
+        assert model_ids == ["deepseek-v4.1-flash", "glm-5"]

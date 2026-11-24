@@ -7,6 +7,7 @@ import {
   apiFetch,
   McpServerItem,
   ProviderItem,
+  ProviderModelItem,
   SecretItem,
   ToolCatalogItem,
 } from "@/lib/api";
@@ -14,15 +15,21 @@ import {
 interface SettingsPanelProps {
   projectId: string;
   agents: AgentProfile[];
+  onRefreshAgents: () => Promise<void>;
   onError: (msg: string | null) => void;
 }
 
 const inputClass =
-  "w-full rounded-lg border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent";
+  "w-full rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent";
 const selectClass =
-  "w-full rounded-lg border border-border-strong bg-input px-2.5 py-2 text-xs text-foreground focus:border-accent";
+  "w-full rounded-xl border border-border-strong bg-input px-2.5 py-2 text-xs text-foreground focus:border-accent";
 
-export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps) {
+export function SettingsPanel({
+  projectId,
+  agents,
+  onRefreshAgents,
+  onError,
+}: SettingsPanelProps) {
   const [secrets, setSecrets] = useState<SecretItem[]>([]);
   const [providers, setProviders] = useState<ProviderItem[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerItem[]>([]);
@@ -48,6 +55,15 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
   const [permRepos, setPermRepos] = useState("");
   const [permCredId, setPermCredId] = useState("");
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  const [editAgentId, setEditAgentId] = useState("");
+  const [editProviderId, setEditProviderId] = useState("");
+  const [editModelId, setEditModelId] = useState("");
+  const [editTalkerModelId, setEditTalkerModelId] = useState("");
+  const [editInstructions, setEditInstructions] = useState("");
+  const [agentSavedMsg, setAgentSavedMsg] = useState<string | null>(null);
+  const [providerModels, setProviderModels] = useState<ProviderModelItem[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
 
   const loadSettings = useCallback(async () => {
     try {
@@ -163,11 +179,68 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
     }
   }
 
+  const loadProviderModels = useCallback(
+    async (providerId: string) => {
+      if (!providerId) {
+        setProviderModels([]);
+        return;
+      }
+      setLoadingModels(true);
+      try {
+        const list = await apiFetch<ProviderModelItem[]>(
+          `/api/v1/projects/${projectId}/providers/${providerId}/models`
+        );
+        setProviderModels(list);
+      } catch {
+        setProviderModels([]);
+      } finally {
+        setLoadingModels(false);
+      }
+    },
+    [projectId]
+  );
+
+  function handleSelectAgentToEdit(agentId: string) {
+    setEditAgentId(agentId);
+    setAgentSavedMsg(null);
+    const ag = agents.find((a) => a.id === agentId);
+    if (ag) {
+      const pid = ag.provider_connection_id || "";
+      setEditProviderId(pid);
+      setEditModelId(ag.model_id || "");
+      setEditTalkerModelId(ag.talker_model_id || "");
+      setEditInstructions(ag.system_instructions || "");
+      void loadProviderModels(pid);
+    }
+  }
+
+  async function handleSaveAgentModel(e: FormEvent) {
+    e.preventDefault();
+    if (!editAgentId || !editModelId.trim()) return;
+    onError(null);
+    setAgentSavedMsg(null);
+    try {
+      await apiFetch(`/api/v1/projects/${projectId}/agents/${editAgentId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          provider_connection_id: editProviderId || null,
+          model_id: editModelId.trim(),
+          talker_model_id: editTalkerModelId.trim() || null,
+          system_instructions: editInstructions,
+        }),
+      });
+      setAgentSavedMsg("Modelo y proveedor asignados al agente.");
+      await onRefreshAgents();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo actualizar el agente");
+    }
+  }
+
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
       {/* Secretos Cifrados */}
-      <section className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
-        <h2 className="flex items-center gap-2 font-mono text-sm font-semibold text-foreground">
+      <section className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <KeyRound className="h-4 w-4 text-accent" aria-hidden="true" />
           <span>Secretos Cifrados ({secrets.length})</span>
         </h2>
@@ -189,7 +262,7 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
           />
           <button
             type="submit"
-            className="rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+            className="rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
           >
             Guardar secreto
           </button>
@@ -198,7 +271,7 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
           {secrets.map((s) => (
             <li
               key={s.id}
-              className="flex justify-between rounded-lg border border-border-subtle bg-input px-3 py-2"
+              className="flex justify-between rounded-xl border border-border-subtle bg-elevated px-3 py-2"
             >
               <span className="font-mono">{s.name}</span>
               <span className="font-mono text-muted">[CIFRADO]</span>
@@ -208,8 +281,8 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
       </section>
 
       {/* Proveedores LLM */}
-      <section className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
-        <h2 className="flex items-center gap-2 font-mono text-sm font-semibold text-foreground">
+      <section className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Cpu className="h-4 w-4 text-accent" aria-hidden="true" />
           <span>Proveedores LLM ({providers.length})</span>
         </h2>
@@ -226,7 +299,7 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
               aria-label="Tipo de proveedor"
               value={provType}
               onChange={(e) => setProvType(e.target.value)}
-              className="rounded-lg border border-border-strong bg-input px-2.5 py-2 text-xs text-foreground focus:border-accent"
+              className="rounded-xl border border-border-strong bg-input px-2.5 py-2 text-xs text-foreground focus:border-accent"
             >
               <option value="opencode">opencode</option>
               <option value="openai_compatible">openai_compatible</option>
@@ -254,7 +327,7 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
           </select>
           <button
             type="submit"
-            className="rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+            className="rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
           >
             Agregar proveedor
           </button>
@@ -263,7 +336,7 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
           {providers.map((p) => (
             <li
               key={p.id}
-              className="rounded-lg border border-border-subtle bg-input px-3 py-2"
+              className="rounded-xl border border-border-subtle bg-elevated px-3 py-2"
             >
               <span className="font-medium text-foreground">{p.name}</span>{" "}
               <span className="font-mono text-muted">({p.provider_type})</span>
@@ -273,9 +346,9 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
       </section>
 
       {/* Servidores MCP */}
-      <section className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
-        <h2 className="flex items-center gap-2 font-mono text-sm font-semibold text-foreground">
-          <Server className="h-4 w-4 text-accent" aria-hidden="true" />
+      <section className="rounded-2xl border border-border-subtle border-l-4 border-l-info bg-surface p-4 shadow-xs space-y-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <Server className="h-4 w-4 text-info" aria-hidden="true" />
           <span>Servidores MCP ({mcpServers.length})</span>
         </h2>
         <form onSubmit={handleCreateMcp} className="space-y-2">
@@ -308,7 +381,7 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
           </select>
           <button
             type="submit"
-            className="rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+            className="rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
           >
             Registrar MCP
           </button>
@@ -317,7 +390,7 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
           {mcpServers.map((m) => (
             <li
               key={m.id}
-              className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-input px-3 py-2"
+              className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-elevated px-3 py-2"
             >
               <span className="font-mono font-medium text-foreground">mcp:{m.name}</span>
               <span className="text-muted truncate">{m.url}</span>
@@ -327,8 +400,8 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
       </section>
 
       {/* Permisos Granulares por Agente */}
-      <section className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
-        <h2 className="flex items-center gap-2 font-mono text-sm font-semibold text-foreground">
+      <section className="rounded-2xl border border-border-subtle border-l-4 border-l-success bg-surface p-4 shadow-xs space-y-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Shield className="h-4 w-4 text-success" aria-hidden="true" />
           <span>Permisos Granulares (Deny by Default)</span>
         </h2>
@@ -393,15 +466,146 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
           <button
             type="submit"
             disabled={!permAgentId}
-            className="rounded-lg bg-success px-3.5 py-2 text-xs font-semibold text-accent-foreground disabled:opacity-40 transition-colors cursor-pointer"
+            className="rounded-xl bg-success px-3.5 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
           >
             Guardar permiso
           </button>
           {savedMsg && (
-            <p role="status" className="text-xs text-emerald-300">
+            <p role="status" className="text-xs font-medium text-emerald-700">
               {savedMsg}
             </p>
           )}
+        </form>
+      </section>
+
+      {/* Asignar Proveedor y Modelo Real a un Agente */}
+      <section className="md:col-span-2 rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <Cpu className="h-4 w-4 text-accent" aria-hidden="true" />
+          <span>Modelo y Proveedor por Agente</span>
+        </h2>
+        <form onSubmit={handleSaveAgentModel} className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <select
+            aria-label="Agente a configurar"
+            value={editAgentId}
+            onChange={(e) => handleSelectAgentToEdit(e.target.value)}
+            className={selectClass}
+          >
+            <option value="">Seleccioná un agente...</option>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name} (@{a.slug}) · actual: {a.model_id}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex gap-2">
+            <select
+              aria-label="Proveedor del agente"
+              value={editProviderId}
+              onChange={(e) => {
+                const pid = e.target.value;
+                setEditProviderId(pid);
+                void loadProviderModels(pid);
+              }}
+              className={selectClass}
+            >
+              <option value="">Sin proveedor (usa Mock local)</option>
+              {providers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.provider_type})
+                </option>
+              ))}
+            </select>
+            {editProviderId && (
+              <button
+                type="button"
+                onClick={() => void loadProviderModels(editProviderId)}
+                disabled={loadingModels}
+                className="rounded-xl border border-border-strong bg-elevated px-3 py-2 text-xs font-medium text-accent hover:bg-canvas disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                {loadingModels ? "..." : "Listar"}
+              </button>
+            )}
+          </div>
+
+          {providerModels.length > 0 ? (
+            <select
+              aria-label="Seleccionar modelo del proveedor"
+              value={providerModels.some((m) => m.id === editModelId) ? editModelId : "__custom__"}
+              onChange={(e) => {
+                if (e.target.value !== "__custom__") {
+                  setEditModelId(e.target.value);
+                }
+              }}
+              className={selectClass}
+            >
+              <option value="__custom__">
+                Seleccioná un modelo ({providerModels.length} disponibles)...
+              </option>
+              {providerModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              aria-label="Identificador de modelo"
+              value={editModelId}
+              onChange={(e) => setEditModelId(e.target.value)}
+              placeholder="model_id (ej: deepseek-v4.1-flash, llama3.2)"
+              className={inputClass}
+            />
+          )}
+
+          {providerModels.length > 0 ? (
+            <select
+              aria-label="Modelo Talker opcional"
+              value={editTalkerModelId}
+              onChange={(e) => setEditTalkerModelId(e.target.value)}
+              className={selectClass}
+            >
+              <option value="">talker_model_id opcional (mismo modelo)</option>
+              {providerModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  Talker: {m.id}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              aria-label="Modelo Talker opcional"
+              value={editTalkerModelId}
+              onChange={(e) => setEditTalkerModelId(e.target.value)}
+              placeholder="talker_model_id opcional"
+              className={inputClass}
+            />
+          )}
+
+          <textarea
+            aria-label="Instrucciones del sistema"
+            value={editInstructions}
+            onChange={(e) => setEditInstructions(e.target.value)}
+            rows={2}
+            placeholder="System instructions del agente..."
+            className={`md:col-span-2 ${inputClass}`}
+          />
+
+          <div className="md:col-span-2 flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={!editAgentId || !editModelId.trim()}
+              className="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              Guardar configuración del agente
+            </button>
+            {agentSavedMsg && (
+              <p role="status" className="text-xs font-medium text-emerald-700">
+                {agentSavedMsg}
+              </p>
+            )}
+          </div>
         </form>
       </section>
     </div>

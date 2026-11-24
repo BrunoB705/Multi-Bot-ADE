@@ -33,14 +33,14 @@ export default function LoginPage() {
     <main className="min-h-screen bg-canvas flex items-center justify-center p-4 sm:p-6">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-2xl border border-border-subtle bg-surface p-6 sm:p-8 shadow-[0_0_40px_-15px_rgba(56,189,248,0.16)] space-y-5"
+        className="w-full max-w-md rounded-2xl border border-border-subtle bg-surface p-6 sm:p-8 shadow-sm space-y-5"
       >
         <div className="space-y-1">
-          <div className="inline-flex items-center gap-2 text-accent">
+          <div className="inline-flex items-center gap-1.5 text-accent">
             <Lock className="h-4 w-4" aria-hidden="true" />
-            <span className="font-mono text-xs uppercase tracking-wider">Owner Access</span>
+            <span className="text-xs font-semibold uppercase tracking-wider">Owner Access</span>
           </div>
-          <h1 className="font-mono text-2xl font-semibold text-foreground">{APP_DISPLAY_NAME}</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">{APP_DISPLAY_NAME}</h1>
           <p className="text-sm text-muted">Acceso privado del propietario</p>
         </div>
 
@@ -55,7 +55,7 @@ export default function LoginPage() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
-            className="w-full rounded-lg border border-border-strong bg-input px-3 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent"
+            className="w-full min-h-[44px] rounded-xl border border-border-strong bg-input px-3.5 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent"
           />
         </div>
 
@@ -70,14 +70,14 @@ export default function LoginPage() {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
-            className="w-full rounded-lg border border-border-strong bg-input px-3 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent"
+            className="w-full min-h-[44px] rounded-xl border border-border-strong bg-input px-3.5 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent"
           />
         </div>
 
         {error && (
           <p
             role="alert"
-            className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-red-300"
+            className="rounded-xl border border-danger/30 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
           >
             {error}
           </p>
@@ -86,7 +86,7 @@ export default function LoginPage() {
         <button
           type="submit"
           disabled={loading}
-          className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
+          className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
         >
           <LogIn className="h-4 w-4" aria-hidden="true" />
           <span>{loading ? "Ingresando..." : "Ingresar"}</span>

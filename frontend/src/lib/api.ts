@@ -140,6 +140,11 @@ export interface ProviderItem {
   is_enabled: boolean;
 }
 
+export interface ProviderModelItem {
+  id: string;
+  owned_by?: string | null;
+}
+
 export interface ToolCatalogItem {
   tool_name: string;
   action_name: string;

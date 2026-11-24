@@ -15,19 +15,19 @@ test("flujo completo en navegador: login, proyecto, dos agentes, sala grupal, ch
   // 1. Crear proyecto único
   const projectName = `E2E-${Date.now()}`;
   await page.fill('input[placeholder="Nuevo proyecto..."]', projectName);
-  await page.click('button:has-text("+")');
+  await page.click('button[aria-label="Crear proyecto"]');
   await expect(page.getByText(`Proyecto: ${projectName}`)).toBeVisible();
 
   // 2. Crear dos agentes
   await page.fill('input[placeholder="slug (ej: investigador)"]', "investigador");
   await page.fill('input[placeholder="Nombre visible"]', "Investigador");
   await page.click('button:has-text("Crear")');
-  await expect(page.getByText("@investigador")).toBeVisible();
+  await expect(page.getByText("@investigador", { exact: true }).first()).toBeVisible();
 
   await page.fill('input[placeholder="slug (ej: investigador)"]', "operador");
   await page.fill('input[placeholder="Nombre visible"]', "Operador");
   await page.click('button:has-text("Crear")');
-  await expect(page.getByText("@operador")).toBeVisible();
+  await expect(page.getByText("@operador", { exact: true }).first()).toBeVisible();
 
   // 3. Crear sala grupal con ambos agentes
   await page.click('button:has-text("+ Sala grupal")');
