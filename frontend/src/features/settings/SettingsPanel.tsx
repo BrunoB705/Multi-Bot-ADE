@@ -1,15 +1,18 @@
 "use client";
 
-import { Cpu, KeyRound, Server, Shield } from "lucide-react";
+import { Brain, Cpu, KeyRound, RefreshCw, Server, Shield, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
+  AgentMemoryItem,
   AgentProfile,
   apiFetch,
+  DiscoveredMcpTool,
   McpServerItem,
   ProviderItem,
   ProviderModelItem,
   SecretItem,
   ToolCatalogItem,
+  ToolPermissionItem,
 } from "@/lib/api";
 
 interface SettingsPanelProps {
@@ -55,15 +58,25 @@ export function SettingsPanel({
   const [permRepos, setPermRepos] = useState("");
   const [permCredId, setPermCredId] = useState("");
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [agentPermissions, setAgentPermissions] = useState<ToolPermissionItem[]>([]);
+  const [discoveredMcpTools, setDiscoveredMcpTools] = useState<DiscoveredMcpTool[]>([]);
+  const [discoveringMcpId, setDiscoveringMcpId] = useState<string | null>(null);
 
   const [editAgentId, setEditAgentId] = useState("");
   const [editProviderId, setEditProviderId] = useState("");
   const [editModelId, setEditModelId] = useState("");
   const [editTalkerModelId, setEditTalkerModelId] = useState("");
   const [editInstructions, setEditInstructions] = useState("");
+  const [editMaxSteps, setEditMaxSteps] = useState(8);
+  const [editDailyBudget, setEditDailyBudget] = useState("");
+  const [editIsEnabled, setEditIsEnabled] = useState(true);
   const [agentSavedMsg, setAgentSavedMsg] = useState<string | null>(null);
   const [providerModels, setProviderModels] = useState<ProviderModelItem[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
+
+  const [memoryEntries, setMemoryEntries] = useState<AgentMemoryItem[]>([]);
+  const [memKey, setMemKey] = useState("");
+  const [memContent, setMemContent] = useState("");
 
   const loadSettings = useCallback(async () => {
     try {
@@ -146,6 +159,155 @@ export function SettingsPanel({
     }
   }
 
+  const loadAgentPermissions = useCallback(
+    async (agentId: string) => {
+      if (!agentId) {
+        setAgentPermissions([]);
+        return;
+      }
+      try {
+        const list = await apiFetch<ToolPermissionItem[]>(
+          `/api/v1/projects/${projectId}/agents/${agentId}/permissions`
+        );
+        setAgentPermissions(list);
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Error al cargar permisos del agente");
+      }
+    },
+    [projectId, onError]
+  );
+
+  const loadAgentMemory = useCallback(
+    async (agentId: string) => {
+      if (!agentId) {
+        setMemoryEntries([]);
+        return;
+      }
+      try {
+        const list = await apiFetch<AgentMemoryItem[]>(
+          `/api/v1/projects/${projectId}/agents/${agentId}/memory`
+        );
+        setMemoryEntries(list);
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Error al cargar memoria del agente");
+      }
+    },
+    [projectId, onError]
+  );
+
+  async function handleDeleteSecret(secret: SecretItem) {
+    if (!window.confirm(`¿Eliminar el secreto "${secret.name}"?`)) return;
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${projectId}/secrets/${secret.id}`, {
+        method: "DELETE",
+      });
+      await loadSettings();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo eliminar el secreto");
+    }
+  }
+
+  async function handleDeleteProvider(provider: ProviderItem) {
+    if (!window.confirm(`¿Eliminar el proveedor "${provider.name}"?`)) return;
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${projectId}/providers/${provider.id}`, {
+        method: "DELETE",
+      });
+      await loadSettings();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo eliminar el proveedor");
+    }
+  }
+
+  async function handleDeleteMcp(server: McpServerItem) {
+    if (!window.confirm(`¿Eliminar el servidor MCP "mcp:${server.name}"?`)) return;
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${projectId}/mcp-servers/${server.id}`, {
+        method: "DELETE",
+      });
+      setDiscoveredMcpTools((prev) =>
+        prev.filter((t) => t.tool_name !== `mcp:${server.name}`)
+      );
+      await loadSettings();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo eliminar el servidor MCP");
+    }
+  }
+
+  async function handleDiscoverMcpTools(server: McpServerItem) {
+    onError(null);
+    setDiscoveringMcpId(server.id);
+    try {
+      const tools = await apiFetch<DiscoveredMcpTool[]>(
+        `/api/v1/projects/${projectId}/mcp-servers/${server.id}/tools`
+      );
+      setDiscoveredMcpTools((prev) => {
+        const others = prev.filter((t) => t.tool_name !== `mcp:${server.name}`);
+        return [...others, ...tools];
+      });
+      setSavedMsg(
+        `Descubiertas ${tools.length} herramienta(s) en mcp:${server.name}. Ya podés asignar permisos.`
+      );
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudieron descubrir tools MCP");
+    } finally {
+      setDiscoveringMcpId(null);
+    }
+  }
+
+  async function handleDeletePermission(perm: ToolPermissionItem) {
+    if (!permAgentId) return;
+    onError(null);
+    try {
+      await apiFetch(
+        `/api/v1/projects/${projectId}/agents/${permAgentId}/permissions/${perm.id}`,
+        { method: "DELETE" }
+      );
+      await loadAgentPermissions(permAgentId);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo eliminar el permiso");
+    }
+  }
+
+  async function handleUpsertMemory(e: FormEvent) {
+    e.preventDefault();
+    if (!editAgentId || !memKey.trim() || !memContent.trim()) return;
+    onError(null);
+    try {
+      await apiFetch(
+        `/api/v1/projects/${projectId}/agents/${editAgentId}/memory/${encodeURIComponent(
+          memKey.trim()
+        )}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ content: memContent.trim() }),
+        }
+      );
+      setMemKey("");
+      setMemContent("");
+      await loadAgentMemory(editAgentId);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo guardar la memoria");
+    }
+  }
+
+  async function handleDeleteMemory(key: string) {
+    if (!editAgentId) return;
+    onError(null);
+    try {
+      await apiFetch(
+        `/api/v1/projects/${projectId}/agents/${editAgentId}/memory/${encodeURIComponent(key)}`,
+        { method: "DELETE" }
+      );
+      await loadAgentMemory(editAgentId);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo eliminar la memoria");
+    }
+  }
+
   async function handleGrantPermission(e: FormEvent) {
     e.preventDefault();
     if (!permAgentId || !permToolFull.includes(".")) return;
@@ -163,6 +325,11 @@ export function SettingsPanel({
     if (permCredId) {
       constraints.credential_id = permCredId;
     }
+    const mcpMatch = discoveredMcpTools.find((t) => t.full_name === permToolFull);
+    if (mcpMatch) {
+      if (mcpMatch.input_schema) constraints.input_schema = mcpMatch.input_schema;
+      if (mcpMatch.description) constraints.description = mcpMatch.description;
+    }
     try {
       await apiFetch(`/api/v1/projects/${projectId}/agents/${permAgentId}/permissions`, {
         method: "PUT",
@@ -174,6 +341,7 @@ export function SettingsPanel({
         }),
       });
       setSavedMsg(`Permiso actualizado: ${permToolFull} -> ${permPolicy}`);
+      await loadAgentPermissions(permAgentId);
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo guardar el permiso");
     }
@@ -210,7 +378,13 @@ export function SettingsPanel({
       setEditModelId(ag.model_id || "");
       setEditTalkerModelId(ag.talker_model_id || "");
       setEditInstructions(ag.system_instructions || "");
+      setEditMaxSteps(ag.max_steps || 8);
+      setEditDailyBudget(ag.daily_token_budget != null ? String(ag.daily_token_budget) : "");
+      setEditIsEnabled(ag.is_enabled);
       void loadProviderModels(pid);
+      void loadAgentMemory(ag.id);
+    } else {
+      setMemoryEntries([]);
     }
   }
 
@@ -219,6 +393,7 @@ export function SettingsPanel({
     if (!editAgentId || !editModelId.trim()) return;
     onError(null);
     setAgentSavedMsg(null);
+    const parsedBudget = editDailyBudget.trim() ? Number(editDailyBudget.trim()) : null;
     try {
       await apiFetch(`/api/v1/projects/${projectId}/agents/${editAgentId}`, {
         method: "PATCH",
@@ -227,9 +402,12 @@ export function SettingsPanel({
           model_id: editModelId.trim(),
           talker_model_id: editTalkerModelId.trim() || null,
           system_instructions: editInstructions,
+          max_steps: Number(editMaxSteps) || 8,
+          daily_token_budget: parsedBudget && parsedBudget >= 100 ? parsedBudget : null,
+          is_enabled: editIsEnabled,
         }),
       });
-      setAgentSavedMsg("Modelo y proveedor asignados al agente.");
+      setAgentSavedMsg("Configuración guardada en el agente.");
       await onRefreshAgents();
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo actualizar el agente");
@@ -271,10 +449,20 @@ export function SettingsPanel({
           {secrets.map((s) => (
             <li
               key={s.id}
-              className="flex justify-between rounded-xl border border-border-subtle bg-elevated px-3 py-2"
+              className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-elevated px-3 py-2"
             >
-              <span className="font-mono">{s.name}</span>
-              <span className="font-mono text-muted">[CIFRADO]</span>
+              <span className="font-mono truncate">{s.name}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="font-mono text-muted">[CIFRADO]</span>
+                <button
+                  type="button"
+                  aria-label={`Eliminar secreto ${s.name}`}
+                  onClick={() => void handleDeleteSecret(s)}
+                  className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </li>
           ))}
         </ul>
@@ -336,10 +524,20 @@ export function SettingsPanel({
           {providers.map((p) => (
             <li
               key={p.id}
-              className="rounded-xl border border-border-subtle bg-elevated px-3 py-2"
+              className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-elevated px-3 py-2"
             >
-              <span className="font-medium text-foreground">{p.name}</span>{" "}
-              <span className="font-mono text-muted">({p.provider_type})</span>
+              <div className="min-w-0 truncate">
+                <span className="font-medium text-foreground">{p.name}</span>{" "}
+                <span className="font-mono text-muted">({p.provider_type})</span>
+              </div>
+              <button
+                type="button"
+                aria-label={`Eliminar proveedor ${p.name}`}
+                onClick={() => void handleDeleteProvider(p)}
+                className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
             </li>
           ))}
         </ul>
@@ -392,8 +590,30 @@ export function SettingsPanel({
               key={m.id}
               className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-elevated px-3 py-2"
             >
-              <span className="font-mono font-medium text-foreground">mcp:{m.name}</span>
-              <span className="text-muted truncate">{m.url}</span>
+              <div className="min-w-0 flex-1">
+                <span className="font-mono font-medium text-foreground">mcp:{m.name}</span>{" "}
+                <span className="text-muted truncate block">{m.url}</span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  aria-label={`Descubrir herramientas de mcp:${m.name}`}
+                  disabled={discoveringMcpId === m.id}
+                  onClick={() => void handleDiscoverMcpTools(m)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2 py-1 text-xs font-medium text-accent hover:bg-canvas disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  <span>{discoveringMcpId === m.id ? "..." : "Tools"}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Eliminar servidor MCP ${m.name}`}
+                  onClick={() => void handleDeleteMcp(m)}
+                  className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </li>
           ))}
         </ul>
@@ -409,7 +629,10 @@ export function SettingsPanel({
           <select
             aria-label="Agente para permiso"
             value={permAgentId}
-            onChange={(e) => setPermAgentId(e.target.value)}
+            onChange={(e) => {
+              setPermAgentId(e.target.value);
+              void loadAgentPermissions(e.target.value);
+            }}
             className={selectClass}
           >
             <option value="">Seleccioná un agente...</option>
@@ -428,6 +651,11 @@ export function SettingsPanel({
             {catalog.map((c) => (
               <option key={c.full_name} value={c.full_name}>
                 {c.full_name} [{c.risk_level}]
+              </option>
+            ))}
+            {discoveredMcpTools.map((t) => (
+              <option key={t.full_name} value={t.full_name}>
+                {t.full_name} [mcp]
               </option>
             ))}
           </select>
@@ -476,6 +704,39 @@ export function SettingsPanel({
             </p>
           )}
         </form>
+        {permAgentId && (
+          <div className="space-y-1.5 pt-2 border-t border-border-subtle">
+            <p className="text-xs font-medium text-muted">
+              Permisos activos ({agentPermissions.length})
+            </p>
+            <ul className="space-y-1 text-xs">
+              {agentPermissions.map((perm) => (
+                <li
+                  key={perm.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-elevated px-3 py-1.5"
+                >
+                  <span className="font-mono text-foreground truncate">
+                    {perm.tool_name}.{perm.action_name}
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono text-muted">{perm.policy}</span>
+                    <button
+                      type="button"
+                      aria-label={`Revocar permiso ${perm.tool_name}.${perm.action_name}`}
+                      onClick={() => void handleDeletePermission(perm)}
+                      className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+              {agentPermissions.length === 0 && (
+                <li className="text-muted">Sin permisos asignados (Deny by default).</li>
+              )}
+            </ul>
+          </div>
+        )}
       </section>
 
       {/* Asignar Proveedor y Modelo Real a un Agente */}
@@ -592,6 +853,45 @@ export function SettingsPanel({
             className={`md:col-span-2 ${inputClass}`}
           />
 
+          <div className="flex flex-col gap-1">
+            <label htmlFor="edit-max-steps" className="text-xs text-muted">
+              Máximo de pasos por corrida (1-30)
+            </label>
+            <input
+              id="edit-max-steps"
+              type="number"
+              min={1}
+              max={30}
+              value={editMaxSteps}
+              onChange={(e) => setEditMaxSteps(Number(e.target.value))}
+              className={inputClass}
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor="edit-daily-budget" className="text-xs text-muted">
+              Presupuesto diario de tokens (vacío = sin límite)
+            </label>
+            <input
+              id="edit-daily-budget"
+              type="number"
+              min={100}
+              value={editDailyBudget}
+              onChange={(e) => setEditDailyBudget(e.target.value)}
+              placeholder="Ej: 50000"
+              className={inputClass}
+            />
+          </div>
+
+          <label className="md:col-span-2 flex items-center gap-2 text-xs text-secondary cursor-pointer">
+            <input
+              type="checkbox"
+              checked={editIsEnabled}
+              onChange={(e) => setEditIsEnabled(e.target.checked)}
+            />
+            <span>Agente habilitado (puede recibir turnos y delegaciones)</span>
+          </label>
+
           <div className="md:col-span-2 flex items-center gap-3">
             <button
               type="submit"
@@ -601,12 +901,68 @@ export function SettingsPanel({
               Guardar configuración del agente
             </button>
             {agentSavedMsg && (
-              <p role="status" className="text-xs font-medium text-emerald-700">
+              <p role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
                 {agentSavedMsg}
               </p>
             )}
           </div>
         </form>
+
+        {editAgentId && (
+          <div className="pt-4 border-t border-border-subtle space-y-3">
+            <h3 className="flex items-center gap-2 text-xs font-semibold text-foreground">
+              <Brain className="h-4 w-4 text-accent" aria-hidden="true" />
+              <span>Memoria Privada del Agente ({memoryEntries.length})</span>
+            </h3>
+            <form onSubmit={handleUpsertMemory} className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              <input
+                aria-label="Clave de memoria"
+                value={memKey}
+                onChange={(e) => setMemKey(e.target.value)}
+                placeholder="Clave (ej: estilo, convenciones)"
+                className={inputClass}
+              />
+              <input
+                aria-label="Contenido de memoria"
+                value={memContent}
+                onChange={(e) => setMemContent(e.target.value)}
+                placeholder="Regla o dato privado acotado..."
+                className={inputClass}
+              />
+              <button
+                type="submit"
+                disabled={!memKey.trim() || !memContent.trim()}
+                className="rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                Guardar memoria
+              </button>
+            </form>
+            <ul className="space-y-1.5 text-xs">
+              {memoryEntries.map((entry) => (
+                <li
+                  key={entry.id}
+                  className="flex items-start justify-between gap-2 rounded-xl border border-border-subtle bg-elevated px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono font-semibold text-foreground">{entry.key}:</span>{" "}
+                    <span className="text-secondary whitespace-pre-wrap">{entry.content}</span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Eliminar memoria ${entry.key}`}
+                    onClick={() => void handleDeleteMemory(entry.key)}
+                    className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+              {memoryEntries.length === 0 && (
+                <li className="text-muted">Sin entradas de memoria privada para este agente.</li>
+              )}
+            </ul>
+          </div>
+        )}
       </section>
     </div>
   );

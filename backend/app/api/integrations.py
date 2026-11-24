@@ -178,6 +178,11 @@ async def discover_mcp_server_tools(
             "action_name": t.get("name", ""),
             "full_name": f"mcp:{server.name}.{t.get('name', '')}",
             "description": t.get("description", ""),
+            "input_schema": (
+                t.get("inputSchema")
+                if isinstance(t.get("inputSchema"), dict)
+                else {"type": "object", "properties": {}}
+            ),
         }
         for t in tools
         if t.get("name")

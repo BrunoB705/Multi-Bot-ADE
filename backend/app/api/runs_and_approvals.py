@@ -208,7 +208,12 @@ async def cancel_run(
         return RunOut.model_validate(run, from_attributes=True)
 
     run.cancel_requested_at = utcnow()
-    if run.status in (RunStatus.QUEUED.value, RunStatus.AWAITING_APPROVAL.value):
+    if run.status in (
+        RunStatus.QUEUED.value,
+        RunStatus.AWAITING_APPROVAL.value,
+        RunStatus.AWAITING_INPUT.value,
+        RunStatus.AWAITING_SUBRUN.value,
+    ):
         run.status = RunStatus.CANCELLED.value
         run.finished_at = utcnow()
         session.add(
@@ -306,6 +311,25 @@ async def list_tool_permissions(
     )
     rows = (await session.execute(stmt)).scalars().all()
     return [PermissionOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.delete(
+    "/agents/{agent_id}/permissions/{permission_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_tool_permission(
+    project_id: str,
+    agent_id: str,
+    permission_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    await get_owned_project(project_id, current_user, session)
+    perm = await session.get(ToolPermission, permission_id)
+    if not perm or perm.project_id != project_id or perm.agent_id != agent_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Permiso no encontrado")
+    await session.delete(perm)
+    await session.commit()
 
 
 @router.get("/approvals", response_model=list[ApprovalOut])

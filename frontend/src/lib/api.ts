@@ -23,8 +23,35 @@ export interface AgentProfile {
   model_id: string;
   talker_model_id: string | null;
   daily_token_budget: number | null;
+  max_steps: number;
   is_enabled: boolean;
   observable_status: string;
+}
+
+export interface AgentMemoryItem {
+  id: string;
+  agent_id: string;
+  key: string;
+  content: string;
+  updated_at: string;
+}
+
+export interface ToolPermissionItem {
+  id: string;
+  project_id: string;
+  agent_id: string;
+  tool_name: string;
+  action_name: string;
+  policy: string;
+  constraints_json: Record<string, unknown>;
+}
+
+export interface DiscoveredMcpTool {
+  tool_name: string;
+  action_name: string;
+  full_name: string;
+  description: string;
+  input_schema?: Record<string, unknown>;
 }
 
 export interface Conversation {

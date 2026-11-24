@@ -202,6 +202,23 @@ async def list_secrets(
     return [SecretOut.model_validate(r, from_attributes=True) for r in rows]
 
 
+@router.delete("/{project_id}/secrets/{secret_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_secret(
+    project_id: str,
+    secret_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    await get_owned_project(project_id, current_user, session)
+    secret = await session.get(SecretCredential, secret_id)
+    if not secret or secret.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Credencial no encontrada"
+        )
+    await session.delete(secret)
+    await session.commit()
+
+
 @router.post(
     "/{project_id}/providers",
     response_model=ProviderOut,
@@ -255,6 +272,23 @@ async def list_providers(
     )
     rows = (await session.execute(stmt)).scalars().all()
     return [ProviderOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.delete("/{project_id}/providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_provider(
+    project_id: str,
+    provider_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    await get_owned_project(project_id, current_user, session)
+    provider = await session.get(ProviderConnection, provider_id)
+    if not provider or provider.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Proveedor no encontrado"
+        )
+    await session.delete(provider)
+    await session.commit()
 
 
 @router.get(

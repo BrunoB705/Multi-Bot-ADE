@@ -12,8 +12,11 @@ services:
 
   web:
     ports: !reset []
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: https://${ADE_PUBLIC_DOMAIN}
     environment:
-      NEXT_PUBLIC_API_URL: https://${ADE_PUBLIC_DOMAIN}/api
+      NEXT_PUBLIC_API_URL: https://${ADE_PUBLIC_DOMAIN}
 
   caddy:
     image: caddy:2-alpine

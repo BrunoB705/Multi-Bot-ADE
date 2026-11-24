@@ -403,13 +403,26 @@ class ToolGateway:
             if p.policy == PermissionPolicy.DENY.value:
                 continue
             if p.tool_name.startswith("mcp:"):
+                constraints = p.constraints_json or {}
+                raw_schema = constraints.get("input_schema")
+                params_schema = (
+                    raw_schema
+                    if isinstance(raw_schema, dict)
+                    else {"type": "object", "properties": {}}
+                )
+                desc = constraints.get("description")
+                description = (
+                    str(desc)
+                    if isinstance(desc, str) and desc.strip()
+                    else f"Herramienta MCP remota {p.tool_name}.{p.action_name}"
+                )
                 result.append(
                     {
                         "type": "function",
                         "function": {
                             "name": f"{p.tool_name}.{p.action_name}",
-                            "description": f"Herramienta MCP remota {p.tool_name}.{p.action_name}",
-                            "parameters": {"type": "object", "properties": {}},
+                            "description": description,
+                            "parameters": params_schema,
                         },
                     }
                 )

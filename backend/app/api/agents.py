@@ -304,3 +304,28 @@ async def list_agent_memory(
     )
     rows = (await session.execute(stmt)).scalars().all()
     return [MemoryEntryOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.delete("/{agent_id}/memory/{key}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_agent_memory(
+    project_id: str,
+    agent_id: str,
+    key: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    await get_owned_project(project_id, current_user, session)
+    agent = await session.get(AgentProfile, agent_id)
+    if not agent or agent.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agente no encontrado")
+    stmt = select(AgentMemoryEntry).where(
+        AgentMemoryEntry.agent_id == agent_id,
+        AgentMemoryEntry.key == key,
+    )
+    entry = (await session.execute(stmt)).scalar_one_or_none()
+    if not entry:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Entrada de memoria no encontrada"
+        )
+    await session.delete(entry)
+    await session.commit()

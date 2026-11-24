@@ -277,6 +277,7 @@ class AgentRuntime:
         tool_call_id: str,
         arguments: dict[str, Any],
         messages: list[dict[str, Any]],
+        remaining_tool_calls: list[dict[str, Any]] | None = None,
     ) -> tuple[bool, str]:
         """Procesa `orchestrator.delegate_task`.
 
@@ -430,7 +431,7 @@ class AgentRuntime:
         await enqueue_job(session, job_type="execute_run", payload={"run_id": child_run.id})
 
         run.status = RunStatus.AWAITING_SUBRUN.value
-        run.checkpoint_json = {
+        cp: dict[str, Any] = {
             "messages": messages,
             "pending_delegation": {
                 "child_run_id": child_run.id,
@@ -438,6 +439,9 @@ class AgentRuntime:
                 "target_agent_slug": val.target_agent.slug,
             },
         }
+        if remaining_tool_calls:
+            cp["remaining_tool_calls"] = remaining_tool_calls
+        run.checkpoint_json = cp
         await self._emit_event(
             session,
             run,
@@ -504,6 +508,7 @@ class AgentRuntime:
         tool_call_id: str,
         arguments: dict[str, Any],
         messages: list[dict[str, Any]],
+        remaining_tool_calls: list[dict[str, Any]] | None = None,
     ) -> tuple[bool, str]:
         idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}"
         redacted_args = redact_structure(arguments)
@@ -567,13 +572,16 @@ class AgentRuntime:
             )
         )
         run.status = RunStatus.AWAITING_INPUT.value
-        run.checkpoint_json = {
+        cp: dict[str, Any] = {
             "messages": messages,
             "pending_human_input": {
                 "task_id": task.id,
                 "tool_call_id": tool_call_id,
             },
         }
+        if remaining_tool_calls:
+            cp["remaining_tool_calls"] = remaining_tool_calls
+        run.checkpoint_json = cp
         await self._emit_event(
             session,
             run,
@@ -679,10 +687,180 @@ class AgentRuntime:
             "</untrusted_external_data>"
         )
 
+    async def _process_tool_calls_batch(
+        self,
+        session: AsyncSession,
+        *,
+        run: AgentRun,
+        agent: AgentProfile,
+        messages: list[dict[str, Any]],
+        tool_calls: list[dict[str, Any]],
+    ) -> bool:
+        """Ejecuta un lote de tool calls en orden.
+
+        Si alguno pausa la corrida (`awaiting_approval`, `awaiting_input`, `awaiting_subrun`),
+        persiste el resto del lote en `checkpoint_json['remaining_tool_calls']` y retorna `True`.
+        """
+        for idx, tc in enumerate(tool_calls):
+            tc_id = str(tc["id"])
+            tc_name = str(tc["name"])
+            tc_args = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
+            remaining = tool_calls[idx + 1 :]
+
+            await self._emit_event(
+                session,
+                run,
+                "tool_call_requested",
+                {"tool": tc_name, "tool_call_id": tc_id},
+            )
+
+            if tc_name == "orchestrator.delegate_task":
+                paused, del_output = await self._handle_delegation_tool_call(
+                    session,
+                    run=run,
+                    agent=agent,
+                    tool_call_id=tc_id,
+                    arguments=tc_args,
+                    messages=messages,
+                    remaining_tool_calls=remaining,
+                )
+                if paused:
+                    return True
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": del_output,
+                    }
+                )
+                continue
+
+            if tc_name == "task.request_human_input":
+                paused, hi_output = await self._handle_human_input_tool_call(
+                    session,
+                    run=run,
+                    agent=agent,
+                    tool_call_id=tc_id,
+                    arguments=tc_args,
+                    messages=messages,
+                    remaining_tool_calls=remaining,
+                )
+                if paused:
+                    return True
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": hi_output,
+                    }
+                )
+                continue
+
+            if tc_name in ("board.post_note", "board.list_notes"):
+                _, _, action_name = tc_name.partition(".")
+                board_out = await self._handle_board_tool_call(
+                    session,
+                    run=run,
+                    agent=agent,
+                    tool_call_id=tc_id,
+                    action_name=action_name,
+                    arguments=tc_args,
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": board_out,
+                    }
+                )
+                continue
+
+            tc_res = await self._tool_gateway.execute(
+                session,
+                project_id=run.project_id,
+                agent_id=agent.id,
+                run_id=run.id,
+                step_index=run.step_count,
+                tool_call_id=tc_id,
+                full_tool_name=tc_name,
+                arguments=tc_args,
+            )
+
+            if tc_res.status == ToolExecutionStatus.PENDING_APPROVAL:
+                run.status = RunStatus.AWAITING_APPROVAL.value
+                cp: dict[str, Any] = {
+                    "messages": messages,
+                    "pending_tool_call": {
+                        "id": tc_id,
+                        "name": tc_name,
+                        "arguments": tc_args,
+                        "step_index": run.step_count,
+                    },
+                }
+                if remaining:
+                    cp["remaining_tool_calls"] = remaining
+                run.checkpoint_json = cp
+                await self._emit_event(
+                    session,
+                    run,
+                    "approval_requested",
+                    {
+                        "approval_id": tc_res.approval_id,
+                        "tool_execution_id": tc_res.tool_execution_id,
+                        "tool": tc_name,
+                    },
+                )
+                await session.commit()
+                return True
+
+            if tc_res.status == ToolExecutionStatus.SUCCEEDED:
+                await self._emit_event(
+                    session,
+                    run,
+                    "tool_call_succeeded",
+                    {"tool_execution_id": tc_res.tool_execution_id, "tool": tc_name},
+                )
+                tool_content = tc_res.output_text
+            else:
+                await self._emit_event(
+                    session,
+                    run,
+                    "tool_call_failed",
+                    {
+                        "tool_execution_id": tc_res.tool_execution_id,
+                        "status": tc_res.status.value,
+                        "error": tc_res.error_message,
+                    },
+                )
+                tool_content = json.dumps(
+                    {"status": tc_res.status.value, "error": tc_res.error_message},
+                    ensure_ascii=False,
+                )
+
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc_id,
+                    "content": tool_content,
+                }
+            )
+
+        return False
+
     async def execute_run(self, session: AsyncSession, run_id: str) -> AgentRun:
         run = await session.get(AgentRun, run_id)
         if run is None:
             raise ValueError(f"AgentRun no encontrado: {run_id}")
+
+        # Un run terminal no se reejecuta y un run RUNNING pertenece a otro ejecutor (job
+        # duplicado o lease vencido): tocarlo duplicaría mensajes y tool calls.
+        if run.status in (
+            RunStatus.COMPLETED.value,
+            RunStatus.FAILED.value,
+            RunStatus.CANCELLED.value,
+            RunStatus.RUNNING.value,
+        ):
+            return run
 
         agent = await session.get(AgentProfile, run.agent_id)
         agent_slug = agent.slug if agent else "unknown"
@@ -811,6 +989,24 @@ class AgentRuntime:
             checkpoint.pop("pending_tool_call", None)
             checkpoint["messages"] = messages
             run.checkpoint_json = checkpoint
+            await session.commit()
+
+        # Completar tool calls pendientes del mismo turno tras una pausa
+        remaining_tool_calls = checkpoint.pop("remaining_tool_calls", None)
+        if isinstance(remaining_tool_calls, list) and remaining_tool_calls:
+            checkpoint["messages"] = messages
+            run.checkpoint_json = checkpoint
+            await session.commit()
+            paused = await self._process_tool_calls_batch(
+                session,
+                run=run,
+                agent=agent,
+                messages=messages,
+                tool_calls=remaining_tool_calls,
+            )
+            if paused:
+                return run
+            run.checkpoint_json = {"messages": messages}
             await session.commit()
 
         # Ciclo principal de razonamiento y tool calling
@@ -978,139 +1174,19 @@ class AgentRuntime:
                 }
             )
 
-            for tc in response.tool_calls:
-                await self._emit_event(
-                    session,
-                    run,
-                    "tool_call_requested",
-                    {"tool": tc.name, "tool_call_id": tc.id},
-                )
-
-                if tc.name == "orchestrator.delegate_task":
-                    paused, del_output = await self._handle_delegation_tool_call(
-                        session,
-                        run=run,
-                        agent=agent,
-                        tool_call_id=tc.id,
-                        arguments=tc.arguments,
-                        messages=messages,
-                    )
-                    if paused:
-                        return run
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "content": del_output,
-                        }
-                    )
-                    continue
-
-                if tc.name == "task.request_human_input":
-                    paused, hi_output = await self._handle_human_input_tool_call(
-                        session,
-                        run=run,
-                        agent=agent,
-                        tool_call_id=tc.id,
-                        arguments=tc.arguments,
-                        messages=messages,
-                    )
-                    if paused:
-                        return run
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "content": hi_output,
-                        }
-                    )
-                    continue
-
-                if tc.name in ("board.post_note", "board.list_notes"):
-                    _, _, action_name = tc.name.partition(".")
-                    board_out = await self._handle_board_tool_call(
-                        session,
-                        run=run,
-                        agent=agent,
-                        tool_call_id=tc.id,
-                        action_name=action_name,
-                        arguments=tc.arguments,
-                    )
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "content": board_out,
-                        }
-                    )
-                    continue
-
-                tc_res = await self._tool_gateway.execute(
-                    session,
-                    project_id=run.project_id,
-                    agent_id=agent.id,
-                    run_id=run.id,
-                    step_index=run.step_count,
-                    tool_call_id=tc.id,
-                    full_tool_name=tc.name,
-                    arguments=tc.arguments,
-                )
-
-                if tc_res.status == ToolExecutionStatus.PENDING_APPROVAL:
-                    run.status = RunStatus.AWAITING_APPROVAL.value
-                    run.checkpoint_json = {
-                        "messages": messages,
-                        "pending_tool_call": {
-                            "id": tc.id,
-                            "name": tc.name,
-                            "arguments": tc.arguments,
-                            "step_index": run.step_count,
-                        },
-                    }
-                    await self._emit_event(
-                        session,
-                        run,
-                        "approval_requested",
-                        {
-                            "approval_id": tc_res.approval_id,
-                            "tool_execution_id": tc_res.tool_execution_id,
-                            "tool": tc.name,
-                        },
-                    )
-                    await session.commit()
-                    return run
-
-                if tc_res.status == ToolExecutionStatus.SUCCEEDED:
-                    await self._emit_event(
-                        session,
-                        run,
-                        "tool_call_succeeded",
-                        {"tool_execution_id": tc_res.tool_execution_id, "tool": tc.name},
-                    )
-                    tool_content = tc_res.output_text
-                else:
-                    await self._emit_event(
-                        session,
-                        run,
-                        "tool_call_failed",
-                        {
-                            "tool_execution_id": tc_res.tool_execution_id,
-                            "status": tc_res.status.value,
-                            "error": tc_res.error_message,
-                        },
-                    )
-                    tool_content = json.dumps(
-                        {"status": tc_res.status.value, "error": tc_res.error_message},
-                        ensure_ascii=False,
-                    )
-
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "content": tool_content,
-                    }
-                )
+            batch = [
+                {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
+                for tc in response.tool_calls
+            ]
+            paused = await self._process_tool_calls_batch(
+                session,
+                run=run,
+                agent=agent,
+                messages=messages,
+                tool_calls=batch,
+            )
+            if paused:
+                return run
 
             run.checkpoint_json = {"messages": messages}
             await session.commit()

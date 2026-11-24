@@ -14,6 +14,7 @@ import {
   Send,
   Settings,
   Sparkles,
+  StopCircle,
   Trash2,
   X,
 } from "lucide-react";
@@ -170,33 +171,51 @@ export default function WorkspacePage() {
     }
   }, []);
 
+  const activeConvIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    activeConvIdRef.current = activeConv?.id ?? null;
+  }, [activeConv]);
+
   useEffect(() => {
     void loadProjects();
   }, [loadProjects]);
 
+  const activeProjectId = activeProject?.id ?? null;
   useEffect(() => {
-    if (!activeProject) return;
+    if (!activeProjectId) return;
+    setAgents([]);
+    setConversations([]);
+    setMessages([]);
+    setApprovals([]);
+    setTasks([]);
+    setNotes([]);
+    setActivity([]);
+    setMetrics(null);
+    setProviders([]);
+    setActiveConv(null);
     setGroupAgentIds([]);
     setGroupCoordinatorId("");
     setShowGroupForm(false);
-    void loadProjectData(activeProject.id);
+    void loadProjectData(activeProjectId);
 
     const es = new EventSource(
-      `${API_URL}/api/v1/projects/${activeProject.id}/events/stream`,
+      `${API_URL}/api/v1/projects/${activeProjectId}/events/stream`,
       { withCredentials: true }
     );
     const refresh = () => {
-      void loadProjectData(activeProject.id);
-      if (activeConv) void loadMessages(activeProject.id, activeConv.id);
+      void loadProjectData(activeProjectId);
+      if (activeConvIdRef.current) {
+        void loadMessages(activeProjectId, activeConvIdRef.current);
+      }
     };
     es.onmessage = refresh;
     es.addEventListener("run_completed", refresh);
     es.addEventListener("delegation_created", refresh);
     es.addEventListener("delegation_resolved", refresh);
     es.addEventListener("input_requested", refresh);
-    es.addEventListener("approval_requested", () => void loadProjectData(activeProject.id));
+    es.addEventListener("approval_requested", () => void loadProjectData(activeProjectId));
     return () => es.close();
-  }, [activeProject, activeConv, loadProjectData, loadMessages]);
+  }, [activeProjectId, loadProjectData, loadMessages]);
 
   useEffect(() => {
     if (activeProject && activeConv) {
@@ -333,6 +352,7 @@ export default function WorkspacePage() {
     try {
       await apiFetch(`/api/v1/projects/${activeProject.id}/approvals/${appr.id}/decide`, {
         method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify({
           decision,
           expected_args_sha256: appr.args_sha256,
@@ -341,6 +361,42 @@ export default function WorkspacePage() {
       await loadProjectData(activeProject.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo registrar la decisión");
+    }
+  }
+
+  async function handleCancelRun(runId: string) {
+    if (!activeProject) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${activeProject.id}/runs/${runId}/cancel`, {
+        method: "POST",
+      });
+      await loadProjectData(activeProject.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo cancelar la corrida");
+    }
+  }
+
+  async function handleCancelActiveRuns() {
+    if (!activeProject) return;
+    const cancellable = activity.filter((r) =>
+      ["queued", "running", "awaiting_approval", "awaiting_input", "awaiting_subrun"].includes(
+        r.status
+      )
+    );
+    if (cancellable.length === 0) return;
+    setError(null);
+    try {
+      await Promise.all(
+        cancellable.map((r) =>
+          apiFetch(`/api/v1/projects/${activeProject.id}/runs/${r.id}/cancel`, {
+            method: "POST",
+          })
+        )
+      );
+      await loadProjectData(activeProject.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudieron cancelar las corridas activas");
     }
   }
 
@@ -956,7 +1012,7 @@ export default function WorkspacePage() {
                 {anyParticipantThinking && (
                   <div
                     aria-live="polite"
-                    className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm border border-border-subtle border-l-4 border-l-accent bg-surface px-4 py-3 shadow-xs"
+                    className="inline-flex items-center gap-3 rounded-2xl rounded-bl-sm border border-border-subtle border-l-4 border-l-accent bg-surface px-4 py-3 shadow-xs"
                   >
                     <span className="text-xs font-medium text-muted">Agente pensando</span>
                     <span className="inline-flex items-center gap-1" aria-hidden="true">
@@ -964,6 +1020,14 @@ export default function WorkspacePage() {
                       <span className="ai-typing-dot" />
                       <span className="ai-typing-dot" />
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelActiveRuns()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 dark:border-red-500/45 dark:bg-red-500/10 px-2 py-1 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
+                    >
+                      <StopCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Detener</span>
+                    </button>
                   </div>
                 )}
                 <div ref={messagesEndRef} />
@@ -1298,9 +1362,28 @@ export default function WorkspacePage() {
                           </span>
                         )}
                       </div>
-                      <span className="font-mono uppercase font-medium text-foreground">
-                        {r.status}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono uppercase font-medium text-foreground">
+                          {r.status}
+                        </span>
+                        {[
+                          "queued",
+                          "running",
+                          "awaiting_approval",
+                          "awaiting_input",
+                          "awaiting_subrun",
+                        ].includes(r.status) && (
+                          <button
+                            type="button"
+                            aria-label={`Cancelar corrida ${r.id}`}
+                            onClick={() => void handleCancelRun(r.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 dark:border-red-500/45 dark:bg-red-500/10 px-2 py-0.5 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
+                          >
+                            <StopCircle className="h-3 w-3" aria-hidden="true" />
+                            <span>Cancelar</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                     {r.error_message && (
                       <p className="font-medium text-red-700 dark:text-red-300">
