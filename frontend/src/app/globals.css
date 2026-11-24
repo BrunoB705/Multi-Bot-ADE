@@ -1,17 +1,77 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #0b0f17;
-  --bg-surface: #121826;
-  --bg-elevated: #1a2335;
-  --border-subtle: #243047;
-  --text-primary: #f1f5f9;
+  color-scheme: dark;
+
+  /* Dark Mode (OLED) Surface Hierarchy */
+  --bg-canvas: #000000;
+  --bg-surface: #0e1117;
+  --bg-elevated: #161b22;
+  --bg-input: #05070a;
+
+  /* Borders */
+  --border-subtle: #242933;
+  --border-strong: #363d4a;
+
+  /* Text (WCAG AA >= 4.5:1 on #000000 and #0e1117) */
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
   --text-muted: #94a3b8;
+
+  /* Semantic & Neon Accents (OLED-optimized) */
   --accent: #38bdf8;
+  --accent-hover: #7dd3fc;
+  --accent-foreground: #000000;
+
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --danger: #ef4444;
+  --info: #818cf8;
+  --voice: #c084fc;
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-input: var(--bg-input);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-foreground: var(--text-primary);
+  --color-secondary: var(--text-secondary);
+  --color-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+  --color-voice: var(--voice);
+
+  --font-sans: var(--font-ibm-plex-sans), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
+}
+
+/* Accessible keyboard focus indicator (WCAG 2.2) */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

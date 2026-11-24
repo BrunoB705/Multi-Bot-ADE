@@ -1,5 +1,6 @@
 "use client";
 
+import { Lock, LogIn } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { apiFetch, APP_DISPLAY_NAME } from "@/lib/api";
@@ -29,46 +30,55 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center p-6">
+    <main className="min-h-screen bg-canvas flex items-center justify-center p-4 sm:p-6">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/80 p-8 shadow-xl space-y-5"
+        className="w-full max-w-md rounded-2xl border border-border-subtle bg-surface p-6 sm:p-8 shadow-[0_0_40px_-15px_rgba(56,189,248,0.16)] space-y-5"
       >
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-100">{APP_DISPLAY_NAME}</h1>
-          <p className="mt-1 text-sm text-slate-400">Acceso privado del propietario</p>
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-2 text-accent">
+            <Lock className="h-4 w-4" aria-hidden="true" />
+            <span className="font-mono text-xs uppercase tracking-wider">Owner Access</span>
+          </div>
+          <h1 className="font-mono text-2xl font-semibold text-foreground">{APP_DISPLAY_NAME}</h1>
+          <p className="text-sm text-muted">Acceso privado del propietario</p>
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-300" htmlFor="email">
+          <label className="block text-xs font-medium text-secondary" htmlFor="email">
             Email
           </label>
           <input
             id="email"
-            type="text"
+            type="email"
+            autoComplete="username"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+            className="w-full rounded-lg border border-border-strong bg-input px-3 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent"
           />
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-300" htmlFor="password">
+          <label className="block text-xs font-medium text-secondary" htmlFor="password">
             Contraseña
           </label>
           <input
             id="password"
             type="password"
+            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none"
+            className="w-full rounded-lg border border-border-strong bg-input px-3 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent"
           />
         </div>
 
         {error && (
-          <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+          <p
+            role="alert"
+            className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-red-300"
+          >
             {error}
           </p>
         )}
@@ -76,9 +86,10 @@ export default function LoginPage() {
         <button
           type="submit"
           disabled={loading}
-          className="w-full rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-50 transition"
+          className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
         >
-          {loading ? "Ingresando..." : "Ingresar"}
+          <LogIn className="h-4 w-4" aria-hidden="true" />
+          <span>{loading ? "Ingresando..." : "Ingresar"}</span>
         </button>
       </form>
     </main>

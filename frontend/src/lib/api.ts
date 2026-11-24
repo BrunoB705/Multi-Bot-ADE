@@ -19,7 +19,10 @@ export interface AgentProfile {
   description: string;
   avatar_color: string;
   system_instructions: string;
+  provider_connection_id: string | null;
   model_id: string;
+  talker_model_id: string | null;
+  daily_token_budget: number | null;
   is_enabled: boolean;
   observable_status: string;
 }

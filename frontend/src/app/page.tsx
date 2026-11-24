@@ -1,33 +1,44 @@
+import { ArrowRight, Bot, Lock, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 
 const APP_NAME = process.env.NEXT_PUBLIC_APP_DISPLAY_NAME || "Multi-Bot ADE";
 
 export default function HomePage() {
   return (
-    <main className="min-h-screen flex items-center justify-center p-6">
-      <div className="max-w-xl w-full rounded-2xl border border-slate-800 bg-slate-900/70 p-8 shadow-xl">
-        <span className="inline-flex items-center rounded-full bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-400 border border-sky-500/20">
+    <main className="min-h-screen bg-canvas flex items-center justify-center p-4 sm:p-6">
+      <div className="max-w-xl w-full rounded-2xl border border-border-subtle bg-surface p-6 sm:p-8 shadow-[0_0_40px_-15px_rgba(56,189,248,0.18)]">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-accent/10 px-3 py-1 font-mono text-xs font-medium text-accent border border-accent/25">
+          <Bot className="h-3.5 w-3.5" aria-hidden="true" />
           Entorno Operativo Multi-Agente
         </span>
-        <h1 className="mt-4 text-3xl font-semibold tracking-tight text-slate-100">
+
+        <h1 className="mt-4 font-mono text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
           {APP_NAME}
         </h1>
-        <p className="mt-2 text-sm text-slate-400 leading-relaxed">
+        <p className="mt-2.5 text-sm text-secondary leading-relaxed">
           Coordiná agentes persistentes con contextos aislados, ejecuciones asíncronas verificables
           y herramientas gobernadas por aprobaciones humanas.
         </p>
-        <div className="mt-6 flex gap-3">
+
+        <div className="mt-5 flex items-center gap-2 text-xs text-muted">
+          <ShieldCheck className="h-4 w-4 text-success shrink-0" aria-hidden="true" />
+          <span>Permisos granulares deny-by-default y auditoría en tiempo real.</span>
+        </div>
+
+        <div className="mt-6 flex flex-wrap gap-3">
           <Link
             href="/workspace"
-            className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-sky-400 transition"
+            className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
           >
-            Abrir Workspace
+            <span>Abrir Workspace</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
           <Link
             href="/login"
-            className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-800 transition"
+            className="inline-flex items-center gap-2 rounded-lg border border-border-strong bg-elevated px-4 py-2.5 text-sm font-medium text-foreground hover:bg-surface transition-colors cursor-pointer"
           >
-            Iniciar Sesión
+            <Lock className="h-4 w-4 text-muted" aria-hidden="true" />
+            <span>Iniciar Sesión</span>
           </Link>
         </div>
       </div>

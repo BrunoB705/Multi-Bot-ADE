@@ -1,5 +1,6 @@
 "use client";
 
+import { Cpu, KeyRound, Server, Shield } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
   AgentProfile,
@@ -15,6 +16,11 @@ interface SettingsPanelProps {
   agents: AgentProfile[];
   onError: (msg: string | null) => void;
 }
+
+const inputClass =
+  "w-full rounded-lg border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent";
+const selectClass =
+  "w-full rounded-lg border border-border-strong bg-input px-2.5 py-2 text-xs text-foreground focus:border-accent";
 
 export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps) {
   const [secrets, setSecrets] = useState<SecretItem[]>([]);
@@ -158,75 +164,86 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 grid grid-cols-2 gap-6">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
       {/* Secretos Cifrados */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-slate-100">
-          Secretos Cifrados ({secrets.length})
+      <section className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+        <h2 className="flex items-center gap-2 font-mono text-sm font-semibold text-foreground">
+          <KeyRound className="h-4 w-4 text-accent" aria-hidden="true" />
+          <span>Secretos Cifrados ({secrets.length})</span>
         </h2>
         <form onSubmit={handleCreateSecret} className="space-y-2">
           <input
+            aria-label="Nombre del secreto"
             value={secName}
             onChange={(e) => setSecName(e.target.value)}
             placeholder="Nombre (ej: github_pat)"
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            className={inputClass}
           />
           <input
+            aria-label="Valor secreto"
             type="password"
             value={secValue}
             onChange={(e) => setSecValue(e.target.value)}
             placeholder="Valor secreto (nunca visible tras guardar)"
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            className={inputClass}
           />
           <button
             type="submit"
-            className="rounded bg-sky-500 px-3 py-1.5 text-xs font-medium text-slate-950"
+            className="rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
           >
             Guardar secreto
           </button>
         </form>
-        <ul className="space-y-1 text-xs text-slate-300">
+        <ul className="space-y-1.5 text-xs text-secondary">
           {secrets.map((s) => (
-            <li key={s.id} className="flex justify-between rounded bg-slate-950/70 px-2.5 py-1.5">
-              <span>{s.name}</span>
-              <span className="text-slate-500">[CIFRADO]</span>
+            <li
+              key={s.id}
+              className="flex justify-between rounded-lg border border-border-subtle bg-input px-3 py-2"
+            >
+              <span className="font-mono">{s.name}</span>
+              <span className="font-mono text-muted">[CIFRADO]</span>
             </li>
           ))}
         </ul>
       </section>
 
       {/* Proveedores LLM */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-slate-100">
-          Proveedores LLM ({providers.length})
+      <section className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+        <h2 className="flex items-center gap-2 font-mono text-sm font-semibold text-foreground">
+          <Cpu className="h-4 w-4 text-accent" aria-hidden="true" />
+          <span>Proveedores LLM ({providers.length})</span>
         </h2>
         <form onSubmit={handleCreateProvider} className="space-y-2">
-          <div className="flex gap-2">
+          <div className="flex flex-col sm:flex-row gap-2">
             <input
+              aria-label="Nombre del proveedor"
               value={provName}
               onChange={(e) => setProvName(e.target.value)}
               placeholder="Nombre (ej: OpenCode Local)"
-              className="flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+              className={inputClass}
             />
             <select
+              aria-label="Tipo de proveedor"
               value={provType}
               onChange={(e) => setProvType(e.target.value)}
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs"
+              className="rounded-lg border border-border-strong bg-input px-2.5 py-2 text-xs text-foreground focus:border-accent"
             >
               <option value="opencode">opencode</option>
               <option value="openai_compatible">openai_compatible</option>
             </select>
           </div>
           <input
+            aria-label="Base URL del proveedor"
             value={provUrl}
             onChange={(e) => setProvUrl(e.target.value)}
             placeholder="Base URL (OpenAI-compatible)"
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            className={inputClass}
           />
           <select
+            aria-label="Credencial del proveedor"
             value={provCredId}
             onChange={(e) => setProvCredId(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs"
+            className={selectClass}
           >
             <option value="">Sin credencial (modelo local)</option>
             {secrets.map((s) => (
@@ -237,43 +254,50 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
           </select>
           <button
             type="submit"
-            className="rounded bg-sky-500 px-3 py-1.5 text-xs font-medium text-slate-950"
+            className="rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
           >
             Agregar proveedor
           </button>
         </form>
-        <ul className="space-y-1 text-xs text-slate-300">
+        <ul className="space-y-1.5 text-xs text-secondary">
           {providers.map((p) => (
-            <li key={p.id} className="rounded bg-slate-950/70 px-2.5 py-1.5">
-              <span className="font-medium">{p.name}</span>{" "}
-              <span className="text-slate-400">({p.provider_type})</span>
+            <li
+              key={p.id}
+              className="rounded-lg border border-border-subtle bg-input px-3 py-2"
+            >
+              <span className="font-medium text-foreground">{p.name}</span>{" "}
+              <span className="font-mono text-muted">({p.provider_type})</span>
             </li>
           ))}
         </ul>
       </section>
 
       {/* Servidores MCP */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-slate-100">
-          Servidores MCP ({mcpServers.length})
+      <section className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+        <h2 className="flex items-center gap-2 font-mono text-sm font-semibold text-foreground">
+          <Server className="h-4 w-4 text-accent" aria-hidden="true" />
+          <span>Servidores MCP ({mcpServers.length})</span>
         </h2>
         <form onSubmit={handleCreateMcp} className="space-y-2">
           <input
+            aria-label="Slug del servidor MCP"
             value={mcpName}
             onChange={(e) => setMcpName(e.target.value)}
             placeholder="Slug servidor (ej: docs)"
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            className={inputClass}
           />
           <input
+            aria-label="URL del servidor MCP"
             value={mcpUrl}
             onChange={(e) => setMcpUrl(e.target.value)}
             placeholder="URL Streamable HTTP (https://...)"
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            className={inputClass}
           />
           <select
+            aria-label="Token Bearer para servidor MCP"
             value={mcpCredId}
             onChange={(e) => setMcpCredId(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs"
+            className={selectClass}
           >
             <option value="">Sin token Bearer</option>
             {secrets.map((s) => (
@@ -284,31 +308,36 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
           </select>
           <button
             type="submit"
-            className="rounded bg-sky-500 px-3 py-1.5 text-xs font-medium text-slate-950"
+            className="rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
           >
             Registrar MCP
           </button>
         </form>
-        <ul className="space-y-1 text-xs text-slate-300">
+        <ul className="space-y-1.5 text-xs text-secondary">
           {mcpServers.map((m) => (
-            <li key={m.id} className="rounded bg-slate-950/70 px-2.5 py-1.5">
-              <span className="font-medium">mcp:{m.name}</span>{" "}
-              <span className="text-slate-400 truncate">{m.url}</span>
+            <li
+              key={m.id}
+              className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-input px-3 py-2"
+            >
+              <span className="font-mono font-medium text-foreground">mcp:{m.name}</span>
+              <span className="text-muted truncate">{m.url}</span>
             </li>
           ))}
         </ul>
       </section>
 
       {/* Permisos Granulares por Agente */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-slate-100">
-          Permisos Granulares (Deny by Default)
+      <section className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+        <h2 className="flex items-center gap-2 font-mono text-sm font-semibold text-foreground">
+          <Shield className="h-4 w-4 text-success" aria-hidden="true" />
+          <span>Permisos Granulares (Deny by Default)</span>
         </h2>
         <form onSubmit={handleGrantPermission} className="space-y-2">
           <select
+            aria-label="Agente para permiso"
             value={permAgentId}
             onChange={(e) => setPermAgentId(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs"
+            className={selectClass}
           >
             <option value="">Seleccioná un agente...</option>
             {agents.map((a) => (
@@ -318,9 +347,10 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
             ))}
           </select>
           <select
+            aria-label="Herramienta del catálogo"
             value={permToolFull}
             onChange={(e) => setPermToolFull(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs"
+            className={selectClass}
           >
             {catalog.map((c) => (
               <option key={c.full_name} value={c.full_name}>
@@ -329,26 +359,29 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
             ))}
           </select>
           <select
+            aria-label="Política de permiso"
             value={permPolicy}
             onChange={(e) =>
               setPermPolicy(e.target.value as "allow_auto" | "require_approval" | "deny")
             }
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs"
+            className={selectClass}
           >
             <option value="allow_auto">allow_auto</option>
             <option value="require_approval">require_approval</option>
             <option value="deny">deny</option>
           </select>
           <input
+            aria-label="Repositorios permitidos"
             value={permRepos}
             onChange={(e) => setPermRepos(e.target.value)}
             placeholder="allowed_repos (ej: bruno/repo-sandbox)"
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            className={inputClass}
           />
           <select
+            aria-label="Credencial asociada al permiso"
             value={permCredId}
             onChange={(e) => setPermCredId(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs"
+            className={selectClass}
           >
             <option value="">Sin credencial asociada</option>
             {secrets.map((s) => (
@@ -360,11 +393,15 @@ export function SettingsPanel({ projectId, agents, onError }: SettingsPanelProps
           <button
             type="submit"
             disabled={!permAgentId}
-            className="rounded bg-emerald-500 px-3 py-1.5 text-xs font-medium text-slate-950 disabled:opacity-40"
+            className="rounded-lg bg-success px-3.5 py-2 text-xs font-semibold text-accent-foreground disabled:opacity-40 transition-colors cursor-pointer"
           >
             Guardar permiso
           </button>
-          {savedMsg && <p className="text-xs text-emerald-300">{savedMsg}</p>}
+          {savedMsg && (
+            <p role="status" className="text-xs text-emerald-300">
+              {savedMsg}
+            </p>
+          )}
         </form>
       </section>
     </div>

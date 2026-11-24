@@ -15,6 +15,7 @@ import {
   PostMessageResult,
   Project,
   ProjectMetrics,
+  ProviderItem,
   TaskItem,
 } from "@/lib/api";
 
@@ -60,6 +61,9 @@ export default function WorkspacePage() {
   const [newProjectName, setNewProjectName] = useState("");
   const [newAgentSlug, setNewAgentSlug] = useState("");
   const [newAgentName, setNewAgentName] = useState("");
+  const [newAgentProviderId, setNewAgentProviderId] = useState("");
+  const [newAgentModelId, setNewAgentModelId] = useState("");
+  const [providers, setProviders] = useState<ProviderItem[]>([]);
   const [sendOpencodeSession, setSendOpencodeSession] = useState(true);
 
   const [showGroupForm, setShowGroupForm] = useState(false);
@@ -98,7 +102,7 @@ export default function WorkspacePage() {
 
   const loadProjectData = useCallback(async (projectId: string) => {
     try {
-      const [agentList, convList, apprList, taskList, noteList, actList, met] =
+      const [agentList, convList, apprList, taskList, noteList, actList, met, provList] =
         await Promise.all([
           apiFetch<AgentProfile[]>(`/api/v1/projects/${projectId}/agents`),
           apiFetch<Conversation[]>(`/api/v1/projects/${projectId}/conversations`),
@@ -107,6 +111,7 @@ export default function WorkspacePage() {
           apiFetch<BoardNoteItem[]>(`/api/v1/projects/${projectId}/board/notes`),
           apiFetch<ActivityRunSummary[]>(`/api/v1/projects/${projectId}/activity`),
           apiFetch<ProjectMetrics>(`/api/v1/projects/${projectId}/metrics`),
+          apiFetch<ProviderItem[]>(`/api/v1/projects/${projectId}/providers`),
         ]);
       setAgents(agentList);
       setConversations(convList);
@@ -115,6 +120,7 @@ export default function WorkspacePage() {
       setNotes(noteList);
       setActivity(actList);
       setMetrics(met);
+      setProviders(provList);
       if (convList.length > 0) {
         setActiveConv((prev) => prev ?? convList[0]);
       }
@@ -195,7 +201,8 @@ export default function WorkspacePage() {
           body: JSON.stringify({
             slug: newAgentSlug.trim().toLowerCase(),
             name: newAgentName.trim(),
-            model_id: "mock-default",
+            provider_connection_id: newAgentProviderId || null,
+            model_id: newAgentModelId.trim() || "mock-default",
             config_json: { send_opencode_session: sendOpencodeSession },
           }),
         }
@@ -540,6 +547,28 @@ export default function WorkspacePage() {
                   Crear
                 </button>
               </div>
+              {providers.length > 0 && (
+                <div className="space-y-1.5">
+                  <select
+                    value={newAgentProviderId}
+                    onChange={(e) => setNewAgentProviderId(e.target.value)}
+                    className="w-full rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-xs"
+                  >
+                    <option value="">Proveedor: Mock local</option>
+                    {providers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.provider_type})
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    value={newAgentModelId}
+                    onChange={(e) => setNewAgentModelId(e.target.value)}
+                    placeholder="model_id (ej: gpt-4o-mini)"
+                    className="w-full rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs"
+                  />
+                </div>
+              )}
               <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
                 <input
                   type="checkbox"
@@ -999,6 +1028,7 @@ export default function WorkspacePage() {
           <SettingsPanel
             projectId={activeProject.id}
             agents={agents}
+            onRefreshAgents={() => loadProjectData(activeProject.id)}
             onError={setError}
           />
         )}
