@@ -35,6 +35,7 @@ import {
   TaskItem,
 } from "@/lib/api";
 
+import { ChatMarkdown } from "@/components/ChatMarkdown";
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
 import { RoutinesPanel, VoiceCallPanel } from "@/features/voice/VoiceAndRoutinesPanels";
 
@@ -762,7 +763,7 @@ export default function WorkspacePage() {
                         {senderAgent.name} (@{senderAgent.slug})
                       </p>
                     )}
-                    <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
+                    <ChatMarkdown content={m.content} />
                   </div>
                 );
               })}
