@@ -59,20 +59,20 @@ export const aiNativeTheme: MobileTheme = {
   typography: { xs: 12, sm: 13, md: 14, lg: 20 },
 };
 
-export const oledTheme: MobileTheme = {
+export const auroraTheme: MobileTheme = {
   colors: {
-    canvas: "#000000",
-    surface: "#0e1117",
-    elevated: "#161b22",
-    input: "#05070a",
-    borderSubtle: "#242933",
-    borderStrong: "#363d4a",
+    canvas: "#060914",
+    surface: "#0c1020",
+    elevated: "#10162a",
+    input: "#0d1326",
+    borderSubtle: "rgba(255, 255, 255, 0.12)",
+    borderStrong: "rgba(255, 255, 255, 0.2)",
     textPrimary: "#f8fafc",
     textSecondary: "#cbd5e1",
     textMuted: "#94a3b8",
-    accent: "#38bdf8",
-    accentForeground: "#000000",
-    success: "#22c55e",
+    accent: "#0080ff",
+    accentForeground: "#ffffff",
+    success: "#10b981",
     warning: "#f59e0b",
     warningSurface: "#1c1406",
     danger: "#ef4444",
@@ -94,19 +94,19 @@ const MOBILE_AGENT_PALETTE = {
     "#a21caf",
     "#0f766e",
   ],
-  oled: [
+  aurora: [
     "#38bdf8",
     "#34d399",
-    "#c084fc",
+    "#f472b6",
     "#fbbf24",
     "#fb7185",
-    "#22d3ee",
-    "#e879f9",
+    "#00ffff",
+    "#c084fc",
     "#2dd4bf",
   ],
 } as const;
 
-export function getMobileAgentColor(key: string, mode: "ai-native" | "oled"): string {
+export function getMobileAgentColor(key: string, mode: "ai-native" | "aurora"): string {
   let hash = 0;
   for (let i = 0; i < key.length; i += 1) {
     hash = (hash * 31 + key.charCodeAt(i)) >>> 0;

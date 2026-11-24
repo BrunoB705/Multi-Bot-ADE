@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useState } from "react";
 
-export type AppTheme = "ai-native" | "oled";
+export type AppTheme = "ai-native" | "aurora";
 
 interface ThemeContextValue {
   theme: AppTheme;
@@ -23,7 +23,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    const initial: AppTheme = saved === "oled" ? "oled" : "ai-native";
+    const initial: AppTheme = saved === "aurora" ? "aurora" : "ai-native";
     setThemeState(initial);
     document.documentElement.dataset.theme = initial;
   }, []);
@@ -35,7 +35,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }
 
   function toggleTheme() {
-    setTheme(theme === "ai-native" ? "oled" : "ai-native");
+    setTheme(theme === "ai-native" ? "aurora" : "ai-native");
   }
 
   return (

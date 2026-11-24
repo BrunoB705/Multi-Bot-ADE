@@ -1,0 +1,18 @@
+# Dependencias y artefactos de build del host.
+# Sin esto, COPY . . mete ~730 MB en la imagen y rompe el cache de
+# RUN pnpm build en cada build, porque estos directorios cambian solos.
+node_modules
+.next
+test-results
+tsconfig.tsbuildinfo
+
+# Metadatos de git y del propio build
+.git
+.gitignore
+Dockerfile
+.dockerignore
+
+# Ruido
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store

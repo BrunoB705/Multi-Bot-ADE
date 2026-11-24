@@ -15,11 +15,11 @@ import {
   MobileProject,
   MobileTask,
 } from "./src/api";
-import { aiNativeTheme, getMobileAgentColor, MobileTheme, oledTheme } from "./src/theme";
+import { aiNativeTheme, auroraTheme, getMobileAgentColor, MobileTheme } from "./src/theme";
 
 export default function App() {
-  const [themeMode, setThemeMode] = useState<"ai-native" | "oled">("ai-native");
-  const theme = themeMode === "oled" ? oledTheme : aiNativeTheme;
+  const [themeMode, setThemeMode] = useState<"ai-native" | "aurora">("ai-native");
+  const theme = themeMode === "aurora" ? auroraTheme : aiNativeTheme;
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   const [apiUrl, setApiUrl] = useState("http://192.168.1.10:8000");
@@ -84,10 +84,10 @@ export default function App() {
           <Pressable
             accessibilityRole="button"
             style={({ pressed }) => [styles.chip, pressed && styles.pressed]}
-            onPress={() => setThemeMode((m) => (m === "ai-native" ? "oled" : "ai-native"))}
+            onPress={() => setThemeMode((m) => (m === "ai-native" ? "aurora" : "ai-native"))}
           >
             <Text style={styles.chipText}>
-              {themeMode === "oled" ? "AI-Native" : "OLED Dark"}
+              {themeMode === "aurora" ? "AI-Native" : "Aurora UI"}
             </Text>
           </Pressable>
         </View>

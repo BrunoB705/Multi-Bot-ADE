@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Multi-Bot ADE · Modern Dark (Cinema Mobile) Preview</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-deep: #020203;
+      --bg-base: #050506;
+      --bg-elevated: #0a0a0c;
+      --surface: rgba(255, 255, 255, 0.05);
+      --surface-hover: rgba(255, 255, 255, 0.08);
+      --foreground: #EDEDEF;
+      --foreground-muted: #989EA8;
+      --accent: #5E6AD2;
+      --accent-glow: rgba(94, 106, 210, 0.28);
+      --border: rgba(255, 255, 255, 0.08);
+      --radius: 16px;
+      --easing: cubic-bezier(0.16, 1, 0.3, 1);
+
+      /* Per-agent accents adapted to Cinema Mobile */
+      --agent-1: #7C88FF;
+      --agent-1-bg: rgba(94, 106, 210, 0.14);
+      --agent-2: #34D399;
+      --agent-2-bg: rgba(52, 211, 153, 0.12);
+      --agent-3: #C084FC;
+      --agent-3-bg: rgba(192, 132, 252, 0.12);
+      --warning: #FBBF24;
+      --warning-bg: rgba(251, 191, 36, 0.10);
+      --danger: #F87171;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      font-family: "Inter", system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at 20% 20%, #0e1020 0%, var(--bg-deep) 60%);
+      color: var(--foreground);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 16px;
+      gap: 24px;
+    }
+
+    .stage-header {
+      text-align: center;
+      max-width: 560px;
+    }
+
+    .stage-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      color: var(--agent-1);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .stage-title {
+      margin-top: 12px;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .stage-sub {
+      margin-top: 6px;
+      font-size: 13px;
+      color: var(--foreground-muted);
+      line-height: 1.5;
+    }
+
+    /* Mobile Device Frame */
+    .phone-frame {
+      position: relative;
+      width: 390px;
+      max-width: 100%;
+      height: 780px;
+      border-radius: 44px;
+      background: linear-gradient(180deg, #0a0a0f 0%, var(--bg-deep) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow:
+        0 30px 90px -20px rgba(0, 0, 0, 0.9),
+        0 0 80px -25px var(--accent-glow);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Ambient Light Blobs */
+    .blob {
+      position: absolute;
+      border-radius: 999px;
+      filter: blur(64px);
+      pointer-events: none;
+      z-index: 0;
+      animation: floatBlob 14s ease-in-out infinite alternate;
+    }
+
+    .blob-1 {
+      width: 240px;
+      height: 240px;
+      top: -60px;
+      left: -60px;
+      background: rgba(94, 106, 210, 0.24);
+    }
+
+    .blob-2 {
+      width: 220px;
+      height: 220px;
+      bottom: 80px;
+      right: -70px;
+      background: rgba(52, 211, 153, 0.12);
+      animation-delay: -5s;
+    }
+
+    @keyframes floatBlob {
+      0% { transform: translate(0, 0) scale(1); }
+      100% { transform: translate(24px, 32px) scale(1.1); }
+    }
+
+    /* Frosted Glass Header */
+    .app-header {
+      position: relative;
+      z-index: 10;
+      padding: 18px 18px 14px;
+      background: rgba(10, 10, 12, 0.68);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      background: var(--accent-glow);
+      border: 1px solid rgba(94, 106, 210, 0.4);
+      display: grid;
+      place-items: center;
+      color: #C7D0FF;
+    }
+
+    .brand-name {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      color: var(--foreground-muted);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      color: var(--agent-2);
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--agent-2);
+      box-shadow: 0 0 8px var(--agent-2);
+    }
+
+    /* Scrollable Viewport */
+    .viewport {
+      position: relative;
+      z-index: 5;
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .viewport::-webkit-scrollbar {
+      width: 4px;
+    }
+    .viewport::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 999px;
+    }
+
+    .tab-panel {
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      animation: fadeSlide 0.35s var(--easing);
+    }
+
+    .tab-panel.active {
+      display: flex;
+    }
+
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .section-label {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--foreground-muted);
+      margin-top: 4px;
+    }
+
+    /* Glass Cards */
+    .glass-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: transform 0.2s var(--easing), background 0.2s var(--easing);
+    }
+
+    .glass-card:hover {
+      background: var(--surface-hover);
+    }
+
+    /* Chat Bubbles */
+    .bubble {
+      max-width: 86%;
+      padding: 12px 14px;
+      border-radius: var(--radius);
+      font-size: 13px;
+      line-height: 1.5;
+      border: 1px solid var(--border);
+    }
+
+    .bubble-user {
+      align-self: flex-end;
+      background: linear-gradient(135deg, rgba(94, 106, 210, 0.28), rgba(94, 106, 210, 0.12));
+      border-color: rgba(94, 106, 210, 0.35);
+      border-bottom-right-radius: 6px;
+    }
+
+    .bubble-agent {
+      align-self: flex-start;
+      background: var(--surface);
+      backdrop-filter: blur(16px);
+      border-bottom-left-radius: 6px;
+    }
+
+    .agent-tag {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      font-weight: 600;
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      display: inline-block;
+    }
+
+    /* Mention Chips */
+    .chips-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .chip-btn {
+      min-height: 36px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 12px;
+      cursor: pointer;
+      transition: transform 0.15s var(--easing), opacity 0.15s;
+    }
+
+    .chip-btn:active {
+      transform: scale(0.97);
+    }
+
+    /* Composer */
+    .composer {
+      position: relative;
+      z-index: 10;
+      padding: 10px 14px;
+      background: rgba(10, 10, 12, 0.72);
+      backdrop-filter: blur(20px);
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .composer-input {
+      flex: 1;
+      height: 44px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      padding: 0 14px;
+      color: var(--foreground);
+      font-family: inherit;
+      font-size: 13px;
+      outline: none;
+    }
+
+    .composer-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-glow);
+    }
+
+    .btn-primary {
+      height: 44px;
+      padding: 0 16px;
+      border-radius: 14px;
+      border: none;
+      background: var(--accent);
+      color: #FFFFFF;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      box-shadow: 0 0 24px var(--accent-glow);
+      transition: transform 0.15s var(--easing), opacity 0.15s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    .btn-primary:active {
+      transform: scale(0.97);
+    }
+
+    .btn-approve {
+      flex: 1;
+      min-height: 44px;
+      border-radius: 12px;
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      background: rgba(52, 211, 153, 0.18);
+      color: #A7F3D0;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      transition: transform 0.15s var(--easing);
+    }
+
+    .btn-reject {
+      flex: 1;
+      min-height: 44px;
+      border-radius: 12px;
+      border: 1px solid rgba(248, 113, 113, 0.35);
+      background: rgba(248, 113, 113, 0.12);
+      color: #FECACA;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      transition: transform 0.15s var(--easing);
+    }
+
+    .btn-approve:active,
+    .btn-reject:active {
+      transform: scale(0.97);
+    }
+
+    /* Frosted Glass Bottom Nav */
+    .bottom-nav {
+      position: relative;
+      z-index: 10;
+      padding: 10px 16px 18px;
+      background: rgba(10, 10, 12, 0.78);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .nav-btn {
+      min-height: 44px;
+      border-radius: 14px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--foreground-muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      transition: all 0.2s var(--easing);
+    }
+
+    .nav-btn.active {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--foreground);
+      box-shadow: 0 0 18px -6px var(--accent-glow);
+    }
+
+    .nav-btn:active {
+      transform: scale(0.97);
+    }
+
+    .code-box {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      background: rgba(2, 2, 3, 0.7);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      color: #CBD5E1;
+      overflow-x: auto;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .blob, .tab-panel {
+        animation: none !important;
+      }
+      * {
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="stage-header">
+    <span class="stage-badge">Preview Conceptual · Modern Dark (Cinema Mobile)</span>
+    <h1 class="stage-title">Multi-Bot ADE · Cinema Mobile</h1>
+    <p class="stage-sub">
+      Glassmorfismo atmosférico sobre negro profundo (#020203 / #050506), bordes hairline rgba,
+      blobs ambientales animados, feedback háptico visual (scale 0.97) y colores por agente.
+    </p>
+  </header>
+
+  <main class="phone-frame" aria-label="Mockup móvil de Multi-Bot ADE">
+    <div class="blob blob-1" aria-hidden="true"></div>
+    <div class="blob blob-2" aria-hidden="true"></div>
+
+    <!-- Header Glass -->
+    <div class="app-header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">Multi-Bot ADE</div>
+          <div class="brand-sub">Sala Grupal · Core</div>
+        </div>
+      </div>
+      <span class="status-pill">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>3 activos</span>
+      </span>
+    </div>
+
+    <!-- Scrollable Content -->
+    <div class="viewport">
+      <!-- TAB 1: CHAT -->
+      <section id="tab-chat" class="tab-panel active">
+        <span class="section-label">Conversación en vivo</span>
+
+        <div class="bubble bubble-user">
+          @investigador revisá el endpoint de auth y @coder prepará el fix si hay fuga de tokens.
+        </div>
+
+        <div class="bubble bubble-agent" style="border-left: 3px solid var(--agent-1);">
+          <div class="agent-tag" style="color: var(--agent-1);">
+            <span class="dot" style="background: var(--agent-1);"></span>
+            Investigador (@investigador)
+          </div>
+          Analicé <code>auth/login.py</code>. El refresh token se rota bien, pero falta invalidar sesiones previas al cambiar clave.
+        </div>
+
+        <div class="bubble bubble-agent" style="border-left: 3px solid var(--agent-2);">
+          <div class="agent-tag" style="color: var(--agent-2);">
+            <span class="dot" style="background: var(--agent-2);"></span>
+            Coder (@coder)
+          </div>
+          Listo. Ya preparé el parche en una branch aislada y solicité aprobación para correr la migración.
+        </div>
+
+        <div class="bubble bubble-agent" style="border-left: 3px solid var(--agent-3);">
+          <div class="agent-tag" style="color: var(--agent-3);">
+            <span class="dot" style="background: var(--agent-3);"></span>
+            Reviewer (@reviewer)
+          </div>
+          Tests de regresión verificados. Queda esperando tu OK en <strong>Pending</strong>.
+        </div>
+
+        <span class="section-label">Mencionar participante</span>
+        <div class="chips-row">
+          <button type="button" class="chip-btn" style="color: var(--agent-1); background: var(--agent-1-bg); border-color: rgba(124,136,255,0.3);" onclick="insertMention('@investigador ')">@investigador</button>
+          <button type="button" class="chip-btn" style="color: var(--agent-2); background: var(--agent-2-bg); border-color: rgba(52,211,153,0.3);" onclick="insertMention('@coder ')">@coder</button>
+          <button type="button" class="chip-btn" style="color: var(--agent-3); background: var(--agent-3-bg); border-color: rgba(192,132,252,0.3);" onclick="insertMention('@reviewer ')">@reviewer</button>
+        </div>
+      </section>
+
+      <!-- TAB 2: PENDING -->
+      <section id="tab-pending" class="tab-panel">
+        <span class="section-label">Requieren aprobación (1)</span>
+
+        <div class="glass-card" style="border-color: rgba(251, 191, 36, 0.3); background: var(--warning-bg);">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-family:'JetBrains Mono',monospace; font-size:12px; font-weight:600; color: var(--warning);">
+              github.create_pr
+            </span>
+            <span style="font-family:'JetBrains Mono',monospace; font-size:10px; color: var(--warning); text-transform:uppercase;">
+              MEDIUM RISK
+            </span>
+          </div>
+          <pre class="code-box">{
+  "repo": "bruno/multi-bot-ade",
+  "base": "main",
+  "head": "fix/auth-revoke"
+}</pre>
+          <div style="display:flex; gap:8px; margin-top:4px;">
+            <button type="button" class="btn-approve" onclick="this.textContent='Aprobado ✓'">Aprobar</button>
+            <button type="button" class="btn-reject" onclick="this.textContent='Rechazado'">Rechazar</button>
+          </div>
+        </div>
+
+        <span class="section-label">Input humano pendiente (1)</span>
+        <div class="glass-card" style="border-left: 3px solid var(--agent-1);">
+          <div style="font-size:13px; font-weight:600;">Confirmar TTL de sesión</div>
+          <div style="font-size:12px; color:var(--foreground-muted);">¿Mantenemos 7 días para el token de dispositivo móvil?</div>
+        </div>
+      </section>
+
+      <!-- TAB 3: AGENTES -->
+      <section id="tab-agents" class="tab-panel">
+        <span class="section-label">Agentes del proyecto (3)</span>
+
+        <div class="glass-card" style="border-left: 3px solid var(--agent-1);">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <div style="font-size:13px; font-weight:600;">Investigador</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--agent-1);">@investigador</div>
+            </div>
+            <span class="status-pill" style="color:var(--agent-2);">idle</span>
+          </div>
+        </div>
+
+        <div class="glass-card" style="border-left: 3px solid var(--agent-2);">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <div style="font-size:13px; font-weight:600;">Coder</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--agent-2);">@coder</div>
+            </div>
+            <span class="status-pill" style="color:var(--warning); border-color:rgba(251,191,36,0.3);">awaiting_approval</span>
+          </div>
+        </div>
+
+        <div class="glass-card" style="border-left: 3px solid var(--agent-3);">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <div style="font-size:13px; font-weight:600;">Reviewer</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--agent-3);">@reviewer</div>
+            </div>
+            <span class="status-pill" style="color:var(--agent-1);">thinking</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Sticky Composer -->
+    <form class="composer" onsubmit="event.preventDefault();">
+      <input id="msg-input" class="composer-input" type="text" placeholder="Escribí @slug o una orden..." aria-label="Mensaje para el agente" />
+      <button type="submit" class="btn-primary" aria-label="Enviar">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="22" y1="2" x2="11" y2="13"></line>
+          <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+        </svg>
+      </button>
+    </form>
+
+    <!-- Frosted Bottom Tab Bar -->
+    <nav class="bottom-nav" aria-label="Navegación móvil">
+      <button type="button" class="nav-btn active" onclick="switchTab('chat', this)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Chat</span>
+      </button>
+      <button type="button" class="nav-btn" onclick="switchTab('pending', this)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
+        <span>Pending (2)</span>
+      </button>
+      <button type="button" class="nav-btn" onclick="switchTab('agents', this)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/></svg>
+        <span>Agentes</span>
+      </button>
+    </nav>
+  </main>
+
+  <script>
+    function switchTab(id, btn) {
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+      document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('active'));
+      document.getElementById('tab-' + id).classList.add('active');
+      btn.classList.add('active');
+    }
+
+    function insertMention(slug) {
+      const input = document.getElementById('msg-input');
+      input.value = (input.value ? input.value + ' ' : '') + slug;
+      input.focus();
+    }
+  </script>
+</body>
+</html>
