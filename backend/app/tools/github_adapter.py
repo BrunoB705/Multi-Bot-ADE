@@ -26,12 +26,11 @@ def _parse_repo(args: dict[str, Any], constraints: dict[str, Any] | None) -> tup
         raise ValueError("repo inválido")
 
     allowed = (constraints or {}).get("allowed_repos")
-    if isinstance(allowed, list) and allowed:
-        normalized_allowed = {str(r).strip().lower() for r in allowed}
-        if f"{owner}/{name}".lower() not in normalized_allowed:
-            raise PermissionError(
-                f"Repositorio '{owner}/{name}' fuera de allowed_repos permitidos"
-            )
+    if not isinstance(allowed, list) or not allowed:
+        raise PermissionError("github.* requiere allowed_repos explícitos en constraints_json")
+    normalized_allowed = {str(r).strip().lower() for r in allowed}
+    if f"{owner}/{name}".lower() not in normalized_allowed:
+        raise PermissionError(f"Repositorio '{owner}/{name}' fuera de allowed_repos permitidos")
     return owner, name
 
 

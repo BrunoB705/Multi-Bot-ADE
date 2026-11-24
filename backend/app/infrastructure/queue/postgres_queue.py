@@ -140,6 +140,13 @@ async def reconcile_orphaned_jobs(session: AsyncSession) -> int:
         if job.attempts < job.max_attempts:
             job.status = JobStatus.PENDING.value
             job.run_after = now
+            # El reintento pasa por `execute_run`, que no reanuda un RUNNING que ya nadie
+            # ejecuta: sin volverlo a QUEUED el run quedaría colgado para siempre.
+            run_id = job.payload_json.get("run_id")
+            if run_id:
+                run = await session.get(AgentRun, run_id)
+                if run and run.status == RunStatus.RUNNING.value:
+                    run.status = RunStatus.QUEUED.value
         else:
             job.status = JobStatus.DEAD.value
             run_id = job.payload_json.get("run_id")

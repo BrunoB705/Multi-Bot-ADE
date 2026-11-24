@@ -8,11 +8,13 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
+from tests.helpers import TEST_MASTER_KEY
 
 
 def test_voice_session_livekit_jwt_in_call_and_barge_in(tmp_path: Path) -> None:
     db_file = tmp_path / "voice.db"
     settings = Settings(
+        master_key=TEST_MASTER_KEY,
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         owner_email="owner@local.ade",
         owner_password="secret-password-123",

@@ -18,6 +18,7 @@ from app.main import create_app
 from app.runtime.runner import AgentRuntime
 from app.tools.gateway import ToolGateway, ToolSpec, build_default_tool_registry
 from app.worker import run_worker_once
+from tests.helpers import TEST_MASTER_KEY
 
 
 class FailingOrScriptedGateway:
@@ -41,6 +42,7 @@ async def test_failure_modes_llm_down_tool_timeout_and_rejected_approval(tmp_pat
     sandbox.mkdir()
     db_file = tmp_path / "failures.db"
     settings = Settings(
+        master_key=TEST_MASTER_KEY,
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         owner_email="owner@local.ade",
         owner_password="secret-password-123",

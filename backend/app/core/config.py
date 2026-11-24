@@ -3,8 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from cryptography.fernet import Fernet
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,7 +21,12 @@ class Settings(BaseSettings):
     env: str = "development"
 
     database_url: str = "sqlite+aiosqlite:///./.data/mb_ade_dev.db"
-    master_key: str = Field(default_factory=lambda: Fernet.generate_key().decode("utf-8"))
+    # Obligatoria a propósito: con un default generado, cada proceso (api y worker)
+    # arrancaría con una clave distinta y los secretos cifrados quedarían ilegibles.
+    master_key: str = Field(
+        min_length=16,
+        description="Clave de cifrado de secretos; debe ser la misma en api y worker.",
+    )
     session_secret: str = "dev-insecure-session-secret-change-in-env"
     session_cookie_name: str = "mb_ade_session"
     session_max_age_seconds: int = 60 * 60 * 24 * 7  # 7 días
@@ -48,6 +52,17 @@ class Settings(BaseSettings):
     max_mentions_per_message: int = 3
     max_runs_per_turn: int = 5
 
+    @field_validator("master_key")
+    @classmethod
+    def _reject_placeholder_master_key(cls, value: str) -> str:
+        if "REPLACE" in value.upper():
+            raise ValueError(
+                "ADE_MASTER_KEY conserva el valor de ejemplo; generá una clave real con "
+                'python -c "from cryptography.fernet import Fernet; '
+                'print(Fernet.generate_key().decode())"'
+            )
+        return value
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
@@ -55,4 +70,5 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    return Settings()
+    # master_key llega por ADE_MASTER_KEY: mypy no ve el cargador de pydantic-settings.
+    return Settings()  # type: ignore[call-arg]

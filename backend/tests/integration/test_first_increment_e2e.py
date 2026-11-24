@@ -9,6 +9,7 @@ from app.core.security import SecretVault
 from app.main import create_app
 from app.runtime.runner import AgentRuntime
 from app.worker import run_worker_once
+from tests.helpers import TEST_MASTER_KEY
 
 
 async def test_first_increment_full_vertical_flow(tmp_path: Path) -> None:
@@ -21,6 +22,7 @@ async def test_first_increment_full_vertical_flow(tmp_path: Path) -> None:
 
     db_file = tmp_path / "vertical.db"
     settings = Settings(
+        master_key=TEST_MASTER_KEY,
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         owner_email="owner@local.ade",
         owner_password="secret-password-123",

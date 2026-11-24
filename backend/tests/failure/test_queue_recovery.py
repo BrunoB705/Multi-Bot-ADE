@@ -22,11 +22,15 @@ from app.infrastructure.queue.postgres_queue import (
     fail_job,
     reconcile_orphaned_jobs,
 )
+from tests.helpers import TEST_MASTER_KEY
 
 
 async def test_queue_enqueue_claim_retry_and_orphan_reconciliation(tmp_path: Path) -> None:
     db_file = tmp_path / "test_queue.db"
-    settings = Settings(database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    settings = Settings(
+        master_key=TEST_MASTER_KEY,
+        database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
+    )
     engine = create_engine_from_settings(settings)
     await init_db_schema(engine)
     sf = create_session_factory(engine)

@@ -11,6 +11,7 @@ from app.infrastructure.llm.gateway import ModelResponse, ModelToolCall
 from app.main import create_app
 from app.runtime.runner import AgentRuntime
 from app.worker import run_worker_once
+from tests.helpers import TEST_MASTER_KEY
 
 
 class HeaderSpyGateway:
@@ -34,6 +35,7 @@ class HeaderSpyGateway:
 async def test_opencode_session_header_human_input_board_and_metrics(tmp_path: Path) -> None:
     db_file = tmp_path / "phase3.db"
     settings = Settings(
+        master_key=TEST_MASTER_KEY,
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         owner_email="owner@local.ade",
         owner_password="secret-password-123",

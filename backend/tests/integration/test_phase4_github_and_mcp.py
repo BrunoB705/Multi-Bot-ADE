@@ -14,6 +14,7 @@ from app.main import create_app
 from app.runtime.runner import AgentRuntime
 from app.tools.gateway import ToolGateway
 from app.worker import run_worker_once
+from tests.helpers import TEST_MASTER_KEY
 
 
 class ScriptedGateway:
@@ -35,6 +36,7 @@ class ScriptedGateway:
 async def test_github_adapter_constraints_approval_and_mcp_bridge(tmp_path: Path) -> None:
     db_file = tmp_path / "phase4.db"
     settings = Settings(
+        master_key=TEST_MASTER_KEY,
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         owner_email="owner@local.ade",
         owner_password="secret-password-123",

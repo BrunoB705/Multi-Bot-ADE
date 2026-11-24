@@ -7,11 +7,13 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
+from tests.helpers import TEST_MASTER_KEY
 
 
 def _login_client(tmp_path: Path) -> TestClient:
     db_file = tmp_path / "test_crud.db"
     settings = Settings(
+        master_key=TEST_MASTER_KEY,
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         owner_email="owner@local.ade",
         owner_password="secret-password-123",

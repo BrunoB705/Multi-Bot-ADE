@@ -12,6 +12,7 @@ from app.infrastructure.queue.postgres_queue import claim_next_job, complete_job
 from app.main import create_app
 from app.runtime.runner import AgentRuntime
 from app.worker import run_worker_once
+from tests.helpers import TEST_MASTER_KEY
 
 PG_TEST_URL = os.getenv("ADE_TEST_POSTGRES_URL")
 
@@ -20,6 +21,7 @@ PG_TEST_URL = os.getenv("ADE_TEST_POSTGRES_URL")
 async def test_postgres18_skip_locked_notify_and_full_flow(tmp_path: Path) -> None:
     assert PG_TEST_URL is not None
     settings = Settings(
+        master_key=TEST_MASTER_KEY,
         database_url=PG_TEST_URL,
         owner_email="owner@local.ade",
         owner_password="secret-password-123",
