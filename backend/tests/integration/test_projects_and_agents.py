@@ -130,3 +130,30 @@ def test_projects_secrets_providers_and_agents_crud(tmp_path: Path) -> None:
         assert models_resp.status_code == 200
         model_ids = [m["id"] for m in models_resp.json()]
         assert model_ids == ["deepseek-v4.1-flash", "glm-5"]
+
+        # Crear y borrar conversación, agente y proyecto
+        conv_del = client.post(
+            f"/api/v1/projects/{project_id}/conversations",
+            json={"type": "direct", "title": "Temporal", "agent_ids": [agent1_id]},
+        )
+        assert conv_del.status_code == 201
+        conv_del_id = conv_del.json()["id"]
+        assert (
+            client.delete(
+                f"/api/v1/projects/{project_id}/conversations/{conv_del_id}"
+            ).status_code
+            == 204
+        )
+        assert (
+            client.delete(
+                f"/api/v1/projects/{project_id}/conversations/{conv_del_id}"
+            ).status_code
+            == 404
+        )
+        assert (
+            client.delete(
+                f"/api/v1/projects/{project_id}/agents/{agent1_id}"
+            ).status_code
+            == 204
+        )
+        assert client.delete(f"/api/v1/projects/{project_id}").status_code == 204

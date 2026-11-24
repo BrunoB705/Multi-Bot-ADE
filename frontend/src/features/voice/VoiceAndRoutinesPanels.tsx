@@ -135,12 +135,12 @@ export function VoiceCallPanel({
           </form>
         ) : (
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-purple-200 bg-purple-50 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-purple-200 bg-purple-50 dark:border-purple-500/35 dark:bg-purple-500/10 p-3.5 text-xs">
               <div>
-                <p className="font-semibold text-purple-900">
+                <p className="font-semibold text-purple-900 dark:text-purple-200">
                   En llamada · Sala {activeSession.room_name} ({activeSession.mode})
                 </p>
-                <p className="text-purple-700 mt-0.5">
+                <p className="text-purple-700 dark:text-purple-300 mt-0.5">
                   Agentes conectados:{" "}
                   {activeSession.participant_agent_ids
                     .map((id) => `@${agentsById[id]?.slug || id.slice(0, 6)}`)

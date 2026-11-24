@@ -3,6 +3,7 @@
 import { Lock, LogIn } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { apiFetch, APP_DISPLAY_NAME } from "@/lib/api";
 
 export default function LoginPage() {
@@ -36,9 +37,12 @@ export default function LoginPage() {
         className="w-full max-w-md rounded-2xl border border-border-subtle bg-surface p-6 sm:p-8 shadow-sm space-y-5"
       >
         <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 text-accent">
-            <Lock className="h-4 w-4" aria-hidden="true" />
-            <span className="text-xs font-semibold uppercase tracking-wider">Owner Access</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-accent">
+              <Lock className="h-4 w-4" aria-hidden="true" />
+              <span className="text-xs font-semibold uppercase tracking-wider">Owner Access</span>
+            </div>
+            <ThemeToggle />
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">{APP_DISPLAY_NAME}</h1>
           <p className="text-sm text-muted">Acceso privado del propietario</p>
@@ -77,7 +81,7 @@ export default function LoginPage() {
         {error && (
           <p
             role="alert"
-            className="rounded-xl border border-danger/30 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+            className="rounded-xl border border-danger/30 bg-red-50 dark:bg-red-500/10 px-3 py-2 text-xs font-medium text-red-700 dark:text-red-300"
           >
             {error}
           </p>

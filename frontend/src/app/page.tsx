@@ -1,5 +1,6 @@
 import { ArrowRight, Lock, ShieldCheck, Sparkles } from "lucide-react";
 import Link from "next/link";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 const APP_NAME = process.env.NEXT_PUBLIC_APP_DISPLAY_NAME || "Multi-Bot ADE";
 
@@ -7,10 +8,13 @@ export default function HomePage() {
   return (
     <main className="min-h-screen bg-canvas flex items-center justify-center p-4 sm:p-6">
       <div className="max-w-xl w-full rounded-2xl border border-border-subtle bg-surface p-6 sm:p-8 shadow-sm">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-accent/10 px-3 py-1 text-xs font-medium text-accent border border-accent/20">
-          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-          Entorno Operativo AI-Native
-        </span>
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-accent/10 px-3 py-1 text-xs font-medium text-accent border border-accent/20">
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            Entorno Operativo AI-Native
+          </span>
+          <ThemeToggle />
+        </div>
 
         <h1 className="mt-4 text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
           {APP_NAME}

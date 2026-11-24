@@ -471,7 +471,7 @@ export function SettingsPanel({
             Guardar permiso
           </button>
           {savedMsg && (
-            <p role="status" className="text-xs font-medium text-emerald-700">
+            <p role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
               {savedMsg}
             </p>
           )}

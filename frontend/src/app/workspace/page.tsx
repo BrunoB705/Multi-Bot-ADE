@@ -13,10 +13,12 @@ import {
   Send,
   Settings,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import {
   ActivityRunSummary,
   AgentProfile,
@@ -42,21 +44,21 @@ import { RoutinesPanel, VoiceCallPanel } from "@/features/voice/VoiceAndRoutines
 type WorkspaceTab = "chat" | "pending" | "board" | "activity" | "voice" | "routines" | "settings";
 
 const STATUS_BADGE: Record<string, string> = {
-  idle: "bg-emerald-50 text-emerald-800 border-emerald-200",
-  thinking: "bg-indigo-50 text-indigo-800 border-indigo-200",
-  working: "bg-cyan-50 text-cyan-800 border-cyan-200",
-  awaiting_approval: "bg-amber-50 text-amber-800 border-amber-200",
-  waiting_for_input: "bg-amber-50 text-amber-800 border-amber-200",
-  in_call: "bg-purple-50 text-purple-800 border-purple-200",
-  failed: "bg-red-50 text-red-800 border-red-200",
+  idle: "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/35",
+  thinking: "bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/35",
+  working: "bg-cyan-50 text-cyan-800 border-cyan-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/35",
+  awaiting_approval: "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/35",
+  waiting_for_input: "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/35",
+  in_call: "bg-purple-50 text-purple-800 border-purple-200 dark:bg-purple-500/15 dark:text-purple-300 dark:border-purple-500/35",
+  failed: "bg-red-50 text-red-800 border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/35",
   disabled: "bg-elevated text-muted border-border-subtle",
 };
 
 const NOTE_KIND_BADGE: Record<string, string> = {
-  finding: "bg-indigo-50 text-indigo-800 border-indigo-200",
-  decision: "bg-emerald-50 text-emerald-800 border-emerald-200",
-  blocker: "bg-red-50 text-red-800 border-red-200",
-  progress: "bg-cyan-50 text-cyan-800 border-cyan-200",
+  finding: "bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/35",
+  decision: "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/35",
+  blocker: "bg-red-50 text-red-800 border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/35",
+  progress: "bg-cyan-50 text-cyan-800 border-cyan-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/35",
 };
 
 const inputBase =
@@ -386,6 +388,58 @@ export default function WorkspacePage() {
     }
   }
 
+  async function handleDeleteProject(project: Project) {
+    if (!window.confirm(`¿Eliminar el proyecto "${project.name}" y todo su historial?`)) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${project.id}`, { method: "DELETE" });
+      const remaining = projects.filter((p) => p.id !== project.id);
+      setProjects(remaining);
+      if (activeProject?.id === project.id) {
+        setActiveProject(remaining[0] || null);
+        setActiveConv(null);
+        setMessages([]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo eliminar el proyecto");
+    }
+  }
+
+  async function handleDeleteConversation(conv: Conversation) {
+    if (!activeProject) return;
+    if (!window.confirm(`¿Eliminar la conversación "${conv.title}"?`)) return;
+    setError(null);
+    try {
+      await apiFetch(
+        `/api/v1/projects/${activeProject.id}/conversations/${conv.id}`,
+        { method: "DELETE" }
+      );
+      const remaining = conversations.filter((c) => c.id !== conv.id);
+      setConversations(remaining);
+      if (activeConv?.id === conv.id) {
+        setActiveConv(remaining[0] || null);
+        setMessages([]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo eliminar la conversación");
+    }
+  }
+
+  async function handleDeleteAgent(agent: AgentProfile) {
+    if (!activeProject) return;
+    if (!window.confirm(`¿Eliminar el agente "${agent.name}" (@${agent.slug})?`)) return;
+    setError(null);
+    try {
+      await apiFetch(
+        `/api/v1/projects/${activeProject.id}/agents/${agent.id}`,
+        { method: "DELETE" }
+      );
+      await loadProjectData(activeProject.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo eliminar el agente");
+    }
+  }
+
   const activeParticipants = (activeConv?.participant_agent_ids || [])
     .map((id) => agentsById[id])
     .filter(Boolean);
@@ -432,7 +486,7 @@ export default function WorkspacePage() {
         {error && (
           <div
             role="alert"
-            className="rounded-xl border border-danger/30 bg-red-50 p-2.5 text-xs font-medium text-red-700"
+            className="rounded-xl border border-danger/30 bg-red-50 dark:bg-red-500/10 p-2.5 text-xs font-medium text-red-700 dark:text-red-300"
           >
             {error}
           </div>
@@ -460,20 +514,28 @@ export default function WorkspacePage() {
           </form>
           <ul className="space-y-1">
             {projects.map((p) => (
-              <li key={p.id}>
+              <li key={p.id} className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => {
                     setActiveProject(p);
                     setActiveConv(null);
                   }}
-                  className={`w-full text-left rounded-xl px-3 py-2 text-xs transition-colors cursor-pointer ${
+                  className={`flex-1 min-w-0 truncate text-left rounded-xl px-3 py-2 text-xs transition-colors cursor-pointer ${
                     activeProject?.id === p.id
-                      ? "bg-indigo-50 text-accent font-semibold border border-indigo-200"
+                      ? "bg-indigo-50 dark:bg-elevated text-accent font-semibold border border-indigo-200 dark:border-border-subtle"
                       : "text-secondary hover:bg-elevated"
                   }`}
                 >
                   {p.name}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Eliminar proyecto ${p.name}`}
+                  onClick={() => void handleDeleteProject(p)}
+                  className="rounded-lg p-1.5 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </li>
             ))}
@@ -555,23 +617,31 @@ export default function WorkspacePage() {
 
             <ul className="space-y-1">
               {conversations.map((c) => (
-                <li key={c.id}>
+                <li key={c.id} className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => {
                       setActiveConv(c);
                       setActiveTab("chat");
                     }}
-                    className={`w-full text-left rounded-xl px-3 py-2 text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                    className={`flex-1 min-w-0 text-left rounded-xl px-3 py-2 text-xs flex items-center justify-between transition-colors cursor-pointer ${
                       activeConv?.id === c.id && activeTab === "chat"
-                        ? "bg-indigo-50 text-accent font-semibold border border-indigo-200"
+                        ? "bg-indigo-50 dark:bg-elevated text-accent font-semibold border border-indigo-200 dark:border-border-subtle"
                         : "text-secondary hover:bg-elevated"
                     }`}
                   >
                     <span className="truncate">{c.title}</span>
-                    <span className="ml-2 rounded-md bg-surface border border-border-subtle px-1.5 py-0.5 font-mono text-xs text-muted">
+                    <span className="ml-2 rounded-md bg-surface border border-border-subtle px-1.5 py-0.5 font-mono text-xs text-muted shrink-0">
                       {c.type === "group" ? "Grupal" : "1:1"}
                     </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Eliminar conversación ${c.title}`}
+                    onClick={() => void handleDeleteConversation(c)}
+                    className="rounded-lg p-1.5 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </li>
               ))}
@@ -680,13 +750,23 @@ export default function WorkspacePage() {
                     <p className="text-xs font-medium text-foreground truncate">{a.name}</p>
                     <p className="font-mono text-xs text-muted truncate">@{a.slug}</p>
                   </div>
-                  <span
-                    className={`rounded-full border px-2.5 py-0.5 font-mono text-xs font-medium shrink-0 ${
-                      STATUS_BADGE[a.observable_status] || STATUS_BADGE.idle
-                    }`}
-                  >
-                    {a.observable_status}
-                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 font-mono text-xs font-medium ${
+                        STATUS_BADGE[a.observable_status] || STATUS_BADGE.idle
+                      }`}
+                    >
+                      {a.observable_status}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Eliminar agente ${a.name}`}
+                      onClick={() => void handleDeleteAgent(a)}
+                      className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -724,11 +804,14 @@ export default function WorkspacePage() {
               );
             })}
           </nav>
-          {activeProject && (
-            <span className="text-xs text-muted">
-              Proyecto: <strong className="text-foreground">{activeProject.name}</strong>
-            </span>
-          )}
+          <div className="flex items-center gap-3">
+            {activeProject && (
+              <span className="text-xs text-muted">
+                Proyecto: <strong className="text-foreground">{activeProject.name}</strong>
+              </span>
+            )}
+            <ThemeToggle />
+          </div>
         </header>
 
         {/* TAB 1: CHAT (Conversational AI-Native Layout) */}

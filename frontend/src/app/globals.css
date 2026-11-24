@@ -1,6 +1,9 @@
 @import "tailwindcss";
 
-:root {
+@custom-variant dark (&:where([data-theme="oled"], [data-theme="oled"] *));
+
+:root,
+[data-theme="ai-native"] {
   color-scheme: light;
 
   /* AI-Native UI Surface Hierarchy (Minimal Chrome) */
@@ -34,6 +37,40 @@
   --voice: #7c3aed;
 }
 
+[data-theme="oled"] {
+  color-scheme: dark;
+
+  /* Dark Mode (OLED) Surface Hierarchy */
+  --bg-canvas: #000000;
+  --bg-surface: #0e1117;
+  --bg-elevated: #161b22;
+  --bg-input: #05070a;
+
+  /* Conversational Bubbles */
+  --user-bubble-bg: rgba(56, 189, 248, 0.14);
+  --ai-bubble-bg: #0e1117;
+
+  /* Borders */
+  --border-subtle: #242933;
+  --border-strong: #363d4a;
+
+  /* Text (WCAG AA >= 4.5:1 on #000000 and #0e1117) */
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  /* OLED Accents */
+  --accent: #38bdf8;
+  --accent-hover: #7dd3fc;
+  --accent-foreground: #000000;
+
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --danger: #ef4444;
+  --info: #818cf8;
+  --voice: #c084fc;
+}
+
 @theme inline {
   --color-canvas: var(--bg-canvas);
   --color-surface: var(--bg-surface);
@@ -55,7 +92,7 @@
   --color-info: var(--info);
   --color-voice: var(--voice);
 
-  --font-sans: var(--font-sans-app), system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-inter), system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
