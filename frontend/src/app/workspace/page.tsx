@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import {
   ActivityRunSummary,
@@ -104,6 +104,11 @@ export default function WorkspacePage() {
   const [noteFilter, setNoteFilter] = useState<string>("all");
 
   const [error, setError] = useState<string | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, activeConv?.id]);
 
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
   const humanInputTasks = tasks.filter(
@@ -169,6 +174,9 @@ export default function WorkspacePage() {
 
   useEffect(() => {
     if (!activeProject) return;
+    setGroupAgentIds([]);
+    setGroupCoordinatorId("");
+    setShowGroupForm(false);
     void loadProjectData(activeProject.id);
 
     const es = new EventSource(
@@ -462,9 +470,9 @@ export default function WorkspacePage() {
   ] as const;
 
   return (
-    <div className="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-canvas text-foreground">
+    <div className="h-screen overflow-hidden grid grid-cols-1 lg:grid-cols-12 bg-canvas text-foreground">
       {/* Sidebar Izquierda (Minimal Chrome) */}
-      <aside className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-border-subtle bg-surface p-4 flex flex-col gap-5 overflow-y-auto">
+      <aside className="lg:col-span-3 min-h-0 border-b lg:border-b-0 lg:border-r border-border-subtle bg-surface p-4 flex flex-col gap-5 overflow-y-auto">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent">
@@ -775,8 +783,8 @@ export default function WorkspacePage() {
       </aside>
 
       {/* Área Principal con Pestañas Operativas */}
-      <main className="lg:col-span-9 flex flex-col min-w-0">
-        <header className="border-b border-border-subtle bg-surface px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+      <main className="lg:col-span-9 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        <header className="shrink-0 border-b border-border-subtle bg-surface px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
           <nav
             role="tablist"
             aria-label="Secciones del workspace"
@@ -814,106 +822,109 @@ export default function WorkspacePage() {
           </div>
         </header>
 
-        {/* TAB 1: CHAT (Conversational AI-Native Layout) */}
+        {/* TAB 1: CHAT (Caja centrada con scroll interno fijo) */}
         {activeTab === "chat" && (
-          <div className="flex-1 flex flex-col min-h-0">
-            <div className="border-b border-border-subtle bg-elevated/70 px-4 sm:px-6 py-2.5 text-xs text-muted">
-              {activeConv
-                ? activeConv.type === "group"
-                  ? `${activeConv.title} · Sala grupal (${activeParticipants
-                      .map((a) => `@${a.slug}`)
-                      .join(", ")})`
-                  : `${activeConv.title} · Chat directo 1:1`
-                : "Seleccioná o creá una conversación"}
-            </div>
+          <div className="flex-1 min-h-0 flex flex-col px-3 sm:px-6 py-3 sm:py-4 overflow-hidden">
+            <div className="max-w-4xl w-full mx-auto flex-1 min-h-0 flex flex-col rounded-2xl border border-border-subtle bg-surface shadow-xs overflow-hidden">
+              <div className="shrink-0 border-b border-border-subtle bg-elevated/70 px-4 sm:px-6 py-2.5 text-xs text-muted">
+                {activeConv
+                  ? activeConv.type === "group"
+                    ? `${activeConv.title} · Sala grupal (${activeParticipants
+                        .map((a) => `@${a.slug}`)
+                        .join(", ")})`
+                    : `${activeConv.title} · Chat directo 1:1`
+                  : "Seleccioná o creá una conversación"}
+              </div>
 
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-              {messages.map((m) => {
-                const senderAgent = m.sender_id ? agentsById[m.sender_id] : null;
-                return (
-                  <div
-                    key={m.id}
-                    className={`max-w-[85%] sm:max-w-[78%] px-4 py-3 text-sm ${
-                      m.sender_type === "user"
-                        ? "ml-auto rounded-2xl rounded-br-sm bg-user-bubble border border-indigo-200 text-foreground"
-                        : m.message_type === "progress_ack"
-                        ? "rounded-2xl rounded-bl-sm bg-surface/80 border border-border-subtle border-l-4 border-l-info text-muted italic"
-                        : "rounded-2xl rounded-bl-sm bg-ai-bubble border border-border-subtle border-l-4 border-l-accent text-foreground shadow-xs"
-                    }`}
-                  >
-                    {senderAgent && (
-                      <p className="mb-1 font-mono text-xs font-semibold text-accent">
-                        {senderAgent.name} (@{senderAgent.slug})
-                      </p>
-                    )}
-                    <ChatMarkdown content={m.content} />
-                  </div>
-                );
-              })}
-
-              {anyParticipantThinking && (
-                <div
-                  aria-live="polite"
-                  className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm border border-border-subtle border-l-4 border-l-accent bg-surface px-4 py-3 shadow-xs"
-                >
-                  <span className="text-xs font-medium text-muted">Agente pensando</span>
-                  <span className="inline-flex items-center gap-1" aria-hidden="true">
-                    <span className="ai-typing-dot" />
-                    <span className="ai-typing-dot" />
-                    <span className="ai-typing-dot" />
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="sticky bottom-0 border-t border-border-subtle bg-surface/95 backdrop-blur-xs p-4 space-y-2">
-              {activeConv?.type === "group" && activeParticipants.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-muted">Mencionar:</span>
-                  {activeParticipants.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() =>
-                        setDraftMsg((prev) => `${prev}${prev ? " " : ""}@${a.slug} `)
-                      }
-                      className="rounded-full border border-border-strong bg-elevated px-2.5 py-1 font-mono text-xs text-accent hover:border-accent transition-colors cursor-pointer"
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 bg-canvas/40">
+                {messages.map((m) => {
+                  const senderAgent = m.sender_id ? agentsById[m.sender_id] : null;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`max-w-[85%] sm:max-w-[78%] px-4 py-3 text-sm ${
+                        m.sender_type === "user"
+                          ? "ml-auto rounded-2xl rounded-br-sm bg-user-bubble border border-indigo-200 dark:border-sky-500/35 text-foreground"
+                          : m.message_type === "progress_ack"
+                          ? "rounded-2xl rounded-bl-sm bg-surface/80 border border-border-subtle border-l-4 border-l-info text-muted italic"
+                          : "rounded-2xl rounded-bl-sm bg-ai-bubble border border-border-subtle border-l-4 border-l-accent text-foreground shadow-xs"
+                      }`}
                     >
-                      @{a.slug}
-                    </button>
-                  ))}
-                </div>
-              )}
-              {routingHint && (
-                <p
-                  role="status"
-                  className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800"
-                >
-                  {routingHint}
-                </p>
-              )}
-              <form onSubmit={handleSendMessage} className="flex gap-2">
-                <input
-                  aria-label="Mensaje para el agente"
-                  value={draftMsg}
-                  onChange={(e) => setDraftMsg(e.target.value)}
-                  placeholder={
-                    activeConv?.type === "group"
-                      ? "Escribí usando @slug para dirigir el turno..."
-                      : "Escribí una instrucción para el agente..."
-                  }
-                  disabled={!activeConv}
-                  className="flex-1 min-h-[48px] rounded-2xl border border-border-strong bg-input px-4 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent disabled:opacity-50"
-                />
-                <button
-                  type="submit"
-                  disabled={!activeConv}
-                  className="min-h-[48px] inline-flex items-center gap-1.5 rounded-2xl bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  <Send className="h-4 w-4" aria-hidden="true" />
-                  <span>Enviar</span>
-                </button>
-              </form>
+                      {senderAgent && (
+                        <p className="mb-1 font-mono text-xs font-semibold text-accent">
+                          {senderAgent.name} (@{senderAgent.slug})
+                        </p>
+                      )}
+                      <ChatMarkdown content={m.content} />
+                    </div>
+                  );
+                })}
+
+                {anyParticipantThinking && (
+                  <div
+                    aria-live="polite"
+                    className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm border border-border-subtle border-l-4 border-l-accent bg-surface px-4 py-3 shadow-xs"
+                  >
+                    <span className="text-xs font-medium text-muted">Agente pensando</span>
+                    <span className="inline-flex items-center gap-1" aria-hidden="true">
+                      <span className="ai-typing-dot" />
+                      <span className="ai-typing-dot" />
+                      <span className="ai-typing-dot" />
+                    </span>
+                  </div>
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              <div className="shrink-0 border-t border-border-subtle bg-surface p-4 space-y-2">
+                {activeConv?.type === "group" && activeParticipants.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-muted">Mencionar:</span>
+                    {activeParticipants.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() =>
+                          setDraftMsg((prev) => `${prev}${prev ? " " : ""}@${a.slug} `)
+                        }
+                        className="rounded-full border border-border-strong bg-elevated px-2.5 py-1 font-mono text-xs text-accent hover:border-accent transition-colors cursor-pointer"
+                      >
+                        @{a.slug}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {routingHint && (
+                  <p
+                    role="status"
+                    className="rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-500/35 dark:bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-300"
+                  >
+                    {routingHint}
+                  </p>
+                )}
+                <form onSubmit={handleSendMessage} className="flex gap-2">
+                  <input
+                    aria-label="Mensaje para el agente"
+                    value={draftMsg}
+                    onChange={(e) => setDraftMsg(e.target.value)}
+                    placeholder={
+                      activeConv?.type === "group"
+                        ? "Escribí usando @slug para dirigir el turno..."
+                        : "Escribí una instrucción para el agente..."
+                    }
+                    disabled={!activeConv}
+                    className="flex-1 min-h-[48px] rounded-2xl border border-border-strong bg-input px-4 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent disabled:opacity-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!activeConv}
+                    className="min-h-[48px] inline-flex items-center gap-1.5 rounded-2xl bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <Send className="h-4 w-4" aria-hidden="true" />
+                    <span>Enviar</span>
+                  </button>
+                </form>
+              </div>
             </div>
           </div>
         )}
@@ -922,20 +933,20 @@ export default function WorkspacePage() {
         {activeTab === "pending" && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
             <section className="space-y-4">
-              <h2 className="text-sm font-semibold text-amber-800">
+              <h2 className="text-sm font-semibold text-amber-800 dark:text-amber-300">
                 Requieren Intervención Humana ({pendingHumanCount})
               </h2>
 
               {approvals.map((appr) => (
                 <div
                   key={appr.id}
-                  className="rounded-2xl border border-amber-200 border-l-4 border-l-warning bg-surface p-4 shadow-xs space-y-3"
+                  className="rounded-2xl border border-amber-200 dark:border-amber-500/35 border-l-4 border-l-warning bg-surface p-4 shadow-xs space-y-3"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-semibold text-amber-900">
+                    <span className="font-mono text-xs font-semibold text-amber-900 dark:text-amber-300">
                       Aprobación: {appr.tool_name}.{appr.action_name}
                     </span>
-                    <span className="font-mono text-xs uppercase text-amber-700">
+                    <span className="font-mono text-xs uppercase text-amber-700 dark:text-amber-400">
                       {appr.risk_level}
                     </span>
                   </div>
@@ -954,7 +965,7 @@ export default function WorkspacePage() {
                     <button
                       type="button"
                       onClick={() => void handleDecision(appr, "rejected")}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-300 bg-red-50 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 transition-colors cursor-pointer"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-300 bg-red-50 dark:border-red-500/45 dark:bg-red-500/10 py-2 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
                     >
                       <X className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Rechazar</span>
@@ -966,7 +977,7 @@ export default function WorkspacePage() {
               {humanInputTasks.map((t) => (
                 <div
                   key={t.id}
-                  className="rounded-2xl border border-indigo-200 border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3"
+                  className="rounded-2xl border border-indigo-200 dark:border-sky-500/35 border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-accent">
@@ -1033,7 +1044,7 @@ export default function WorkspacePage() {
                       <span className="font-mono text-xs uppercase text-muted">{t.status}</span>
                     </div>
                     {t.human_response && (
-                      <p className="text-xs font-medium text-emerald-700">
+                      <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
                         Respuesta: {t.human_response}
                       </p>
                     )}
@@ -1099,7 +1110,7 @@ export default function WorkspacePage() {
                   onClick={() => setNoteFilter(k)}
                   className={`rounded-full px-3 py-1.5 text-xs capitalize transition-colors cursor-pointer ${
                     noteFilter === k
-                      ? "bg-indigo-50 text-accent font-semibold border border-indigo-200"
+                      ? "bg-indigo-50 dark:bg-elevated text-accent font-semibold border border-indigo-200 dark:border-border-subtle"
                       : "text-muted hover:bg-surface"
                   }`}
                 >
@@ -1185,7 +1196,7 @@ export default function WorkspacePage() {
                         </span>
                         <span className="text-muted">{r.trigger_type}</span>
                         {r.parent_run_id && (
-                          <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-xs text-indigo-700">
+                          <span className="rounded-md bg-indigo-50 dark:bg-indigo-500/20 px-2 py-0.5 font-mono text-xs text-indigo-700 dark:text-indigo-300">
                             Delegada · depth {r.depth}
                           </span>
                         )}
@@ -1195,7 +1206,9 @@ export default function WorkspacePage() {
                       </span>
                     </div>
                     {r.error_message && (
-                      <p className="font-medium text-red-700">Error: {r.error_message}</p>
+                      <p className="font-medium text-red-700 dark:text-red-300">
+                        Error: {r.error_message}
+                      </p>
                     )}
                     {r.tool_executions.length > 0 && (
                       <ul className="space-y-1 border-t border-border-subtle pt-2">
