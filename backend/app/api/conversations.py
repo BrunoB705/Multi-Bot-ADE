@@ -187,6 +187,30 @@ async def list_conversations(
     return [await _serialize_conversation(session, r) for r in rows]
 
 
+class ConversationUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
+@router.patch("/{conversation_id}", response_model=ConversationOut)
+async def update_conversation(
+    project_id: str,
+    conversation_id: str,
+    payload: ConversationUpdate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ConversationOut:
+    await get_owned_project(project_id, current_user, session)
+    conv = await session.get(Conversation, conversation_id)
+    if not conv or conv.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
+        )
+    conv.title = payload.title.strip()
+    await session.commit()
+    await session.refresh(conv)
+    return await _serialize_conversation(session, conv)
+
+
 @router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_conversation(
     project_id: str,

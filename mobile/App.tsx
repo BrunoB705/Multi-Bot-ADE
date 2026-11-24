@@ -15,9 +15,13 @@ import {
   MobileProject,
   MobileTask,
 } from "./src/api";
-import { aiNativeTheme as oledTheme } from "./src/theme";
+import { aiNativeTheme, getMobileAgentColor, MobileTheme, oledTheme } from "./src/theme";
 
 export default function App() {
+  const [themeMode, setThemeMode] = useState<"ai-native" | "oled">("ai-native");
+  const theme = themeMode === "oled" ? oledTheme : aiNativeTheme;
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   const [apiUrl, setApiUrl] = useState("http://192.168.1.10:8000");
   const [email, setEmail] = useState("owner@local.ade");
   const [password, setPassword] = useState("");
@@ -75,7 +79,19 @@ export default function App() {
   return (
     <SafeAreaView style={styles.root}>
       <ScrollView contentContainerStyle={styles.container}>
-        <Text style={styles.title}>Multi-Bot ADE Mobile</Text>
+        <View style={styles.headerRow}>
+          <Text style={styles.title}>Multi-Bot ADE Mobile</Text>
+          <Pressable
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.chip, pressed && styles.pressed]}
+            onPress={() => setThemeMode((m) => (m === "ai-native" ? "oled" : "ai-native"))}
+          >
+            <Text style={styles.chipText}>
+              {themeMode === "oled" ? "AI-Native" : "OLED Dark"}
+            </Text>
+          </Pressable>
+        </View>
+
         {error ? (
           <Text accessibilityRole="alert" style={styles.error}>
             {error}
@@ -90,7 +106,7 @@ export default function App() {
               value={apiUrl}
               onChangeText={setApiUrl}
               placeholder="URL de tu API (ej: https://ade.tudominio.com)"
-              placeholderTextColor={oledTheme.colors.textMuted}
+              placeholderTextColor={theme.colors.textMuted}
             />
             <TextInput
               accessibilityLabel="Email del propietario"
@@ -98,7 +114,7 @@ export default function App() {
               value={email}
               onChangeText={setEmail}
               placeholder="Email owner"
-              placeholderTextColor={oledTheme.colors.textMuted}
+              placeholderTextColor={theme.colors.textMuted}
             />
             <TextInput
               accessibilityLabel="Contraseña"
@@ -107,7 +123,7 @@ export default function App() {
               onChangeText={setPassword}
               secureTextEntry
               placeholder="Contraseña"
-              placeholderTextColor={oledTheme.colors.textMuted}
+              placeholderTextColor={theme.colors.textMuted}
             />
             <Pressable
               accessibilityRole="button"
@@ -146,14 +162,24 @@ export default function App() {
             </View>
 
             <Text style={styles.section}>Agentes ({agents.length})</Text>
-            {agents.map((a) => (
-              <View key={a.id} style={styles.card}>
-                <Text style={styles.itemTitle}>
-                  {a.name} (@{a.slug})
-                </Text>
-                <Text style={styles.muted}>Estado: {a.observable_status}</Text>
-              </View>
-            ))}
+            {agents.map((a) => {
+              const agentColor = getMobileAgentColor(a.slug || a.id, themeMode);
+              return (
+                <View
+                  key={a.id}
+                  style={[
+                    styles.card,
+                    { borderLeftWidth: 4, borderLeftColor: agentColor },
+                  ]}
+                >
+                  <Text style={styles.itemTitle}>
+                    {a.name}{" "}
+                    <Text style={{ color: agentColor }}>(@{a.slug})</Text>
+                  </Text>
+                  <Text style={styles.muted}>Estado: {a.observable_status}</Text>
+                </View>
+              );
+            })}
 
             <Text style={styles.section}>Aprobaciones Pendientes ({approvals.length})</Text>
             {approvals.map((ap) => (
@@ -192,7 +218,7 @@ export default function App() {
                   value={replyMap[t.id] || ""}
                   onChangeText={(txt) => setReplyMap((prev) => ({ ...prev, [t.id]: txt }))}
                   placeholder="Tu respuesta..."
-                  placeholderTextColor={oledTheme.colors.textMuted}
+                  placeholderTextColor={theme.colors.textMuted}
                 />
                 <Pressable
                   accessibilityRole="button"
@@ -210,108 +236,116 @@ export default function App() {
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: oledTheme.colors.canvas },
-  container: { padding: oledTheme.spacing.lg, gap: oledTheme.spacing.md },
-  title: {
-    fontSize: oledTheme.typography.lg,
-    fontWeight: "700",
-    color: oledTheme.colors.textPrimary,
-  },
-  section: {
-    fontSize: oledTheme.typography.sm,
-    fontWeight: "600",
-    color: oledTheme.colors.textMuted,
-    marginTop: oledTheme.spacing.sm,
-  },
-  card: {
-    backgroundColor: oledTheme.colors.surface,
-    borderColor: oledTheme.colors.borderSubtle,
-    borderWidth: 1,
-    borderRadius: oledTheme.radius.md,
-    padding: oledTheme.spacing.md,
-    gap: oledTheme.spacing.sm,
-  },
-  cardAmber: {
-    backgroundColor: oledTheme.colors.warningSurface,
-    borderColor: oledTheme.colors.warning,
-    borderWidth: 1,
-    borderRadius: oledTheme.radius.md,
-    padding: oledTheme.spacing.md,
-    gap: oledTheme.spacing.sm,
-  },
-  itemTitle: {
-    color: oledTheme.colors.textPrimary,
-    fontWeight: "600",
-    fontSize: oledTheme.typography.md,
-  },
-  muted: { color: oledTheme.colors.textMuted, fontSize: oledTheme.typography.xs },
-  error: { color: oledTheme.colors.dangerText, fontSize: oledTheme.typography.xs },
-  input: {
-    minHeight: 44,
-    backgroundColor: oledTheme.colors.input,
-    borderColor: oledTheme.colors.borderStrong,
-    borderWidth: 1,
-    borderRadius: oledTheme.radius.sm,
-    paddingHorizontal: oledTheme.spacing.md,
-    paddingVertical: oledTheme.spacing.sm,
-    color: oledTheme.colors.textPrimary,
-    fontSize: oledTheme.typography.sm,
-  },
-  row: { flexDirection: "row", flexWrap: "wrap", gap: oledTheme.spacing.sm },
-  chip: {
-    minHeight: 44,
-    justifyContent: "center",
-    backgroundColor: oledTheme.colors.elevated,
-    borderColor: oledTheme.colors.borderSubtle,
-    borderWidth: 1,
-    paddingHorizontal: oledTheme.spacing.md,
-    paddingVertical: oledTheme.spacing.sm,
-    borderRadius: oledTheme.radius.sm,
-  },
-  chipActive: {
-    backgroundColor: oledTheme.colors.accent,
-    borderColor: oledTheme.colors.accent,
-  },
-  chipText: { color: oledTheme.colors.textPrimary, fontSize: oledTheme.typography.xs },
-  chipActiveText: {
-    color: oledTheme.colors.accentForeground,
-    fontWeight: "700",
-    fontSize: oledTheme.typography.xs,
-  },
-  btnPrimary: {
-    minHeight: 44,
-    justifyContent: "center",
-    backgroundColor: oledTheme.colors.accent,
-    paddingHorizontal: oledTheme.spacing.md,
-    paddingVertical: oledTheme.spacing.sm,
-    borderRadius: oledTheme.radius.sm,
-    alignItems: "center",
-  },
-  btnApprove: {
-    flex: 1,
-    minHeight: 44,
-    justifyContent: "center",
-    backgroundColor: oledTheme.colors.success,
-    paddingHorizontal: oledTheme.spacing.md,
-    paddingVertical: oledTheme.spacing.sm,
-    borderRadius: oledTheme.radius.sm,
-    alignItems: "center",
-  },
-  btnReject: {
-    flex: 1,
-    minHeight: 44,
-    justifyContent: "center",
-    backgroundColor: oledTheme.colors.danger,
-    paddingHorizontal: oledTheme.spacing.md,
-    paddingVertical: oledTheme.spacing.sm,
-    borderRadius: oledTheme.radius.sm,
-    alignItems: "center",
-  },
-  btnPrimaryText: {
-    color: oledTheme.colors.accentForeground,
-    fontWeight: "700",
-    fontSize: oledTheme.typography.sm,
-  },
-  pressed: { opacity: 0.8 },
-});
+function createStyles(theme: MobileTheme) {
+  return StyleSheet.create({
+    root: { flex: 1, backgroundColor: theme.colors.canvas },
+    container: { padding: theme.spacing.lg, gap: theme.spacing.md },
+    headerRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: theme.spacing.sm,
+    },
+    title: {
+      fontSize: theme.typography.lg,
+      fontWeight: "700",
+      color: theme.colors.textPrimary,
+    },
+    section: {
+      fontSize: theme.typography.sm,
+      fontWeight: "600",
+      color: theme.colors.textMuted,
+      marginTop: theme.spacing.sm,
+    },
+    card: {
+      backgroundColor: theme.colors.surface,
+      borderColor: theme.colors.borderSubtle,
+      borderWidth: 1,
+      borderRadius: theme.radius.md,
+      padding: theme.spacing.md,
+      gap: theme.spacing.sm,
+    },
+    cardAmber: {
+      backgroundColor: theme.colors.warningSurface,
+      borderColor: theme.colors.warning,
+      borderWidth: 1,
+      borderRadius: theme.radius.md,
+      padding: theme.spacing.md,
+      gap: theme.spacing.sm,
+    },
+    itemTitle: {
+      color: theme.colors.textPrimary,
+      fontWeight: "600",
+      fontSize: theme.typography.md,
+    },
+    muted: { color: theme.colors.textMuted, fontSize: theme.typography.xs },
+    error: { color: theme.colors.dangerText, fontSize: theme.typography.xs },
+    input: {
+      minHeight: 44,
+      backgroundColor: theme.colors.input,
+      borderColor: theme.colors.borderStrong,
+      borderWidth: 1,
+      borderRadius: theme.radius.sm,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+      color: theme.colors.textPrimary,
+      fontSize: theme.typography.sm,
+    },
+    row: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing.sm },
+    chip: {
+      minHeight: 44,
+      justifyContent: "center",
+      backgroundColor: theme.colors.elevated,
+      borderColor: theme.colors.borderSubtle,
+      borderWidth: 1,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+      borderRadius: theme.radius.sm,
+    },
+    chipActive: {
+      backgroundColor: theme.colors.accent,
+      borderColor: theme.colors.accent,
+    },
+    chipText: { color: theme.colors.textPrimary, fontSize: theme.typography.xs },
+    chipActiveText: {
+      color: theme.colors.accentForeground,
+      fontWeight: "700",
+      fontSize: theme.typography.xs,
+    },
+    btnPrimary: {
+      minHeight: 44,
+      justifyContent: "center",
+      backgroundColor: theme.colors.accent,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+      borderRadius: theme.radius.sm,
+      alignItems: "center",
+    },
+    btnApprove: {
+      flex: 1,
+      minHeight: 44,
+      justifyContent: "center",
+      backgroundColor: theme.colors.success,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+      borderRadius: theme.radius.sm,
+      alignItems: "center",
+    },
+    btnReject: {
+      flex: 1,
+      minHeight: 44,
+      justifyContent: "center",
+      backgroundColor: theme.colors.danger,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+      borderRadius: theme.radius.sm,
+      alignItems: "center",
+    },
+    btnPrimaryText: {
+      color: theme.colors.accentForeground,
+      fontWeight: "700",
+      fontSize: theme.typography.sm,
+    },
+    pressed: { opacity: 0.8 },
+  });
+}

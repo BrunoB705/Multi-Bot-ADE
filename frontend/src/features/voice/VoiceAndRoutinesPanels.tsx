@@ -2,6 +2,7 @@
 
 import { Clock, Mic, Pause, Phone, PhoneOff, Play } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { getAgentColor } from "@/lib/agentColors";
 import {
   AgentProfile,
   apiFetch,
@@ -335,18 +336,20 @@ export function RoutinesPanel({
       </form>
 
       <div className="space-y-2.5">
-        {routines.map((r) => (
-          <div
-            key={r.id}
-            className="rounded-2xl border border-border-subtle bg-surface p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-          >
-            <div className="space-y-1">
-              <p className="font-semibold text-foreground">
-                {r.name}{" "}
-                <span className="font-mono text-accent">
-                  (@{agentsById[r.agent_id]?.slug || r.agent_id.slice(0, 6)})
-                </span>
-              </p>
+        {routines.map((r) => {
+          const agColor = getAgentColor(agentsById[r.agent_id]?.slug || r.agent_id);
+          return (
+            <div
+              key={r.id}
+              className={`rounded-2xl border border-border-subtle border-l-4 ${agColor.borderLeft} bg-surface p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs`}
+            >
+              <div className="space-y-1">
+                <p className="font-semibold text-foreground">
+                  {r.name}{" "}
+                  <span className={`font-mono ${agColor.text}`}>
+                    (@{agentsById[r.agent_id]?.slug || r.agent_id.slice(0, 6)})
+                  </span>
+                </p>
               <p className="text-muted">
                 Cada {r.interval_minutes} min · Estado: {r.is_enabled ? "Activa" : "Pausada"} ·
                 Fallos consecutivos: {r.consecutive_failures}/{r.max_consecutive_failures}
@@ -380,7 +383,8 @@ export function RoutinesPanel({
               </button>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

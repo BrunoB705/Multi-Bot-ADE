@@ -1,4 +1,41 @@
-export const aiNativeTheme = {
+export interface MobileTheme {
+  colors: {
+    canvas: string;
+    surface: string;
+    elevated: string;
+    input: string;
+    borderSubtle: string;
+    borderStrong: string;
+    textPrimary: string;
+    textSecondary: string;
+    textMuted: string;
+    accent: string;
+    accentForeground: string;
+    success: string;
+    warning: string;
+    warningSurface: string;
+    danger: string;
+    dangerText: string;
+  };
+  spacing: {
+    xs: number;
+    sm: number;
+    md: number;
+    lg: number;
+  };
+  radius: {
+    sm: number;
+    md: number;
+  };
+  typography: {
+    xs: number;
+    sm: number;
+    md: number;
+    lg: number;
+  };
+}
+
+export const aiNativeTheme: MobileTheme = {
   colors: {
     canvas: "#f5f5f7",
     surface: "#ffffff",
@@ -17,20 +54,63 @@ export const aiNativeTheme = {
     danger: "#dc2626",
     dangerText: "#b91c1c",
   },
-  spacing: {
-    xs: 4,
-    sm: 8,
-    md: 12,
-    lg: 16,
+  spacing: { xs: 4, sm: 8, md: 12, lg: 16 },
+  radius: { sm: 10, md: 14 },
+  typography: { xs: 12, sm: 13, md: 14, lg: 20 },
+};
+
+export const oledTheme: MobileTheme = {
+  colors: {
+    canvas: "#000000",
+    surface: "#0e1117",
+    elevated: "#161b22",
+    input: "#05070a",
+    borderSubtle: "#242933",
+    borderStrong: "#363d4a",
+    textPrimary: "#f8fafc",
+    textSecondary: "#cbd5e1",
+    textMuted: "#94a3b8",
+    accent: "#38bdf8",
+    accentForeground: "#000000",
+    success: "#22c55e",
+    warning: "#f59e0b",
+    warningSurface: "#1c1406",
+    danger: "#ef4444",
+    dangerText: "#fca5a5",
   },
-  radius: {
-    sm: 10,
-    md: 14,
-  },
-  typography: {
-    xs: 12,
-    sm: 13,
-    md: 14,
-    lg: 20,
-  },
+  spacing: { xs: 4, sm: 8, md: 12, lg: 16 },
+  radius: { sm: 10, md: 14 },
+  typography: { xs: 12, sm: 13, md: 14, lg: 20 },
+};
+
+const MOBILE_AGENT_PALETTE = {
+  "ai-native": [
+    "#4f46e5",
+    "#059669",
+    "#7c3aed",
+    "#b45309",
+    "#be123c",
+    "#0e7490",
+    "#a21caf",
+    "#0f766e",
+  ],
+  oled: [
+    "#38bdf8",
+    "#34d399",
+    "#c084fc",
+    "#fbbf24",
+    "#fb7185",
+    "#22d3ee",
+    "#e879f9",
+    "#2dd4bf",
+  ],
 } as const;
+
+export function getMobileAgentColor(key: string, mode: "ai-native" | "oled"): string {
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  const palette = MOBILE_AGENT_PALETTE[mode];
+  return palette[hash % palette.length];
+}

@@ -9,6 +9,7 @@ import {
   Lock,
   MessageSquare,
   Mic,
+  Pencil,
   Plus,
   Send,
   Settings,
@@ -19,6 +20,7 @@ import {
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { getAgentColor } from "@/lib/agentColors";
 import {
   ActivityRunSummary,
   AgentProfile,
@@ -448,6 +450,53 @@ export default function WorkspacePage() {
     }
   }
 
+  async function handleRenameProject(project: Project) {
+    const nextName = window.prompt("Nuevo nombre del proyecto:", project.name)?.trim();
+    if (!nextName || nextName === project.name) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${project.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: nextName }),
+      });
+      await loadProjects();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo renombrar el proyecto");
+    }
+  }
+
+  async function handleRenameConversation(conv: Conversation) {
+    if (!activeProject) return;
+    const nextTitle = window.prompt("Nuevo nombre de la conversación:", conv.title)?.trim();
+    if (!nextTitle || nextTitle === conv.title) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${activeProject.id}/conversations/${conv.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title: nextTitle }),
+      });
+      await loadProjectData(activeProject.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo renombrar la conversación");
+    }
+  }
+
+  async function handleRenameAgent(agent: AgentProfile) {
+    if (!activeProject) return;
+    const nextName = window.prompt("Nuevo nombre del agente:", agent.name)?.trim();
+    if (!nextName || nextName === agent.name) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${activeProject.id}/agents/${agent.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: nextName }),
+      });
+      await loadProjectData(activeProject.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo renombrar el agente");
+    }
+  }
+
   const activeParticipants = (activeConv?.participant_agent_ids || [])
     .map((id) => agentsById[id])
     .filter(Boolean);
@@ -536,6 +585,14 @@ export default function WorkspacePage() {
                   }`}
                 >
                   {p.name}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Renombrar proyecto ${p.name}`}
+                  onClick={() => void handleRenameProject(p)}
+                  className="rounded-lg p-1.5 text-muted hover:text-accent hover:bg-indigo-50 dark:hover:bg-elevated transition-colors cursor-pointer shrink-0"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -645,6 +702,14 @@ export default function WorkspacePage() {
                   </button>
                   <button
                     type="button"
+                    aria-label={`Renombrar conversación ${c.title}`}
+                    onClick={() => void handleRenameConversation(c)}
+                    className="rounded-lg p-1.5 text-muted hover:text-accent hover:bg-indigo-50 dark:hover:bg-elevated transition-colors cursor-pointer shrink-0"
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
                     aria-label={`Eliminar conversación ${c.title}`}
                     onClick={() => void handleDeleteConversation(c)}
                     className="rounded-lg p-1.5 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer shrink-0"
@@ -749,15 +814,23 @@ export default function WorkspacePage() {
               </label>
             </form>
             <ul className="space-y-1.5">
-              {agents.map((a) => (
-                <li
-                  key={a.id}
-                  className="rounded-xl border border-border-subtle bg-elevated p-2.5 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-foreground truncate">{a.name}</p>
-                    <p className="font-mono text-xs text-muted truncate">@{a.slug}</p>
-                  </div>
+              {agents.map((a) => {
+                const agentColor = getAgentColor(a.slug || a.id);
+                return (
+                  <li
+                    key={a.id}
+                    className={`rounded-xl border border-border-subtle border-l-4 ${agentColor.borderLeft} bg-elevated p-2.5 flex items-center justify-between gap-2`}
+                  >
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-1.5 text-xs font-medium text-foreground truncate">
+                        <span
+                          className={`inline-block h-2 w-2 rounded-full shrink-0 ${agentColor.dot}`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{a.name}</span>
+                      </p>
+                      <p className={`font-mono text-xs truncate ${agentColor.text}`}>@{a.slug}</p>
+                    </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <span
                       className={`rounded-full border px-2.5 py-0.5 font-mono text-xs font-medium ${
@@ -768,6 +841,14 @@ export default function WorkspacePage() {
                     </span>
                     <button
                       type="button"
+                      aria-label={`Renombrar agente ${a.name}`}
+                      onClick={() => void handleRenameAgent(a)}
+                      className="rounded-lg p-1.5 text-muted hover:text-accent hover:bg-indigo-50 dark:hover:bg-elevated transition-colors cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
                       aria-label={`Eliminar agente ${a.name}`}
                       onClick={() => void handleDeleteAgent(a)}
                       className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer"
@@ -776,7 +857,8 @@ export default function WorkspacePage() {
                     </button>
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           </section>
         )}
@@ -824,8 +906,8 @@ export default function WorkspacePage() {
 
         {/* TAB 1: CHAT (Caja centrada con scroll interno fijo) */}
         {activeTab === "chat" && (
-          <div className="flex-1 min-h-0 flex flex-col px-3 sm:px-6 py-3 sm:py-4 overflow-hidden">
-            <div className="max-w-4xl w-full mx-auto flex-1 min-h-0 flex flex-col rounded-2xl border border-border-subtle bg-surface shadow-xs overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col px-2 sm:px-4 py-3 sm:py-4 overflow-hidden">
+            <div className="max-w-6xl w-full mx-auto flex-1 min-h-0 flex flex-col rounded-2xl border border-border-subtle bg-surface shadow-xs overflow-hidden">
               <div className="shrink-0 border-b border-border-subtle bg-elevated/70 px-4 sm:px-6 py-2.5 text-xs text-muted">
                 {activeConv
                   ? activeConv.type === "group"
@@ -839,6 +921,9 @@ export default function WorkspacePage() {
               <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 bg-canvas/40">
                 {messages.map((m) => {
                   const senderAgent = m.sender_id ? agentsById[m.sender_id] : null;
+                  const agentColor = senderAgent
+                    ? getAgentColor(senderAgent.slug || senderAgent.id)
+                    : null;
                   return (
                     <div
                       key={m.id}
@@ -846,12 +931,20 @@ export default function WorkspacePage() {
                         m.sender_type === "user"
                           ? "ml-auto rounded-2xl rounded-br-sm bg-user-bubble border border-indigo-200 dark:border-sky-500/35 text-foreground"
                           : m.message_type === "progress_ack"
-                          ? "rounded-2xl rounded-bl-sm bg-surface/80 border border-border-subtle border-l-4 border-l-info text-muted italic"
-                          : "rounded-2xl rounded-bl-sm bg-ai-bubble border border-border-subtle border-l-4 border-l-accent text-foreground shadow-xs"
+                          ? `rounded-2xl rounded-bl-sm bg-surface/80 border border-border-subtle border-l-4 ${
+                              agentColor?.borderLeft || "border-l-info"
+                            } text-muted italic`
+                          : `rounded-2xl rounded-bl-sm bg-ai-bubble border border-border-subtle border-l-4 ${
+                              agentColor?.borderLeft || "border-l-accent"
+                            } text-foreground shadow-xs`
                       }`}
                     >
                       {senderAgent && (
-                        <p className="mb-1 font-mono text-xs font-semibold text-accent">
+                        <p
+                          className={`mb-1 font-mono text-xs font-semibold ${
+                            agentColor?.text || "text-accent"
+                          }`}
+                        >
                           {senderAgent.name} (@{senderAgent.slug})
                         </p>
                       )}
@@ -880,18 +973,21 @@ export default function WorkspacePage() {
                 {activeConv?.type === "group" && activeParticipants.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs text-muted">Mencionar:</span>
-                    {activeParticipants.map((a) => (
-                      <button
-                        key={a.id}
-                        type="button"
-                        onClick={() =>
-                          setDraftMsg((prev) => `${prev}${prev ? " " : ""}@${a.slug} `)
-                        }
-                        className="rounded-full border border-border-strong bg-elevated px-2.5 py-1 font-mono text-xs text-accent hover:border-accent transition-colors cursor-pointer"
-                      >
-                        @{a.slug}
-                      </button>
-                    ))}
+                    {activeParticipants.map((a) => {
+                      const agentColor = getAgentColor(a.slug || a.id);
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() =>
+                            setDraftMsg((prev) => `${prev}${prev ? " " : ""}@${a.slug} `)
+                          }
+                          className={`rounded-full border px-2.5 py-1 font-mono text-xs transition-opacity hover:opacity-85 cursor-pointer ${agentColor.chip}`}
+                        >
+                          @{a.slug}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
                 {routingHint && (
@@ -1184,14 +1280,15 @@ export default function WorkspacePage() {
               </h2>
               {activity.map((r) => {
                 const ag = agentsById[r.agent_id];
+                const agColor = getAgentColor(ag?.slug || r.agent_id);
                 return (
                   <div
                     key={r.id}
-                    className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-2 text-xs"
+                    className={`rounded-2xl border border-border-subtle border-l-4 ${agColor.borderLeft} bg-surface p-4 shadow-xs space-y-2 text-xs`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono font-semibold text-accent">
+                        <span className={`font-mono font-semibold ${agColor.text}`}>
                           @{ag?.slug || r.agent_id.slice(0, 6)}
                         </span>
                         <span className="text-muted">{r.trigger_type}</span>

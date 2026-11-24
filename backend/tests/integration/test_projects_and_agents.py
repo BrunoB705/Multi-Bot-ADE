@@ -138,6 +138,12 @@ def test_projects_secrets_providers_and_agents_crud(tmp_path: Path) -> None:
         )
         assert conv_del.status_code == 201
         conv_del_id = conv_del.json()["id"]
+        conv_patch = client.patch(
+            f"/api/v1/projects/{project_id}/conversations/{conv_del_id}",
+            json={"title": "Temporal Renombrada"},
+        )
+        assert conv_patch.status_code == 200
+        assert conv_patch.json()["title"] == "Temporal Renombrada"
         assert (
             client.delete(
                 f"/api/v1/projects/{project_id}/conversations/{conv_del_id}"
