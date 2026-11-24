@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     sandbox_root: Path = Path("./sandbox_workspace")
     github_api_base_url: str = "https://api.github.com"
 
+    # Voz LiveKit (Fase 5 — opcional hasta configurar credenciales)
+    livekit_url: str = "ws://localhost:7880"
+    livekit_api_key: str = ""
+    livekit_api_secret: str = ""
+
     # Parámetros de ejecución y seguridad por defecto
     default_llm_timeout_seconds: float = 60.0
     default_tool_timeout_seconds: float = 30.0

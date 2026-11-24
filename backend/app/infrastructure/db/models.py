@@ -109,6 +109,8 @@ class AgentProfile(Base, TimestampMixin):
         String(36), ForeignKey("provider_connections.id", ondelete="SET NULL"), nullable=True
     )
     model_id: Mapped[str] = mapped_column(String(160), default="mock-default", nullable=False)
+    talker_model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    daily_token_budget: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_steps: Mapped[int] = mapped_column(Integer, default=8, nullable=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     config_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
@@ -454,3 +456,71 @@ class McpServerConfig(Base, TimestampMixin):
         String(36), ForeignKey("secret_credentials.id", ondelete="SET NULL"), nullable=True
     )
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class VoiceSession(Base, TimestampMixin):
+    __tablename__ = "voice_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    room_name: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False, index=True)
+    participant_agent_ids_json: Mapped[list[str]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    active_speaker_agent_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Routine(Base, TimestampMixin):
+    __tablename__ = "routines"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    instruction: Mapped[str] = mapped_column(Text, nullable=False)
+    interval_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    max_consecutive_failures: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_run_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False, index=True
+    )
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class RoutineExecution(Base):
+    __tablename__ = "routine_executions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    routine_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("routines.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

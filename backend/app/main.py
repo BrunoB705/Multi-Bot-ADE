@@ -7,11 +7,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.agents import router as agents_router
 from app.api.auth import router as auth_router
+from app.api.automation import router as automation_router
 from app.api.conversations import router as conversations_router
 from app.api.deps import bootstrap_owner_user
 from app.api.integrations import router as integrations_router
 from app.api.projects import router as projects_router
 from app.api.runs_and_approvals import router as runs_and_approvals_router
+from app.api.voice import router as voice_router
 from app.api.workspace import router as workspace_router
 from app.core.config import Settings, get_settings
 from app.core.security import SecretVault, SessionManager
@@ -74,6 +76,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(runs_and_approvals_router)
     app.include_router(workspace_router)
     app.include_router(integrations_router)
+    app.include_router(voice_router)
+    app.include_router(automation_router)
     return app
 
 

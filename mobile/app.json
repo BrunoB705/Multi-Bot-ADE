@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "name": "Multi-Bot ADE",
+    "slug": "mb-ade-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "extra": {
+      "apiUrl": "http://localhost:8000"
+    }
+  }
+}

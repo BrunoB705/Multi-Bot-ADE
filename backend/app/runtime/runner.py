@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -44,6 +45,7 @@ from app.infrastructure.llm.gateway import (
 )
 from app.infrastructure.queue.postgres_queue import enqueue_job, notify_channel
 from app.orchestration.delegation import ContextPacket, validate_delegation
+from app.runtime.scheduler import finalize_routine_execution
 from app.tools.gateway import ToolGateway
 
 
@@ -191,6 +193,17 @@ class AgentRuntime:
                         "</delegation_context_packet>\n"
                         "Ejecutá únicamente el objetivo indicado y devolvé el resultado esperado."
                     ),
+                }
+            )
+            return messages
+
+        if run.trigger_type == RunTriggerType.SCHEDULED_ROUTINE.value:
+            instruction = str((run.input_json or {}).get("instruction", "")).strip()
+            routine_name = str((run.input_json or {}).get("routine_name", "Rutina"))
+            messages.append(
+                {
+                    "role": "user",
+                    "content": f"[Rutina programada: {routine_name}]\n{instruction}",
                 }
             )
             return messages
@@ -812,17 +825,69 @@ class AgentRuntime:
                 return run
 
             run.step_count += 1
+
+            # Control de presupuesto diario de tokens (Fase 6)
+            if agent.daily_token_budget is not None:
+                since_24h = utcnow() - timedelta(hours=24)
+                used_tokens = (
+                    await session.execute(
+                        select(
+                            func.coalesce(
+                                func.sum(AgentRun.input_tokens + AgentRun.output_tokens), 0
+                            )
+                        ).where(
+                            AgentRun.agent_id == agent.id,
+                            AgentRun.created_at >= since_24h,
+                        )
+                    )
+                ).scalar_one()
+                if int(used_tokens) >= agent.daily_token_budget:
+                    run.status = RunStatus.FAILED.value
+                    run.error_message = (
+                        f"Presupuesto diario de tokens excedido "
+                        f"({used_tokens}/{agent.daily_token_budget})"
+                    )
+                    run.finished_at = utcnow()
+                    await self._emit_event(
+                        session,
+                        run,
+                        "run_failed",
+                        {"reason": "daily_token_budget_exceeded", "used_tokens": int(used_tokens)},
+                    )
+                    await finalize_routine_execution(session, run)
+                    await self._notify_parent_if_delegated(session, run, agent.slug)
+                    await session.commit()
+                    return run
+
+            # Routing Talker vs Reasoner (Fase 6)
+            use_talker = bool(
+                agent.talker_model_id
+                and (
+                    not exposed_tools
+                    or (
+                        run.step_count == 1
+                        and bool((agent.config_json or {}).get("prefer_talker_first"))
+                    )
+                )
+            )
+            selected_model_id = agent.talker_model_id if use_talker else agent.model_id
+            assert selected_model_id is not None
+
             await self._emit_event(
                 session,
                 run,
                 "model_request_started",
-                {"step": run.step_count, "model_id": agent.model_id},
+                {
+                    "step": run.step_count,
+                    "model_id": selected_model_id,
+                    "role_mode": "talker" if use_talker else "reasoner",
+                },
             )
             await session.commit()
 
             try:
                 response = await gateway.complete(
-                    model_id=agent.model_id,
+                    model_id=selected_model_id,
                     messages=messages,
                     tools=exposed_tools or None,
                     timeout_seconds=self._settings.default_llm_timeout_seconds,
@@ -838,6 +903,7 @@ class AgentRuntime:
                     "run_failed",
                     {"error": run.error_message},
                 )
+                await finalize_routine_execution(session, run)
                 await self._notify_parent_if_delegated(session, run, agent.slug)
                 await session.commit()
                 return run
@@ -873,6 +939,7 @@ class AgentRuntime:
                         )
                     )
                 await self._emit_event(session, run, "run_completed", {"steps": run.step_count})
+                await finalize_routine_execution(session, run)
                 await self._notify_parent_if_delegated(session, run, agent.slug)
                 await session.commit()
                 return run

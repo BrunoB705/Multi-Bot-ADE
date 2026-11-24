@@ -21,6 +21,7 @@ from app.infrastructure.queue.postgres_queue import (
     reconcile_orphaned_jobs,
 )
 from app.runtime.runner import AgentRuntime
+from app.runtime.scheduler import tick_due_routines
 
 logger = structlog.get_logger("mb_ade.worker")
 
@@ -75,6 +76,8 @@ async def run_worker_loop(settings: Settings | None = None) -> None:
     logger.info("worker_started", worker_id=worker_id)
     try:
         while not stop_event.is_set():
+            async with session_factory() as session:
+                await tick_due_routines(session)
             processed = await run_worker_once(
                 session_factory=session_factory,
                 runtime=runtime,

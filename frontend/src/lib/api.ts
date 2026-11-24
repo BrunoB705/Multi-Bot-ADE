@@ -155,6 +155,35 @@ export interface McpServerItem {
   is_enabled: boolean;
 }
 
+export interface VoiceSessionItem {
+  id: string;
+  project_id: string;
+  conversation_id: string;
+  room_name: string;
+  status: string;
+  participant_agent_ids: string[];
+  active_speaker_agent_id: string | null;
+  livekit_url: string;
+  access_token: string | null;
+  mode: string;
+  started_at: string;
+  ended_at: string | null;
+}
+
+export interface RoutineItem {
+  id: string;
+  project_id: string;
+  agent_id: string;
+  name: string;
+  instruction: string;
+  interval_minutes: number;
+  is_enabled: boolean;
+  consecutive_failures: number;
+  max_consecutive_failures: number;
+  next_run_at: string;
+  last_status: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;

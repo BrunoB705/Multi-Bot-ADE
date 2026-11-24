@@ -38,6 +38,11 @@ from app.tools.github_adapter import (
     github_read_file,
 )
 from app.tools.mcp_bridge import McpHttpBridge
+from app.tools.ops_adapters import (
+    cloudflare_purge_cache,
+    http_probe,
+    posthog_query_events,
+)
 
 
 @dataclass(slots=True)
@@ -307,6 +312,49 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
             risk_level=RiskLevel.CRITICAL,
             parameters_schema={"type": "object", "properties": {"repo": {"type": "string"}}},
             handler=github_delete_repo,
+        ),
+        # --- Ops Adapters (Fase 6) ---
+        ToolSpec(
+            tool_name="http",
+            action_name="probe",
+            description="Consulta HTTP GET acotada a constraints_json.allowed_domains.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+            handler=http_probe,
+        ),
+        ToolSpec(
+            tool_name="posthog",
+            action_name="query_events",
+            description="Consulta de solo lectura de eventos recientes en PostHog.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "posthog_project_id": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["posthog_project_id"],
+            },
+            handler=posthog_query_events,
+        ),
+        ToolSpec(
+            tool_name="cloudflare",
+            action_name="purge_cache",
+            description="Purga de caché de zona Cloudflare (requiere aprobación humana).",
+            risk_level=RiskLevel.HIGH,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "zone_id": {"type": "string"},
+                    "files": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["zone_id"],
+            },
+            handler=cloudflare_purge_cache,
         ),
     ]
     return {s.full_name: s for s in specs}

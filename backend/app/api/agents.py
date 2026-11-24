@@ -18,6 +18,7 @@ from app.infrastructure.db.models import (
     AgentRun,
     ProviderConnection,
     User,
+    VoiceSession,
 )
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/agents", tags=["agents"])
@@ -33,6 +34,8 @@ class AgentCreate(BaseModel):
     system_instructions: str = ""
     provider_connection_id: str | None = None
     model_id: str = Field(default="mock-default", min_length=1, max_length=160)
+    talker_model_id: str | None = Field(default=None, max_length=160)
+    daily_token_budget: int | None = Field(default=None, ge=100)
     max_steps: int = Field(default=8, ge=1, le=30)
     config_json: dict[str, Any] = Field(default_factory=dict)
 
@@ -44,6 +47,8 @@ class AgentUpdate(BaseModel):
     system_instructions: str | None = None
     provider_connection_id: str | None = None
     model_id: str | None = Field(default=None, min_length=1, max_length=160)
+    talker_model_id: str | None = Field(default=None, max_length=160)
+    daily_token_budget: int | None = Field(default=None, ge=100)
     max_steps: int | None = Field(default=None, ge=1, le=30)
     is_enabled: bool | None = None
     config_json: dict[str, Any] | None = None
@@ -59,6 +64,8 @@ class AgentOut(BaseModel):
     system_instructions: str
     provider_connection_id: str | None
     model_id: str
+    talker_model_id: str | None
+    daily_token_budget: int | None
     max_steps: int
     is_enabled: bool
     observable_status: AgentObservableStatus
@@ -107,10 +114,21 @@ async def _serialize_agent(session: AsyncSession, agent: AgentProfile) -> AgentO
         )
     ).scalar_one_or_none()
 
+    active_voice_sessions = (
+        await session.execute(
+            select(VoiceSession.participant_agent_ids_json).where(
+                VoiceSession.project_id == agent.project_id,
+                VoiceSession.status == "active",
+            )
+        )
+    ).scalars().all()
+    in_call = any(agent.id in (ids or []) for ids in active_voice_sessions)
+
     obs_status = derive_agent_status(
         is_enabled=agent.is_enabled,
         active_run_statuses=active_statuses,
         last_run_failed=(last_run_status == RunStatus.FAILED.value),
+        in_call=in_call,
     )
 
     return AgentOut(
@@ -123,6 +141,8 @@ async def _serialize_agent(session: AsyncSession, agent: AgentProfile) -> AgentO
         system_instructions=agent.system_instructions,
         provider_connection_id=agent.provider_connection_id,
         model_id=agent.model_id,
+        talker_model_id=agent.talker_model_id,
+        daily_token_budget=agent.daily_token_budget,
         max_steps=agent.max_steps,
         is_enabled=agent.is_enabled,
         observable_status=obs_status,
@@ -156,6 +176,8 @@ async def create_agent(
         system_instructions=payload.system_instructions,
         provider_connection_id=payload.provider_connection_id,
         model_id=payload.model_id,
+        talker_model_id=payload.talker_model_id,
+        daily_token_budget=payload.daily_token_budget,
         max_steps=payload.max_steps,
         config_json=payload.config_json,
     )

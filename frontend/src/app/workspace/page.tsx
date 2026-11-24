@@ -19,8 +19,9 @@ import {
 } from "@/lib/api";
 
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
+import { RoutinesPanel, VoiceCallPanel } from "@/features/voice/VoiceAndRoutinesPanels";
 
-type WorkspaceTab = "chat" | "pending" | "board" | "activity" | "settings";
+type WorkspaceTab = "chat" | "pending" | "board" | "activity" | "voice" | "routines" | "settings";
 
 const STATUS_BADGE: Record<string, string> = {
   idle: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
@@ -582,6 +583,8 @@ export default function WorkspacePage() {
                 { id: "pending", label: `Pending & Tasks (${pendingHumanCount})` },
                 { id: "board", label: `Board (${notes.length})` },
                 { id: "activity", label: `Activity & Metrics (${activity.length})` },
+                { id: "voice", label: "Voice" },
+                { id: "routines", label: "Routines" },
                 { id: "settings", label: "Settings" },
               ] as const
             ).map((tab) => (
@@ -970,7 +973,28 @@ export default function WorkspacePage() {
           </div>
         )}
 
-        {/* TAB 5: SETTINGS & INTEGRATIONS */}
+        {/* TAB 5: VOICE */}
+        {activeTab === "voice" && activeProject && (
+          <VoiceCallPanel
+            projectId={activeProject.id}
+            conversations={conversations}
+            agents={agents}
+            onRefresh={() => loadProjectData(activeProject.id)}
+            onError={setError}
+          />
+        )}
+
+        {/* TAB 6: ROUTINES */}
+        {activeTab === "routines" && activeProject && (
+          <RoutinesPanel
+            projectId={activeProject.id}
+            agents={agents}
+            onRefresh={() => loadProjectData(activeProject.id)}
+            onError={setError}
+          />
+        )}
+
+        {/* TAB 7: SETTINGS & INTEGRATIONS */}
         {activeTab === "settings" && activeProject && (
           <SettingsPanel
             projectId={activeProject.id}
