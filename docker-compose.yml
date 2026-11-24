@@ -9,9 +9,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_local_only}
       POSTGRES_DB: ${POSTGRES_DB:-mb_ade}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
-      - ade_pgdata:/var/lib/postgresql/data
+      - ade_pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ade} -d ${POSTGRES_DB:-mb_ade}"]
       interval: 5s
@@ -62,6 +62,9 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_APP_DISPLAY_NAME: ${ADE_APP_DISPLAY_NAME:-Multi-Bot ADE}
     restart: unless-stopped
     env_file:
       - path: .env
@@ -70,7 +73,7 @@ services:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       NEXT_PUBLIC_APP_DISPLAY_NAME: ${ADE_APP_DISPLAY_NAME:-Multi-Bot ADE}
     ports:
-      - "3000:3000"
+      - "${ADE_WEB_PORT:-3000}:3000"
     depends_on:
       api:
         condition: service_healthy
