@@ -15,6 +15,7 @@ import {
   MobileProject,
   MobileTask,
 } from "./src/api";
+import { aiNativeTheme as oledTheme } from "./src/theme";
 
 export default function App() {
   const [apiUrl, setApiUrl] = useState("http://192.168.1.10:8000");
@@ -75,54 +76,73 @@ export default function App() {
     <SafeAreaView style={styles.root}>
       <ScrollView contentContainerStyle={styles.container}>
         <Text style={styles.title}>Multi-Bot ADE Mobile</Text>
-        {error ? <Text style={styles.error}>{error}</Text> : null}
+        {error ? (
+          <Text accessibilityRole="alert" style={styles.error}>
+            {error}
+          </Text>
+        ) : null}
 
         {!loggedIn ? (
           <View style={styles.card}>
             <TextInput
+              accessibilityLabel="URL de la API"
               style={styles.input}
               value={apiUrl}
               onChangeText={setApiUrl}
               placeholder="URL de tu API (ej: https://ade.tudominio.com)"
-              placeholderTextColor="#64748b"
+              placeholderTextColor={oledTheme.colors.textMuted}
             />
             <TextInput
+              accessibilityLabel="Email del propietario"
               style={styles.input}
               value={email}
               onChangeText={setEmail}
               placeholder="Email owner"
-              placeholderTextColor="#64748b"
+              placeholderTextColor={oledTheme.colors.textMuted}
             />
             <TextInput
+              accessibilityLabel="Contraseña"
               style={styles.input}
               value={password}
               onChangeText={setPassword}
               secureTextEntry
               placeholder="Contraseña"
-              placeholderTextColor="#64748b"
+              placeholderTextColor={oledTheme.colors.textMuted}
             />
-            <Pressable style={styles.btnPrimary} onPress={() => void handleLogin()}>
+            <Pressable
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.btnPrimary, pressed && styles.pressed]}
+              onPress={() => void handleLogin()}
+            >
               <Text style={styles.btnPrimaryText}>Conectar</Text>
             </Pressable>
           </View>
         ) : (
           <>
             <View style={styles.row}>
-              {projects.map((p) => (
-                <Pressable
-                  key={p.id}
-                  style={[
-                    styles.chip,
-                    activeProject?.id === p.id ? styles.chipActive : undefined,
-                  ]}
-                  onPress={() => {
-                    setActiveProject(p);
-                    void refreshProject(p.id);
-                  }}
-                >
-                  <Text style={styles.chipText}>{p.name}</Text>
-                </Pressable>
-              ))}
+              {projects.map((p) => {
+                const isActive = activeProject?.id === p.id;
+                return (
+                  <Pressable
+                    key={p.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isActive }}
+                    style={({ pressed }) => [
+                      styles.chip,
+                      isActive ? styles.chipActive : undefined,
+                      pressed && styles.pressed,
+                    ]}
+                    onPress={() => {
+                      setActiveProject(p);
+                      void refreshProject(p.id);
+                    }}
+                  >
+                    <Text style={isActive ? styles.chipActiveText : styles.chipText}>
+                      {p.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
 
             <Text style={styles.section}>Agentes ({agents.length})</Text>
@@ -144,16 +164,18 @@ export default function App() {
                 <Text style={styles.muted}>{JSON.stringify(ap.redacted_args_json)}</Text>
                 <View style={styles.row}>
                   <Pressable
-                    style={styles.btnApprove}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [styles.btnApprove, pressed && styles.pressed]}
                     onPress={() => void handleApproval(ap, "approved")}
                   >
                     <Text style={styles.btnPrimaryText}>Aprobar</Text>
                   </Pressable>
                   <Pressable
-                    style={styles.btnReject}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [styles.btnReject, pressed && styles.pressed]}
                     onPress={() => void handleApproval(ap, "rejected")}
                   >
-                    <Text style={styles.chipText}>Rechazar</Text>
+                    <Text style={styles.btnPrimaryText}>Rechazar</Text>
                   </Pressable>
                 </View>
               </View>
@@ -165,13 +187,18 @@ export default function App() {
                 <Text style={styles.itemTitle}>{t.title}</Text>
                 <Text style={styles.muted}>{t.question_prompt}</Text>
                 <TextInput
+                  accessibilityLabel={`Respuesta para ${t.title}`}
                   style={styles.input}
                   value={replyMap[t.id] || ""}
                   onChangeText={(txt) => setReplyMap((prev) => ({ ...prev, [t.id]: txt }))}
                   placeholder="Tu respuesta..."
-                  placeholderTextColor="#64748b"
+                  placeholderTextColor={oledTheme.colors.textMuted}
                 />
-                <Pressable style={styles.btnPrimary} onPress={() => void handleRespond(t.id)}>
+                <Pressable
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.btnPrimary, pressed && styles.pressed]}
+                  onPress={() => void handleRespond(t.id)}
+                >
                   <Text style={styles.btnPrimaryText}>Enviar y reanudar</Text>
                 </Pressable>
               </View>
@@ -184,48 +211,107 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#020617" },
-  container: { padding: 16, gap: 12 },
-  title: { fontSize: 20, fontWeight: "700", color: "#f8fafc" },
-  section: { fontSize: 13, fontWeight: "600", color: "#94a3b8", marginTop: 8 },
-  card: { backgroundColor: "#0f172a", borderRadius: 12, padding: 12, gap: 8 },
+  root: { flex: 1, backgroundColor: oledTheme.colors.canvas },
+  container: { padding: oledTheme.spacing.lg, gap: oledTheme.spacing.md },
+  title: {
+    fontSize: oledTheme.typography.lg,
+    fontWeight: "700",
+    color: oledTheme.colors.textPrimary,
+  },
+  section: {
+    fontSize: oledTheme.typography.sm,
+    fontWeight: "600",
+    color: oledTheme.colors.textMuted,
+    marginTop: oledTheme.spacing.sm,
+  },
+  card: {
+    backgroundColor: oledTheme.colors.surface,
+    borderColor: oledTheme.colors.borderSubtle,
+    borderWidth: 1,
+    borderRadius: oledTheme.radius.md,
+    padding: oledTheme.spacing.md,
+    gap: oledTheme.spacing.sm,
+  },
   cardAmber: {
-    backgroundColor: "#1c1917",
-    borderColor: "#f59e0b",
+    backgroundColor: oledTheme.colors.warningSurface,
+    borderColor: oledTheme.colors.warning,
     borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
-    gap: 8,
+    borderRadius: oledTheme.radius.md,
+    padding: oledTheme.spacing.md,
+    gap: oledTheme.spacing.sm,
   },
-  itemTitle: { color: "#e2e8f0", fontWeight: "600", fontSize: 14 },
-  muted: { color: "#94a3b8", fontSize: 12 },
-  error: { color: "#fda4af", fontSize: 12 },
+  itemTitle: {
+    color: oledTheme.colors.textPrimary,
+    fontWeight: "600",
+    fontSize: oledTheme.typography.md,
+  },
+  muted: { color: oledTheme.colors.textMuted, fontSize: oledTheme.typography.xs },
+  error: { color: oledTheme.colors.dangerText, fontSize: oledTheme.typography.xs },
   input: {
-    backgroundColor: "#020617",
-    borderColor: "#334155",
+    minHeight: 44,
+    backgroundColor: oledTheme.colors.input,
+    borderColor: oledTheme.colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 8,
-    padding: 10,
-    color: "#f8fafc",
+    borderRadius: oledTheme.radius.sm,
+    paddingHorizontal: oledTheme.spacing.md,
+    paddingVertical: oledTheme.spacing.sm,
+    color: oledTheme.colors.textPrimary,
+    fontSize: oledTheme.typography.sm,
   },
-  row: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  chip: { backgroundColor: "#1e293b", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
-  chipActive: { backgroundColor: "#0284c7" },
-  chipText: { color: "#f8fafc", fontSize: 12 },
-  btnPrimary: { backgroundColor: "#38bdf8", padding: 10, borderRadius: 8, alignItems: "center" },
+  row: { flexDirection: "row", flexWrap: "wrap", gap: oledTheme.spacing.sm },
+  chip: {
+    minHeight: 44,
+    justifyContent: "center",
+    backgroundColor: oledTheme.colors.elevated,
+    borderColor: oledTheme.colors.borderSubtle,
+    borderWidth: 1,
+    paddingHorizontal: oledTheme.spacing.md,
+    paddingVertical: oledTheme.spacing.sm,
+    borderRadius: oledTheme.radius.sm,
+  },
+  chipActive: {
+    backgroundColor: oledTheme.colors.accent,
+    borderColor: oledTheme.colors.accent,
+  },
+  chipText: { color: oledTheme.colors.textPrimary, fontSize: oledTheme.typography.xs },
+  chipActiveText: {
+    color: oledTheme.colors.accentForeground,
+    fontWeight: "700",
+    fontSize: oledTheme.typography.xs,
+  },
+  btnPrimary: {
+    minHeight: 44,
+    justifyContent: "center",
+    backgroundColor: oledTheme.colors.accent,
+    paddingHorizontal: oledTheme.spacing.md,
+    paddingVertical: oledTheme.spacing.sm,
+    borderRadius: oledTheme.radius.sm,
+    alignItems: "center",
+  },
   btnApprove: {
     flex: 1,
-    backgroundColor: "#34d399",
-    padding: 10,
-    borderRadius: 8,
+    minHeight: 44,
+    justifyContent: "center",
+    backgroundColor: oledTheme.colors.success,
+    paddingHorizontal: oledTheme.spacing.md,
+    paddingVertical: oledTheme.spacing.sm,
+    borderRadius: oledTheme.radius.sm,
     alignItems: "center",
   },
   btnReject: {
     flex: 1,
-    backgroundColor: "#be123c",
-    padding: 10,
-    borderRadius: 8,
+    minHeight: 44,
+    justifyContent: "center",
+    backgroundColor: oledTheme.colors.danger,
+    paddingHorizontal: oledTheme.spacing.md,
+    paddingVertical: oledTheme.spacing.sm,
+    borderRadius: oledTheme.radius.sm,
     alignItems: "center",
   },
-  btnPrimaryText: { color: "#020617", fontWeight: "700", fontSize: 13 },
+  btnPrimaryText: {
+    color: oledTheme.colors.accentForeground,
+    fontWeight: "700",
+    fontSize: oledTheme.typography.sm,
+  },
+  pressed: { opacity: 0.8 },
 });

@@ -1,0 +1,36 @@
+export const aiNativeTheme = {
+  colors: {
+    canvas: "#f5f5f7",
+    surface: "#ffffff",
+    elevated: "#f9fafb",
+    input: "#ffffff",
+    borderSubtle: "#e2e8f0",
+    borderStrong: "#cbd5e1",
+    textPrimary: "#0f172a",
+    textSecondary: "#334155",
+    textMuted: "#475569",
+    accent: "#6366f1",
+    accentForeground: "#ffffff",
+    success: "#10b981",
+    warning: "#f59e0b",
+    warningSurface: "#fffbeb",
+    danger: "#dc2626",
+    dangerText: "#b91c1c",
+  },
+  spacing: {
+    xs: 4,
+    sm: 8,
+    md: 12,
+    lg: 16,
+  },
+  radius: {
+    sm: 10,
+    md: 14,
+  },
+  typography: {
+    xs: 12,
+    sm: 13,
+    md: 14,
+    lg: 20,
+  },
+} as const;
