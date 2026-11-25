@@ -35,15 +35,16 @@ pnpm install
 pnpm dev
 ```
 
+Para regenerar el PDF de la guía: `node scripts/build-guide-pdf.mjs`. Usa el Playwright
+instalado en `frontend/`.
+
 ## Documentación técnica
 
-- [Producto y frontera del MVP](docs/PRODUCT.md)
-- [Guía de uso](docs/guia-de-uso.md) · [PDF](docs/guia-de-uso.pdf)
+- [Guía de uso](docs/guia-de-uso.md) · [PDF en Releases](/releases/latest)
 - [Plan de implementación](docs/implementation-plan.md)
 - [Arquitectura](docs/architecture.md)
 - [Modelo de dominio](docs/domain-model.md)
 - [Modelo de seguridad](docs/security-model.md)
-- [Catálogo de herramientas](docs/tool-catalog.md)
 - [Estrategia de testing](docs/testing-strategy.md)
 - [Riesgos y spikes](docs/risks-and-spikes.md)
 - [Decisiones de arquitectura (ADRs)](docs/decisions/)

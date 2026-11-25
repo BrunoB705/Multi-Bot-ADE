@@ -31,3 +31,14 @@ frontend/.turbo/
 Thumbs.db
 .vscode/
 .idea/
+
+# Documentación privada y artefactos generados
+docs/PRODUCT.md
+docs/IDEAS.md
+docs/tool-catalog.md
+docs/guia-de-uso.pdf
+multi_bot_ade_planning_brief.md
+design-system/multi-bot-ade/MASTER.md
+desktop/README.md
+mobile/README.md
+frontend/AGENTS.md
