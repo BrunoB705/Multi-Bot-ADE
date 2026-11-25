@@ -3,6 +3,7 @@
 import { Brain, Cpu, KeyRound, RefreshCw, Server, Shield, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useDialog } from "@/components/ThemedDialog";
+import { AgentToolsChecklist } from "@/features/settings/AgentToolsChecklist";
 import {
   AgentMemoryItem,
   AgentProfile,
@@ -77,6 +78,7 @@ export function SettingsPanel({
   const [loadingModels, setLoadingModels] = useState(false);
 
   const [memoryEntries, setMemoryEntries] = useState<AgentMemoryItem[]>([]);
+  const [editAgentPermissions, setEditAgentPermissions] = useState<ToolPermissionItem[]>([]);
   const [memKey, setMemKey] = useState("");
   const [memContent, setMemContent] = useState("");
 
@@ -174,6 +176,24 @@ export function SettingsPanel({
         setAgentPermissions(list);
       } catch (err) {
         onError(err instanceof Error ? err.message : "Error al cargar permisos del agente");
+      }
+    },
+    [projectId, onError]
+  );
+
+  const loadEditAgentPermissions = useCallback(
+    async (agentId: string) => {
+      if (!agentId) {
+        setEditAgentPermissions([]);
+        return;
+      }
+      try {
+        const list = await apiFetch<ToolPermissionItem[]>(
+          `/api/v1/projects/${projectId}/agents/${agentId}/permissions`
+        );
+        setEditAgentPermissions(list);
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Error al cargar herramientas del agente");
       }
     },
     [projectId, onError]
@@ -286,6 +306,9 @@ export function SettingsPanel({
         { method: "DELETE" }
       );
       await loadAgentPermissions(permAgentId);
+      if (editAgentId === permAgentId) {
+        await loadEditAgentPermissions(editAgentId);
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo eliminar el permiso");
     }
@@ -361,6 +384,9 @@ export function SettingsPanel({
       });
       setSavedMsg(`Permiso actualizado: ${permToolFull} -> ${permPolicy}`);
       await loadAgentPermissions(permAgentId);
+      if (editAgentId === permAgentId) {
+        await loadEditAgentPermissions(editAgentId);
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo guardar el permiso");
     }
@@ -402,8 +428,10 @@ export function SettingsPanel({
       setEditIsEnabled(ag.is_enabled);
       void loadProviderModels(pid);
       void loadAgentMemory(ag.id);
+      void loadEditAgentPermissions(ag.id);
     } else {
       setMemoryEntries([]);
+      setEditAgentPermissions([]);
     }
   }
 
@@ -926,6 +954,24 @@ export function SettingsPanel({
             )}
           </div>
         </form>
+
+        {editAgentId && (
+          <AgentToolsChecklist
+            projectId={projectId}
+            agentId={editAgentId}
+            agentSlug={agents.find((a) => a.id === editAgentId)?.slug || "agente"}
+            catalog={catalog}
+            discoveredMcpTools={discoveredMcpTools}
+            currentPermissions={editAgentPermissions}
+            onSaved={async () => {
+              await loadEditAgentPermissions(editAgentId);
+              if (permAgentId === editAgentId) {
+                await loadAgentPermissions(permAgentId);
+              }
+            }}
+            onError={onError}
+          />
+        )}
 
         {editAgentId && (
           <div className="pt-4 border-t border-border-subtle space-y-3">

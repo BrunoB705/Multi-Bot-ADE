@@ -6,12 +6,14 @@ import {
   Brain,
   Check,
   Clock,
+  Info,
   LayoutGrid,
   Lock,
   MessageSquare,
   Mic,
   Pencil,
   Plus,
+  Reply,
   Send,
   Settings,
   Sparkles,
@@ -20,10 +22,12 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { TabInfoModal, WorkspaceTabId } from "@/components/TabInfoModal";
 import { useDialog } from "@/components/ThemedDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { getAgentColor } from "@/lib/agentColors";
+import { extractMentionedSlugs } from "@/lib/mentions";
 import {
   ActivityRunSummary,
   AgentMemoryItem,
@@ -48,15 +52,7 @@ import { AgentMemoryPanel } from "@/features/memory/AgentMemoryPanel";
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
 import { RoutinesPanel, VoiceCallPanel } from "@/features/voice/VoiceAndRoutinesPanels";
 
-type WorkspaceTab =
-  | "chat"
-  | "pending"
-  | "board"
-  | "memory"
-  | "activity"
-  | "voice"
-  | "routines"
-  | "settings";
+type WorkspaceTab = WorkspaceTabId;
 
 const STATUS_BADGE: Record<string, string> = {
   idle: "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/35",
@@ -121,8 +117,10 @@ export default function WorkspacePage() {
   const [noteFilter, setNoteFilter] = useState<string>("all");
 
   const [error, setError] = useState<string | null>(null);
+  const [infoTabId, setInfoTabId] = useState<WorkspaceTabId | null>(null);
   const { confirm, prompt } = useDialog();
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (activeTab !== "chat") return;
@@ -635,12 +633,39 @@ export default function WorkspacePage() {
     }
   }
 
+  function handleReplyToAgent(agent: AgentProfile) {
+    const mention = `@${agent.slug}`;
+    setDraftMsg((prev) => {
+      const trimmed = prev.trimStart();
+      if (
+        trimmed.toLowerCase().startsWith(`${mention.toLowerCase()} `) ||
+        trimmed.toLowerCase() === mention.toLowerCase()
+      ) {
+        return prev;
+      }
+      return trimmed ? `${mention} ${trimmed}` : `${mention} `;
+    });
+    setTimeout(() => {
+      chatInputRef.current?.focus();
+    }, 0);
+  }
+
   const activeParticipants = (activeConv?.participant_agent_ids || [])
     .map((id) => agentsById[id])
     .filter(Boolean);
 
-  const anyParticipantThinking = activeParticipants.some(
+  const thinkingParticipants = activeParticipants.filter(
     (a) => a.observable_status === "thinking" || a.observable_status === "working"
+  );
+
+  const agentSlugs = useMemo(() => agents.map((a) => a.slug), [agents]);
+  const knownSlugSet = useMemo(
+    () => new Set(agentSlugs.map((s) => s.toLowerCase())),
+    [agentSlugs]
+  );
+  const draftMentionedSlugs = useMemo(
+    () => extractMentionedSlugs(draftMsg, knownSlugSet),
+    [draftMsg, knownSlugSet]
   );
 
   const visibleNotes =
@@ -650,18 +675,29 @@ export default function WorkspacePage() {
     conversations.find((c) => c.id === activeConv?.id) ?? activeConv;
 
   const tabs = [
-    { id: "chat", label: "Chat", icon: MessageSquare },
-    { id: "pending", label: `Pending & Tasks (${pendingHumanCount})`, icon: AlertTriangle },
-    { id: "board", label: `Board (${notes.length})`, icon: LayoutGrid },
+    { id: "chat", label: "Chat", infoName: "Chat", icon: MessageSquare },
+    {
+      id: "pending",
+      label: `Pending & Tasks (${pendingHumanCount})`,
+      infoName: "Pending & Tasks",
+      icon: AlertTriangle,
+    },
+    { id: "board", label: `Board (${notes.length})`, infoName: "Board", icon: LayoutGrid },
     {
       id: "memory",
       label: pendingMemory.length > 0 ? `Memory (${pendingMemory.length})` : "Memory",
+      infoName: "Memory",
       icon: Brain,
     },
-    { id: "activity", label: `Activity & Metrics (${activity.length})`, icon: Activity },
-    { id: "voice", label: "Voice", icon: Mic },
-    { id: "routines", label: "Routines", icon: Clock },
-    { id: "settings", label: "Settings", icon: Settings },
+    {
+      id: "activity",
+      label: `Activity & Metrics (${activity.length})`,
+      infoName: "Activity & Metrics",
+      icon: Activity,
+    },
+    { id: "voice", label: "Voice", infoName: "Voice", icon: Mic },
+    { id: "routines", label: "Routines", infoName: "Routines", icon: Clock },
+    { id: "settings", label: "Settings", infoName: "Settings", icon: Settings },
   ] as const;
 
   return (
@@ -1070,21 +1106,31 @@ export default function WorkspacePage() {
               const Icon = tab.icon;
               const selected = activeTab === tab.id;
               return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                    selected
-                      ? "bg-accent text-accent-foreground font-semibold shadow-xs"
-                      : "text-secondary hover:bg-elevated"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                </button>
+                <div key={tab.id} className="inline-flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                      selected
+                        ? "bg-accent text-accent-foreground font-semibold shadow-xs"
+                        : "text-secondary hover:bg-elevated"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{tab.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Información sobre ${tab.infoName}`}
+                    title={`Información sobre ${tab.infoName}`}
+                    onClick={() => setInfoTabId(tab.id)}
+                    className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-border-subtle bg-elevated/80 text-muted hover:text-accent hover:border-accent/50 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Info className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
               );
             })}
           </nav>
@@ -1134,40 +1180,94 @@ export default function WorkspacePage() {
                       }`}
                     >
                       {senderAgent && (
-                        <p
-                          className={`mb-1 font-mono text-xs font-semibold ${
-                            agentColor?.text || "text-accent"
-                          }`}
-                        >
-                          {senderAgent.name} (@{senderAgent.slug})
-                        </p>
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <p
+                            className={`font-mono text-xs font-semibold truncate ${
+                              agentColor?.text || "text-accent"
+                            }`}
+                          >
+                            {senderAgent.name} (@{senderAgent.slug})
+                          </p>
+                          <button
+                            type="button"
+                            aria-label={`Responder a @${senderAgent.slug}`}
+                            title={`Responder a @${senderAgent.slug}`}
+                            onClick={() => handleReplyToAgent(senderAgent)}
+                            className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-medium text-muted hover:text-accent hover:bg-elevated transition-colors cursor-pointer shrink-0"
+                          >
+                            <Reply className="h-3 w-3" aria-hidden="true" />
+                            <span>Responder</span>
+                          </button>
+                        </div>
                       )}
-                      <ChatMarkdown content={m.content} />
+                      <ChatMarkdown content={m.content} agentSlugs={agentSlugs} />
                     </div>
                   );
                 })}
 
-                {anyParticipantThinking && (
-                  <div
-                    aria-live="polite"
-                    className="inline-flex items-center gap-3 rounded-2xl rounded-bl-sm border border-border-subtle border-l-4 border-l-accent bg-surface px-4 py-3 shadow-xs"
-                  >
-                    <span className="text-xs font-medium text-muted">Agente pensando</span>
-                    <span className="inline-flex items-center gap-1" aria-hidden="true">
-                      <span className="ai-typing-dot" />
-                      <span className="ai-typing-dot" />
-                      <span className="ai-typing-dot" />
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleCancelActiveRuns()}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 dark:border-red-500/45 dark:bg-red-500/10 px-2 py-1 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
+                {thinkingParticipants.length > 0 && (() => {
+                  const primaryAgent = thinkingParticipants[0];
+                  const primaryColor = getAgentColor(primaryAgent.slug || primaryAgent.id);
+                  const isSingle = thinkingParticipants.length === 1;
+                  const statusVerb =
+                    isSingle && primaryAgent.observable_status === "working"
+                      ? "trabajando"
+                      : "escribiendo";
+
+                  return (
+                    <div
+                      aria-live="polite"
+                      className={`inline-flex flex-wrap items-center gap-2.5 rounded-2xl rounded-bl-sm border border-border-subtle border-l-4 ${
+                        isSingle ? primaryColor.borderLeft : "border-l-accent"
+                      } bg-surface px-4 py-3 shadow-xs`}
                     >
-                      <StopCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Detener</span>
-                    </button>
-                  </div>
-                )}
+                      {isSingle ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs">
+                          <span
+                            className={`inline-block h-2 w-2 rounded-full shrink-0 ${primaryColor.dot}`}
+                            aria-hidden="true"
+                          />
+                          <span className={`font-mono font-semibold ${primaryColor.text}`}>
+                            {primaryAgent.name} (@{primaryAgent.slug})
+                          </span>
+                          <span className="font-medium text-muted">está {statusVerb}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex flex-wrap items-center gap-1.5 text-xs">
+                          {thinkingParticipants.map((ag) => {
+                            const agColor = getAgentColor(ag.slug || ag.id);
+                            return (
+                              <span
+                                key={ag.id}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-xs font-medium ${agColor.chip}`}
+                              >
+                                <span
+                                  className={`inline-block h-1.5 w-1.5 rounded-full ${agColor.dot}`}
+                                  aria-hidden="true"
+                                />
+                                @{ag.slug}
+                              </span>
+                            );
+                          })}
+                          <span className="font-medium text-muted">están escribiendo</span>
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1" aria-hidden="true">
+                        <span className="ai-typing-dot" />
+                        <span className="ai-typing-dot" />
+                        <span className="ai-typing-dot" />
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelActiveRuns()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 dark:border-red-500/45 dark:bg-red-500/10 px-2 py-1 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
+                      >
+                        <StopCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Detener</span>
+                      </button>
+                    </div>
+                  );
+                })()}
                 <div ref={messagesEndRef} />
               </div>
 
@@ -1181,13 +1281,33 @@ export default function WorkspacePage() {
                         <button
                           key={a.id}
                           type="button"
-                          onClick={() =>
-                            setDraftMsg((prev) => `${prev}${prev ? " " : ""}@${a.slug} `)
-                          }
+                          onClick={() => {
+                            setDraftMsg((prev) => `${prev}${prev ? " " : ""}@${a.slug} `);
+                            chatInputRef.current?.focus();
+                          }}
                           className={`rounded-full border px-2.5 py-1 font-mono text-xs transition-opacity hover:opacity-85 cursor-pointer ${agentColor.chip}`}
                         >
                           @{a.slug}
                         </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {draftMentionedSlugs.length > 0 && (
+                  <div
+                    aria-label="Menciones detectadas en el borrador"
+                    className="flex flex-wrap items-center gap-1.5 text-xs"
+                  >
+                    <span className="text-muted">Dirigido a:</span>
+                    {draftMentionedSlugs.map((slug) => {
+                      const color = getAgentColor(slug);
+                      return (
+                        <span
+                          key={slug}
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-xs font-medium ${color.chip}`}
+                        >
+                          @{slug}
+                        </span>
                       );
                     })}
                   </div>
@@ -1202,6 +1322,7 @@ export default function WorkspacePage() {
                 )}
                 <form onSubmit={handleSendMessage} className="flex gap-2">
                   <input
+                    ref={chatInputRef}
                     aria-label="Mensaje para el agente"
                     value={draftMsg}
                     onChange={(e) => setDraftMsg(e.target.value)}
@@ -1594,6 +1715,8 @@ export default function WorkspacePage() {
           />
         )}
       </main>
+
+      <TabInfoModal tabId={infoTabId} onClose={() => setInfoTabId(null)} />
     </div>
   );
 }
