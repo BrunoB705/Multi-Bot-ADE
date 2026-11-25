@@ -57,6 +57,13 @@ class Settings(BaseSettings):
     # Vigencia de una aprobación humana; vencida no se puede consumir ni decidir.
     approval_ttl_seconds: int = 3600
 
+    # Continuidad de conversación y memoria controlada por agente
+    conversation_recent_messages_limit: int = 30
+    conversation_summary_batch_size: int = 10
+    conversation_summary_max_chars: int = 2500
+    agent_memory_max_chars: int = 4000
+    agent_memory_max_pending_proposals: int = 20
+
     @field_validator("master_key")
     @classmethod
     def _reject_placeholder_master_key(cls, value: str) -> str:

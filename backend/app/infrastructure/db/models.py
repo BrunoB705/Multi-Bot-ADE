@@ -22,6 +22,8 @@ from app.domain.enums import (
     BoardNoteKind,
     ConversationType,
     JobStatus,
+    MemoryEntrySource,
+    MemoryEntryStatus,
     MessageSenderType,
     MessageType,
     ParticipantType,
@@ -126,6 +128,15 @@ class AgentMemoryEntry(Base, TimestampMixin):
     )
     key: Mapped[str] = mapped_column(String(120), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), default=MemoryEntryStatus.APPROVED.value, nullable=False
+    )
+    source: Mapped[str] = mapped_column(
+        String(32), default=MemoryEntrySource.MANUAL.value, nullable=False
+    )
+    proposed_by_run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class Conversation(Base, TimestampMixin):
@@ -142,6 +153,8 @@ class Conversation(Base, TimestampMixin):
     coordinator_agent_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("agent_profiles.id", ondelete="SET NULL"), nullable=True
     )
+    summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_through_message_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class ConversationParticipant(Base):

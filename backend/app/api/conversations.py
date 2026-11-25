@@ -48,6 +48,8 @@ class ConversationOut(BaseModel):
     title: str
     coordinator_agent_id: str | None
     participant_agent_ids: list[str] = Field(default_factory=list)
+    summary_text: str | None = None
+    summary_through_message_id: str | None = None
     created_at: datetime
 
 
@@ -101,6 +103,8 @@ async def _serialize_conversation(
         title=conv.title,
         coordinator_agent_id=conv.coordinator_agent_id,
         participant_agent_ids=agent_ids,
+        summary_text=conv.summary_text,
+        summary_through_message_id=conv.summary_through_message_id,
         created_at=conv.created_at,
     )
 

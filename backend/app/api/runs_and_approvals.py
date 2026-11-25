@@ -25,7 +25,7 @@ from app.infrastructure.db.models import (
     ToolPermission,
     User,
 )
-from app.infrastructure.queue.postgres_queue import enqueue_job, notify_channel
+from app.infrastructure.queue.postgres_queue import enqueue_job
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["runs-approvals"])
 
@@ -253,7 +253,6 @@ async def cancel_run(
                         )
                     )
                     await enqueue_job(session, job_type="resume_run", payload={"run_id": parent.id})
-    await notify_channel(session, "ade_cancel", run.id)
     await session.commit()
     await session.refresh(run)
     return RunOut.model_validate(run, from_attributes=True)

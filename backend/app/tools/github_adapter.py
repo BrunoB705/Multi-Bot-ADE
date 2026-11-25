@@ -158,5 +158,74 @@ async def github_add_issue_comment(
     }
 
 
+async def github_list_prs(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    owner, repo = _parse_repo(args, ctx.constraints)
+    state = str(args.get("state", "open") or "open").strip().lower()
+    if state not in {"open", "closed", "all"}:
+        state = "open"
+    limit = min(max(int(args.get("limit", 10) or 10), 1), 30)
+    async with _client_for(ctx) as client:
+        resp = await client.get(
+            f"/repos/{owner}/{repo}/pulls",
+            params={"state": state, "per_page": limit},
+        )
+        resp.raise_for_status()
+        items = resp.json()
+    return {
+        "repo": f"{owner}/{repo}",
+        "pull_requests": [
+            {
+                "number": it.get("number"),
+                "title": it.get("title"),
+                "state": it.get("state"),
+                "draft": bool(it.get("draft", False)),
+                "html_url": it.get("html_url"),
+                "head_ref": (it.get("head") or {}).get("ref")
+                if isinstance(it.get("head"), dict)
+                else None,
+                "base_ref": (it.get("base") or {}).get("ref")
+                if isinstance(it.get("base"), dict)
+                else None,
+                "user": (it.get("user") or {}).get("login")
+                if isinstance(it.get("user"), dict)
+                else None,
+            }
+            for it in items
+            if isinstance(it, dict)
+        ],
+    }
+
+
+async def github_get_pr(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    owner, repo = _parse_repo(args, ctx.constraints)
+    pr_number = int(args["pr_number"])
+    async with _client_for(ctx) as client:
+        resp = await client.get(f"/repos/{owner}/{repo}/pulls/{pr_number}")
+        resp.raise_for_status()
+        data = resp.json()
+    return {
+        "repo": f"{owner}/{repo}",
+        "number": data.get("number"),
+        "title": data.get("title"),
+        "state": data.get("state"),
+        "draft": bool(data.get("draft", False)),
+        "body": str(data.get("body") or "")[:6000],
+        "html_url": data.get("html_url"),
+        "head_ref": (data.get("head") or {}).get("ref")
+        if isinstance(data.get("head"), dict)
+        else None,
+        "base_ref": (data.get("base") or {}).get("ref")
+        if isinstance(data.get("base"), dict)
+        else None,
+        "user": (data.get("user") or {}).get("login")
+        if isinstance(data.get("user"), dict)
+        else None,
+        "changed_files": data.get("changed_files"),
+        "additions": data.get("additions"),
+        "deletions": data.get("deletions"),
+        "mergeable_state": data.get("mergeable_state"),
+    }
+
+
 async def github_delete_repo(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
     raise PermissionError("github.delete_repo es crítica y está bloqueada por política")

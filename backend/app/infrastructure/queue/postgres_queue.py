@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.enums import JobStatus, RunStatus
@@ -14,15 +14,6 @@ from app.infrastructure.db.models import AgentRun, ExecutionEvent, JobQueueItem
 def _is_postgres(session: AsyncSession) -> bool:
     bind = session.get_bind()
     return bind is not None and bind.dialect.name == "postgresql"
-
-
-async def notify_channel(session: AsyncSession, channel: str, payload: str) -> None:
-    """Emite pg_notify cuando el motor es PostgreSQL; no-op seguro en SQLite de tests."""
-    if _is_postgres(session):
-        await session.execute(
-            text("SELECT pg_notify(:channel, :payload)"),
-            {"channel": channel, "payload": payload},
-        )
 
 
 async def enqueue_job(
@@ -43,7 +34,6 @@ async def enqueue_job(
     )
     session.add(job)
     await session.flush()
-    await notify_channel(session, "ade_jobs", job.id)
     return job
 
 

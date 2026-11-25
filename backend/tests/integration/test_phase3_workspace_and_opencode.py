@@ -169,8 +169,13 @@ async def test_opencode_session_header_human_input_board_and_metrics(tmp_path: P
             session_factory=app.state.session_factory, runtime=runtime, worker_id="w1"
         )
 
-        # Verificar que x-opencode-session fue enviado con ade-{conv_id}
-        assert spy.headers_seen[0] == {"x-opencode-session": f"ade-{conv_id}"}
+        # Verificar que x-opencode-session y x-agentscope-* fueron enviados
+        assert spy.headers_seen[0] == {
+            "x-opencode-session": f"ade-{conv_id}",
+            "x-agentscope-session": conv_id,
+            "x-agentscope-title": "Chat Analista",
+            "x-agentscope-project": "Workspace Fase 3",
+        }
 
         agent_state = client.get(f"/api/v1/projects/{pid}/agents/{agent_id}").json()
         assert agent_state["observable_status"] == "waiting_for_input"
@@ -242,3 +247,86 @@ async def test_opencode_session_header_human_input_board_and_metrics(tmp_path: P
         assert metrics["completed_runs"] == 3
         assert metrics["succeeded_tool_calls"] == 3
         assert metrics["total_input_tokens"] > 0
+
+
+async def test_agentscope_headers_sanitization_truncation_and_no_conversation(
+    tmp_path: Path,
+) -> None:
+    import httpx
+
+    from app.domain.enums import RunTriggerType
+    from app.infrastructure.db.models import AgentRun
+
+    db_file = tmp_path / "agentscope_headers.db"
+    settings = Settings(
+        master_key=TEST_MASTER_KEY,
+        database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        owner_email="owner@local.ade",
+        owner_password="secret-password-123",
+        session_secret="test-session-secret",
+    )
+    app = create_app(settings_override=settings)
+    spy = HeaderSpyGateway(
+        lambda model_id, _msgs: ModelResponse(content="OK", model_id=model_id)
+    )
+    runtime = AgentRuntime(
+        settings=settings,
+        secret_vault=SecretVault(settings.master_key),
+        model_gateway_override=spy,
+    )
+
+    long_project = "Proyecto Revisión Autónoma " + ("X" * 130)
+    long_title = "Conversación Técnica ñandú " + ("Y" * 110)
+
+    with TestClient(app) as client:
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": "owner@local.ade", "password": "secret-password-123"},
+        )
+        pid = client.post("/api/v1/projects", json={"name": long_project}).json()["id"]
+        agent_id = client.post(
+            f"/api/v1/projects/{pid}/agents",
+            json={"slug": "obs", "name": "Obs"},
+        ).json()["id"]
+        conv_id = client.post(
+            f"/api/v1/projects/{pid}/conversations",
+            json={"type": "direct", "title": long_title, "agent_ids": [agent_id]},
+        ).json()["id"]
+
+        client.post(
+            f"/api/v1/projects/{pid}/conversations/{conv_id}/messages",
+            json={"content": "hola"},
+        )
+        await run_worker_once(
+            session_factory=app.state.session_factory, runtime=runtime, worker_id="w-as1"
+        )
+
+        hdrs = spy.headers_seen[0]
+        assert hdrs is not None
+        assert hdrs["x-agentscope-session"] == conv_id
+        assert len(hdrs["x-agentscope-title"]) == 100
+        assert hdrs["x-agentscope-title"].startswith("Conversacion Tecnica nandu ")
+        assert len(hdrs["x-agentscope-project"]) == 120
+        assert hdrs["x-agentscope-project"].startswith("Proyecto Revision Autonoma ")
+        # Debe ser codificable por httpx sin UnicodeEncodeError
+        httpx.Headers(hdrs)
+
+        # Corrida sin conversación (p.ej. rutina programada) solo envía x-agentscope-project
+        async with app.state.session_factory() as session:
+            routine_run = AgentRun(
+                project_id=pid,
+                agent_id=agent_id,
+                conversation_id=None,
+                trigger_type=RunTriggerType.SCHEDULED_ROUTINE.value,
+                input_json={"routine_name": "Check", "instruction": "Revisar"},
+            )
+            session.add(routine_run)
+            await session.commit()
+            await session.refresh(routine_run)
+            await runtime.execute_run(session, routine_run.id)
+
+        hdrs_no_conv = spy.headers_seen[1]
+        assert hdrs_no_conv is not None
+        assert "x-agentscope-session" not in hdrs_no_conv
+        assert "x-agentscope-title" not in hdrs_no_conv
+        assert hdrs_no_conv["x-agentscope-project"].startswith("Proyecto Revision Autonoma ")

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -11,7 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db_session
 from app.api.projects import get_owned_project
-from app.domain.enums import AgentObservableStatus, RunStatus, derive_agent_status
+from app.domain.enums import (
+    AgentObservableStatus,
+    MemoryEntrySource,
+    MemoryEntryStatus,
+    RunStatus,
+    derive_agent_status,
+)
 from app.infrastructure.db.models import (
     AgentMemoryEntry,
     AgentProfile,
@@ -78,11 +84,18 @@ class MemoryEntryUpsert(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
 
 
+class MemoryEntryApprove(BaseModel):
+    content: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
 class MemoryEntryOut(BaseModel):
     id: str
     agent_id: str
     key: str
     content: str
+    status: str
+    source: str
+    proposed_by_run_id: str | None = None
     updated_at: datetime
 
 
@@ -210,6 +223,26 @@ async def list_agents(
     return [await _serialize_agent(session, agent) for agent in agents]
 
 
+@router.get("/memory/pending", response_model=list[MemoryEntryOut])
+async def list_pending_project_memory(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[MemoryEntryOut]:
+    await get_owned_project(project_id, current_user, session)
+    stmt = (
+        select(AgentMemoryEntry)
+        .join(AgentProfile, AgentMemoryEntry.agent_id == AgentProfile.id)
+        .where(
+            AgentProfile.project_id == project_id,
+            AgentMemoryEntry.status == MemoryEntryStatus.PENDING.value,
+        )
+        .order_by(AgentMemoryEntry.updated_at.desc(), AgentMemoryEntry.key.asc())
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return [MemoryEntryOut.model_validate(r, from_attributes=True) for r in rows]
+
+
 @router.get("/{agent_id}", response_model=AgentOut)
 async def get_agent(
     project_id: str,
@@ -278,8 +311,17 @@ async def upsert_agent_memory(
     entry = (await session.execute(stmt)).scalar_one_or_none()
     if entry:
         entry.content = payload.content
+        entry.status = MemoryEntryStatus.APPROVED.value
+        entry.source = MemoryEntrySource.MANUAL.value
+        entry.proposed_by_run_id = None
     else:
-        entry = AgentMemoryEntry(agent_id=agent_id, key=key, content=payload.content)
+        entry = AgentMemoryEntry(
+            agent_id=agent_id,
+            key=key,
+            content=payload.content,
+            status=MemoryEntryStatus.APPROVED.value,
+            source=MemoryEntrySource.MANUAL.value,
+        )
         session.add(entry)
     await session.commit()
     await session.refresh(entry)
@@ -290,6 +332,7 @@ async def upsert_agent_memory(
 async def list_agent_memory(
     project_id: str,
     agent_id: str,
+    status_filter: str | None = Query(default=None, alias="status"),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[MemoryEntryOut]:
@@ -297,13 +340,78 @@ async def list_agent_memory(
     agent = await session.get(AgentProfile, agent_id)
     if not agent or agent.project_id != project_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agente no encontrado")
-    stmt = (
-        select(AgentMemoryEntry)
-        .where(AgentMemoryEntry.agent_id == agent_id)
-        .order_by(AgentMemoryEntry.key.asc())
-    )
+    stmt = select(AgentMemoryEntry).where(AgentMemoryEntry.agent_id == agent_id)
+    if status_filter is not None:
+        stmt = stmt.where(AgentMemoryEntry.status == status_filter)
+    stmt = stmt.order_by(AgentMemoryEntry.key.asc())
     rows = (await session.execute(stmt)).scalars().all()
     return [MemoryEntryOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.post("/{agent_id}/memory/{key}/approve", response_model=MemoryEntryOut)
+async def approve_agent_memory(
+    project_id: str,
+    agent_id: str,
+    key: str,
+    payload: MemoryEntryApprove | None = Body(default=None),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> MemoryEntryOut:
+    await get_owned_project(project_id, current_user, session)
+    agent = await session.get(AgentProfile, agent_id)
+    if not agent or agent.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agente no encontrado")
+    stmt = select(AgentMemoryEntry).where(
+        AgentMemoryEntry.agent_id == agent_id,
+        AgentMemoryEntry.key == key,
+    )
+    entry = (await session.execute(stmt)).scalar_one_or_none()
+    if not entry:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Entrada de memoria no encontrada"
+        )
+    if payload and payload.content is not None:
+        cleaned = payload.content.strip()
+        if not cleaned:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="El contenido de la memoria no puede estar vacío",
+            )
+        entry.content = cleaned
+    entry.status = MemoryEntryStatus.APPROVED.value
+    await session.commit()
+    await session.refresh(entry)
+    return MemoryEntryOut.model_validate(entry, from_attributes=True)
+
+
+@router.post("/{agent_id}/memory/{key}/reject", status_code=status.HTTP_204_NO_CONTENT)
+async def reject_agent_memory(
+    project_id: str,
+    agent_id: str,
+    key: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    await get_owned_project(project_id, current_user, session)
+    agent = await session.get(AgentProfile, agent_id)
+    if not agent or agent.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agente no encontrado")
+    stmt = select(AgentMemoryEntry).where(
+        AgentMemoryEntry.agent_id == agent_id,
+        AgentMemoryEntry.key == key,
+    )
+    entry = (await session.execute(stmt)).scalar_one_or_none()
+    if not entry:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Entrada de memoria no encontrada"
+        )
+    if entry.status != MemoryEntryStatus.PENDING.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Solo se pueden rechazar propuestas pendientes",
+        )
+    await session.delete(entry)
+    await session.commit()
 
 
 @router.delete("/{agent_id}/memory/{key}", status_code=status.HTTP_204_NO_CONTENT)

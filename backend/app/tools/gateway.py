@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -35,13 +36,16 @@ from app.tools.github_adapter import (
     github_create_issue,
     github_delete_repo,
     github_get_issue,
+    github_get_pr,
     github_list_issues,
+    github_list_prs,
     github_read_file,
 )
 from app.tools.mcp_bridge import McpHttpBridge
 from app.tools.ops_adapters import (
     cloudflare_purge_cache,
     http_probe,
+    http_request,
     posthog_query_events,
 )
 
@@ -87,6 +91,9 @@ def _resolve_safe_sandbox_path(root: Path, relative_path: str) -> Path:
     return candidate
 
 
+_SANDBOX_SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".next"}
+
+
 async def _sandbox_read_file(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
     rel = str(args.get("relative_path", "")).strip()
     if not rel:
@@ -96,6 +103,100 @@ async def _sandbox_read_file(args: dict[str, Any], ctx: ToolExecutionContext) ->
         raise FileNotFoundError(f"Archivo no encontrado en sandbox: {rel}")
     content = target.read_text(encoding="utf-8")[:8000]
     return {"path": rel, "content": content}
+
+
+async def _sandbox_list_files(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    rel_dir = str(args.get("relative_dir", "") or "").strip()
+    max_results = min(max(int(args.get("max_results", 100) or 100), 1), 200)
+    root = ctx.settings.sandbox_root.resolve()
+    target_dir = _resolve_safe_sandbox_path(root, rel_dir)
+    if not target_dir.exists() or not target_dir.is_dir():
+        raise FileNotFoundError(f"Directorio no encontrado en sandbox: {rel_dir or '.'}")
+
+    files: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(target_dir):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SANDBOX_SKIP_DIRS)
+        for fname in sorted(filenames):
+            rel_posix = (Path(dirpath) / fname).relative_to(root).as_posix()
+            files.append(rel_posix)
+            if len(files) > max_results:
+                return {"dir": rel_dir or ".", "files": files[:max_results], "truncated": True}
+    return {"dir": rel_dir or ".", "files": files, "truncated": False}
+
+
+async def _sandbox_search_text(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    query = str(args.get("query", "")).strip()
+    if not query:
+        raise ValueError("query es obligatorio")
+    rel_dir = str(args.get("relative_dir", "") or "").strip()
+    max_matches = min(max(int(args.get("max_matches", 30) or 30), 1), 50)
+    root = ctx.settings.sandbox_root.resolve()
+    target_dir = _resolve_safe_sandbox_path(root, rel_dir)
+    if not target_dir.exists() or not target_dir.is_dir():
+        raise FileNotFoundError(f"Directorio no encontrado en sandbox: {rel_dir or '.'}")
+
+    needle = query.lower()
+    matches: list[dict[str, Any]] = []
+    for dirpath, dirnames, filenames in os.walk(target_dir):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SANDBOX_SKIP_DIRS)
+        for fname in sorted(filenames):
+            fpath = Path(dirpath) / fname
+            try:
+                if fpath.stat().st_size > 512 * 1024:
+                    continue
+                raw = fpath.read_bytes()
+                if b"\x00" in raw:
+                    continue
+                text = raw.decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+
+            rel_posix = fpath.relative_to(root).as_posix()
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                if needle in line.lower():
+                    matches.append(
+                        {"path": rel_posix, "line": line_no, "snippet": line.strip()[:200]}
+                    )
+                    if len(matches) > max_matches:
+                        return {
+                            "query": query,
+                            "matches": matches[:max_matches],
+                            "truncated": True,
+                        }
+    return {"query": query, "matches": matches, "truncated": False}
+
+
+async def _sandbox_write_file(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    rel = str(args.get("relative_path", "")).strip()
+    if not rel:
+        raise ValueError("relative_path es obligatorio")
+    content = str(args.get("content", ""))
+    if len(content) > 200_000:
+        raise ValueError("content supera el máximo de 200000 caracteres")
+    root = ctx.settings.sandbox_root.resolve()
+    target = _resolve_safe_sandbox_path(root, rel)
+    if target == root or target.is_dir():
+        raise ValueError("relative_path debe apuntar a un archivo")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return {"path": rel, "bytes": len(content.encode("utf-8"))}
+
+
+async def _sandbox_edit_file(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    rel = str(args.get("relative_path", "")).strip()
+    old_text = str(args.get("old_text", ""))
+    new_text = str(args.get("new_text", ""))
+    if not rel or not old_text:
+        raise ValueError("relative_path y old_text son obligatorios")
+    target = _resolve_safe_sandbox_path(ctx.settings.sandbox_root, rel)
+    if not target.exists() or not target.is_file():
+        raise FileNotFoundError(f"Archivo no encontrado en sandbox: {rel}")
+    current_text = target.read_text(encoding="utf-8")
+    if old_text not in current_text:
+        raise ValueError("old_text no encontrado en el archivo")
+    updated = current_text.replace(old_text, new_text, 1)
+    target.write_text(updated, encoding="utf-8")
+    return {"path": rel, "replaced": True, "bytes": len(updated.encode("utf-8"))}
 
 
 async def _sandbox_write_draft_report(
@@ -194,6 +295,92 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
             handler=_runtime_internal_placeholder,
         ),
         ToolSpec(
+            tool_name="task",
+            action_name="list",
+            description="Lista las tareas recientes del proyecto (solo lectura).",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string"},
+                    "assigned_to_me": {"type": "boolean"},
+                    "limit": {"type": "integer"},
+                },
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="task",
+            action_name="create",
+            description="Crea una nueva tarea en el proyecto (opcionalmente asignada por slug).",
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "description": {"type": "string"},
+                    "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
+                    "assigned_agent_slug": {"type": "string"},
+                },
+                "required": ["title"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="task",
+            action_name="complete",
+            description=(
+                "Marca como completada una tarea asignada o creada por el agente "
+                "y deja constancia de la resolución en el tablero."
+            ),
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "resolution": {"type": "string"},
+                },
+                "required": ["task_id", "resolution"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="conversation",
+            action_name="search_messages",
+            description=(
+                "Busca por texto en mensajes anteriores de la conversación actual "
+                "(solo lectura)."
+            ),
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["query"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="memory",
+            action_name="propose_fact",
+            description=(
+                "Propone un hecho o preferencia durable para la memoria privada del agente. "
+                "Queda pendiente de aprobación humana antes de activarse."
+            ),
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["key", "content"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
             tool_name="sandbox",
             action_name="read_file",
             description="Lee un archivo de texto dentro del directorio sandbox autorizado.",
@@ -204,6 +391,72 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
                 "required": ["relative_path"],
             },
             handler=_sandbox_read_file,
+        ),
+        ToolSpec(
+            tool_name="sandbox",
+            action_name="list_files",
+            description="Lista archivos dentro del directorio sandbox autorizado.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "relative_dir": {"type": "string"},
+                    "max_results": {"type": "integer"},
+                },
+            },
+            handler=_sandbox_list_files,
+        ),
+        ToolSpec(
+            tool_name="sandbox",
+            action_name="search_text",
+            description="Busca texto (case-insensitive) en archivos del sandbox autorizado.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "relative_dir": {"type": "string"},
+                    "max_matches": {"type": "integer"},
+                },
+                "required": ["query"],
+            },
+            handler=_sandbox_search_text,
+        ),
+        ToolSpec(
+            tool_name="sandbox",
+            action_name="write_file",
+            description=(
+                "Crea o sobrescribe un archivo dentro del sandbox (requiere aprobación humana)."
+            ),
+            risk_level=RiskLevel.HIGH,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "relative_path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["relative_path", "content"],
+            },
+            handler=_sandbox_write_file,
+        ),
+        ToolSpec(
+            tool_name="sandbox",
+            action_name="edit_file",
+            description=(
+                "Reemplaza un bloque exacto de texto en un archivo del sandbox "
+                "(requiere aprobación humana)."
+            ),
+            risk_level=RiskLevel.HIGH,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "relative_path": {"type": "string"},
+                    "old_text": {"type": "string"},
+                    "new_text": {"type": "string"},
+                },
+                "required": ["relative_path", "old_text", "new_text"],
+            },
+            handler=_sandbox_edit_file,
         ),
         ToolSpec(
             tool_name="sandbox",
@@ -314,6 +567,37 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
             parameters_schema={"type": "object", "properties": {"repo": {"type": "string"}}},
             handler=github_delete_repo,
         ),
+        ToolSpec(
+            tool_name="github",
+            action_name="list_prs",
+            description="Lista Pull Requests de un repositorio GitHub permitido en allowed_repos.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string"},
+                    "state": {"type": "string", "enum": ["open", "closed", "all"]},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["repo"],
+            },
+            handler=github_list_prs,
+        ),
+        ToolSpec(
+            tool_name="github",
+            action_name="get_pr",
+            description="Lee el detalle de un Pull Request de un repositorio GitHub permitido.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string"},
+                    "pr_number": {"type": "integer"},
+                },
+                "required": ["repo", "pr_number"],
+            },
+            handler=github_get_pr,
+        ),
         # --- Ops Adapters (Fase 6) ---
         ToolSpec(
             tool_name="http",
@@ -326,6 +610,27 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
                 "required": ["url"],
             },
             handler=http_probe,
+        ),
+        ToolSpec(
+            tool_name="http",
+            action_name="request",
+            description=(
+                "Ejecuta una petición HTTP (GET/POST/PUT/PATCH) sobre HTTPS acotada a "
+                "constraints_json.allowed_domains (requiere aprobación humana)."
+            ),
+            risk_level=RiskLevel.HIGH,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH"]},
+                    "url": {"type": "string"},
+                    "headers": {"type": "object"},
+                    "body": {"type": "string"},
+                    "timeout_seconds": {"type": "number"},
+                },
+                "required": ["method", "url"],
+            },
+            handler=http_request,
         ),
         ToolSpec(
             tool_name="posthog",

@@ -29,7 +29,7 @@ from app.infrastructure.db.models import (
     User,
     VoiceSession,
 )
-from app.infrastructure.queue.postgres_queue import enqueue_job, notify_channel
+from app.infrastructure.queue.postgres_queue import enqueue_job
 from app.infrastructure.voice.livekit_tokens import create_livekit_jwt
 from app.orchestration.policies import ParticipantAgentInfo, resolve_turn_targets
 
@@ -210,7 +210,6 @@ async def submit_voice_utterance(
                         payload_json={"reason": "voice_barge_in", "voice_session_id": vs.id},
                     )
                 )
-            await notify_channel(session, "ade_cancel", active_run.id)
             interrupted_run_ids.append(active_run.id)
 
     # 2. Enrutar con el mismo Orchestrator determinista

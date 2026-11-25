@@ -124,6 +124,16 @@ class BoardNoteKind(StrEnum):
     PROGRESS = "progress"
 
 
+class MemoryEntryStatus(StrEnum):
+    APPROVED = "approved"
+    PENDING = "pending"
+
+
+class MemoryEntrySource(StrEnum):
+    MANUAL = "manual"
+    AGENT_PROPOSAL = "agent_proposal"
+
+
 VALID_RUN_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     RunStatus.QUEUED: {RunStatus.RUNNING, RunStatus.CANCELLED},
     RunStatus.RUNNING: {
