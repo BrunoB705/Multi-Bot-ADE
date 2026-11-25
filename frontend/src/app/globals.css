@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:where([data-theme="aurora"], [data-theme="aurora"] *));
+@custom-variant dark (&:where([data-theme="swiss-dark"], [data-theme="swiss-dark"] *, [data-theme="aurora"], [data-theme="aurora"] *));
 
 :root,
 [data-theme="ai-native"] {
@@ -37,29 +37,58 @@
   --voice: #7c3aed;
 }
 
+[data-theme="swiss-dark"] {
+  color-scheme: dark;
+
+  /* Minimalism & Swiss Style (Dark) — zero blur, zero neon, eye-friendly */
+  --bg-canvas: #111111;
+  --bg-surface: #161616;
+  --bg-elevated: #1c1c1c;
+  --bg-input: #111111;
+
+  /* Conversational Bubbles */
+  --user-bubble-bg: #1f1f1f;
+  --ai-bubble-bg: #161616;
+
+  /* Borders */
+  --border-subtle: #2c2c2c;
+  --border-strong: #3a3a3a;
+
+  /* Text (soft off-white, WCAG AA >= 4.5:1) */
+  --text-primary: #ebebeb;
+  --text-secondary: #b5b5b5;
+  --text-muted: #8a8a8a;
+
+  /* Single monochrome accent */
+  --accent: #d4d4d8;
+  --accent-hover: #f4f4f5;
+  --accent-foreground: #111111;
+
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --danger: #ef4444;
+  --info: #a1a1aa;
+  --voice: #a78bfa;
+}
+
 [data-theme="aurora"] {
   color-scheme: dark;
 
-  /* Aurora UI Surface Hierarchy (translucent over static Northern Lights mesh, zero blur cost) */
   --bg-canvas: transparent;
   --bg-surface: rgba(10, 14, 30, 0.68);
   --bg-elevated: rgba(16, 22, 44, 0.78);
   --bg-input: rgba(255, 255, 255, 0.07);
 
-  /* Conversational Bubbles */
   --user-bubble-bg: rgba(0, 128, 255, 0.26);
   --ai-bubble-bg: rgba(14, 20, 40, 0.82);
 
-  /* Borders */
   --border-subtle: rgba(255, 255, 255, 0.13);
   --border-strong: rgba(255, 255, 255, 0.24);
 
-  /* Text (WCAG AA >= 4.5:1) */
   --text-primary: #f8fafc;
   --text-secondary: #e2e8f0;
   --text-muted: #94a3b8;
 
-  /* Aurora Accents */
   --accent: #0080ff;
   --accent-hover: #38bdf8;
   --accent-foreground: #ffffff;
@@ -69,6 +98,40 @@
   --danger: #ef4444;
   --info: #00ffff;
   --voice: #ff1493;
+}
+
+[data-theme="aurora"] body {
+  background-color: #060914;
+}
+
+[data-theme="aurora"] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 55% at 18% 22%, rgba(0, 128, 255, 0.36), transparent 70%),
+    radial-gradient(55% 50% at 82% 18%, rgba(255, 20, 147, 0.28), transparent 70%),
+    radial-gradient(60% 55% at 55% 82%, rgba(0, 255, 255, 0.20), transparent 70%),
+    radial-gradient(50% 45% at 12% 85%, rgba(16, 185, 129, 0.20), transparent 70%);
+}
+
+[data-theme="aurora"] body > :not([data-dialog-overlay]) {
+  position: relative;
+  z-index: 1;
+}
+
+[data-theme="aurora"] button.bg-accent,
+[data-theme="aurora"] a.bg-accent {
+  background: linear-gradient(135deg, #0080ff, #ff1493) !important;
+  box-shadow: 0 6px 24px -6px rgba(255, 20, 147, 0.55);
+  color: #ffffff !important;
+}
+
+[data-theme="aurora"] .bg-user-bubble {
+  background: linear-gradient(135deg, rgba(0, 128, 255, 0.30), rgba(0, 255, 255, 0.14)) !important;
+  border-color: rgba(0, 255, 255, 0.35) !important;
 }
 
 @theme inline {
@@ -100,54 +163,6 @@ body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  position: relative;
-}
-
-[data-theme="aurora"] body {
-  background-color: #060914;
-}
-
-/* Soft radial mesh without expensive CSS filter:blur or per-frame repaints */
-[data-theme="aurora"] body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(60% 55% at 18% 22%, rgba(0, 128, 255, 0.36), transparent 70%),
-    radial-gradient(55% 50% at 82% 18%, rgba(255, 20, 147, 0.28), transparent 70%),
-    radial-gradient(60% 55% at 55% 82%, rgba(0, 255, 255, 0.20), transparent 70%),
-    radial-gradient(50% 45% at 12% 85%, rgba(16, 185, 129, 0.20), transparent 70%);
-}
-
-[data-theme="aurora"] body > :not([data-dialog-overlay]) {
-  position: relative;
-  z-index: 1;
-}
-
-/* Aurora Iridescent Accents */
-[data-theme="aurora"] button.bg-accent,
-[data-theme="aurora"] a.bg-accent {
-  background: linear-gradient(135deg, #0080ff, #ff1493) !important;
-  box-shadow: 0 6px 24px -6px rgba(255, 20, 147, 0.55);
-  color: #ffffff !important;
-}
-
-[data-theme="aurora"] button.bg-accent:hover,
-[data-theme="aurora"] a.bg-accent:hover {
-  background: linear-gradient(135deg, #1a8cff, #ff33a1) !important;
-}
-
-[data-theme="aurora"] .bg-user-bubble {
-  background: linear-gradient(135deg, rgba(0, 128, 255, 0.30), rgba(0, 255, 255, 0.14)) !important;
-  border-color: rgba(0, 255, 255, 0.35) !important;
-}
-
-[data-theme="aurora"] aside button.text-accent {
-  background: linear-gradient(135deg, rgba(0, 128, 255, 0.24), rgba(255, 20, 147, 0.18)) !important;
-  border-color: rgba(0, 255, 255, 0.36) !important;
-  color: #f8fafc !important;
 }
 
 /* Accessible keyboard focus indicator (WCAG 2.2) */

@@ -33,6 +33,9 @@ export interface AgentMemoryItem {
   agent_id: string;
   key: string;
   content: string;
+  status: string;
+  source: string;
+  proposed_by_run_id: string | null;
   updated_at: string;
 }
 
@@ -61,6 +64,8 @@ export interface Conversation {
   title: string;
   coordinator_agent_id: string | null;
   participant_agent_ids: string[];
+  summary_text?: string | null;
+  summary_through_message_id?: string | null;
 }
 
 export interface AgentRunItem {

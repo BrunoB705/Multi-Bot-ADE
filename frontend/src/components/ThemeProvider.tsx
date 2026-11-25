@@ -2,12 +2,11 @@
 
 import { createContext, useContext, useEffect, useState } from "react";
 
-export type AppTheme = "ai-native" | "aurora";
+export type AppTheme = "ai-native" | "swiss-dark" | "aurora";
 
 interface ThemeContextValue {
   theme: AppTheme;
   setTheme: (theme: AppTheme) => void;
-  toggleTheme: () => void;
 }
 
 const STORAGE_KEY = "ade-ui-theme";
@@ -15,7 +14,6 @@ const STORAGE_KEY = "ade-ui-theme";
 const ThemeContext = createContext<ThemeContextValue>({
   theme: "ai-native",
   setTheme: () => {},
-  toggleTheme: () => {},
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
@@ -23,7 +21,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    const initial: AppTheme = saved === "aurora" ? "aurora" : "ai-native";
+    const initial: AppTheme =
+      saved === "swiss-dark" || saved === "aurora" ? saved : "ai-native";
     setThemeState(initial);
     document.documentElement.dataset.theme = initial;
   }, []);
@@ -34,12 +33,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     window.localStorage.setItem(STORAGE_KEY, next);
   }
 
-  function toggleTheme() {
-    setTheme(theme === "ai-native" ? "aurora" : "ai-native");
-  }
-
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, toggleTheme }}>
+    <ThemeContext.Provider value={{ theme, setTheme }}>
       {children}
     </ThemeContext.Provider>
   );

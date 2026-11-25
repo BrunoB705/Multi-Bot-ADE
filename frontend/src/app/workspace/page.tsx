@@ -3,6 +3,7 @@
 import {
   Activity,
   AlertTriangle,
+  Brain,
   Check,
   Clock,
   LayoutGrid,
@@ -25,6 +26,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { getAgentColor } from "@/lib/agentColors";
 import {
   ActivityRunSummary,
+  AgentMemoryItem,
   AgentProfile,
   API_URL,
   apiFetch,
@@ -42,10 +44,19 @@ import {
 } from "@/lib/api";
 
 import { ChatMarkdown } from "@/components/ChatMarkdown";
+import { AgentMemoryPanel } from "@/features/memory/AgentMemoryPanel";
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
 import { RoutinesPanel, VoiceCallPanel } from "@/features/voice/VoiceAndRoutinesPanels";
 
-type WorkspaceTab = "chat" | "pending" | "board" | "activity" | "voice" | "routines" | "settings";
+type WorkspaceTab =
+  | "chat"
+  | "pending"
+  | "board"
+  | "memory"
+  | "activity"
+  | "voice"
+  | "routines"
+  | "settings";
 
 const STATUS_BADGE: Record<string, string> = {
   idle: "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/35",
@@ -79,6 +90,7 @@ export default function WorkspacePage() {
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [notes, setNotes] = useState<BoardNoteItem[]>([]);
+  const [pendingMemory, setPendingMemory] = useState<AgentMemoryItem[]>([]);
   const [activity, setActivity] = useState<ActivityRunSummary[]>([]);
   const [metrics, setMetrics] = useState<ProjectMetrics | null>(null);
 
@@ -113,8 +125,9 @@ export default function WorkspacePage() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, activeConv?.id]);
+    if (activeTab !== "chat") return;
+    messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
+  }, [activeTab, messages.length, activeConv?.id]);
 
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
   const humanInputTasks = tasks.filter(
@@ -136,22 +149,33 @@ export default function WorkspacePage() {
 
   const loadProjectData = useCallback(async (projectId: string) => {
     try {
-      const [agentList, convList, apprList, taskList, noteList, actList, met, provList] =
-        await Promise.all([
-          apiFetch<AgentProfile[]>(`/api/v1/projects/${projectId}/agents`),
-          apiFetch<Conversation[]>(`/api/v1/projects/${projectId}/conversations`),
-          apiFetch<ApprovalItem[]>(`/api/v1/projects/${projectId}/approvals?status=pending`),
-          apiFetch<TaskItem[]>(`/api/v1/projects/${projectId}/tasks`),
-          apiFetch<BoardNoteItem[]>(`/api/v1/projects/${projectId}/board/notes`),
-          apiFetch<ActivityRunSummary[]>(`/api/v1/projects/${projectId}/activity`),
-          apiFetch<ProjectMetrics>(`/api/v1/projects/${projectId}/metrics`),
-          apiFetch<ProviderItem[]>(`/api/v1/projects/${projectId}/providers`),
-        ]);
+      const [
+        agentList,
+        convList,
+        apprList,
+        taskList,
+        noteList,
+        actList,
+        met,
+        provList,
+        pendingMemList,
+      ] = await Promise.all([
+        apiFetch<AgentProfile[]>(`/api/v1/projects/${projectId}/agents`),
+        apiFetch<Conversation[]>(`/api/v1/projects/${projectId}/conversations`),
+        apiFetch<ApprovalItem[]>(`/api/v1/projects/${projectId}/approvals?status=pending`),
+        apiFetch<TaskItem[]>(`/api/v1/projects/${projectId}/tasks`),
+        apiFetch<BoardNoteItem[]>(`/api/v1/projects/${projectId}/board/notes`),
+        apiFetch<ActivityRunSummary[]>(`/api/v1/projects/${projectId}/activity`),
+        apiFetch<ProjectMetrics>(`/api/v1/projects/${projectId}/metrics`),
+        apiFetch<ProviderItem[]>(`/api/v1/projects/${projectId}/providers`),
+        apiFetch<AgentMemoryItem[]>(`/api/v1/projects/${projectId}/agents/memory/pending`),
+      ]);
       setAgents(agentList);
       setConversations(convList);
       setApprovals(apprList);
       setTasks(taskList);
       setNotes(noteList);
+      setPendingMemory(pendingMemList);
       setActivity(actList);
       setMetrics(met);
       setProviders(provList);
@@ -192,6 +216,7 @@ export default function WorkspacePage() {
     setApprovals([]);
     setTasks([]);
     setNotes([]);
+    setPendingMemory([]);
     setActivity([]);
     setMetrics(null);
     setProviders([]);
@@ -217,6 +242,8 @@ export default function WorkspacePage() {
     es.addEventListener("delegation_resolved", refresh);
     es.addEventListener("input_requested", refresh);
     es.addEventListener("approval_requested", () => void loadProjectData(activeProjectId));
+    es.addEventListener("memory_proposed", () => void loadProjectData(activeProjectId));
+    es.addEventListener("conversation_compacted", () => void loadProjectData(activeProjectId));
     return () => es.close();
   }, [activeProjectId, loadProjectData, loadMessages]);
 
@@ -619,10 +646,18 @@ export default function WorkspacePage() {
   const visibleNotes =
     noteFilter === "all" ? notes : notes.filter((n) => n.kind === noteFilter);
 
+  const currentActiveConv =
+    conversations.find((c) => c.id === activeConv?.id) ?? activeConv;
+
   const tabs = [
     { id: "chat", label: "Chat", icon: MessageSquare },
     { id: "pending", label: `Pending & Tasks (${pendingHumanCount})`, icon: AlertTriangle },
     { id: "board", label: `Board (${notes.length})`, icon: LayoutGrid },
+    {
+      id: "memory",
+      label: pendingMemory.length > 0 ? `Memory (${pendingMemory.length})` : "Memory",
+      icon: Brain,
+    },
     { id: "activity", label: `Activity & Metrics (${activity.length})`, icon: Activity },
     { id: "voice", label: "Voice", icon: Mic },
     { id: "routines", label: "Routines", icon: Clock },
@@ -1531,6 +1566,19 @@ export default function WorkspacePage() {
           <RoutinesPanel
             projectId={activeProject.id}
             agents={agents}
+            onRefresh={() => loadProjectData(activeProject.id)}
+            onError={setError}
+          />
+        )}
+
+        {/* TAB 4: MEMORY */}
+        {activeTab === "memory" && activeProject && (
+          <AgentMemoryPanel
+            projectId={activeProject.id}
+            agents={agents}
+            defaultAgentId={currentActiveConv?.participant_agent_ids?.[0] ?? null}
+            pendingMemory={pendingMemory}
+            activeConversation={currentActiveConv}
             onRefresh={() => loadProjectData(activeProject.id)}
             onError={setError}
           />
