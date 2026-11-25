@@ -30,6 +30,7 @@ import { TabInfoModal, WorkspaceTabId } from "@/components/TabInfoModal";
 import { useDialog } from "@/components/ThemedDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { getAgentColor } from "@/lib/agentColors";
+import { parseMentionSegments } from "@/lib/mentions";
 import {
   expandQuickCommand,
   loadQuickCommands,
@@ -142,6 +143,7 @@ export default function WorkspacePage() {
   const { confirm, prompt } = useDialog();
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const chatHighlightRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (activeTab !== "chat") return;
@@ -800,6 +802,14 @@ export default function WorkspacePage() {
   );
 
   const agentSlugs = useMemo(() => agents.map((a) => a.slug), [agents]);
+  const knownSlugSet = useMemo(
+    () => new Set(agentSlugs.map((s) => s.toLowerCase())),
+    [agentSlugs]
+  );
+  const draftSegments = useMemo(
+    () => parseMentionSegments(draftMsg, knownSlugSet),
+    [draftMsg, knownSlugSet]
+  );
 
   const visibleNotes =
     noteFilter === "all" ? notes : notes.filter((n) => n.kind === noteFilter);
@@ -1272,31 +1282,21 @@ export default function WorkspacePage() {
               const Icon = tab.icon;
               const selected = activeTab === tab.id;
               return (
-                <div key={tab.id} className="inline-flex items-center gap-0.5 shrink-0">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                      selected
-                        ? "bg-accent text-accent-foreground font-semibold shadow-xs"
-                        : "text-secondary hover:bg-elevated"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{tab.label}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Información sobre ${tab.infoName}`}
-                    title={`Información sobre ${tab.infoName}`}
-                    onClick={() => setInfoTabId(tab.id)}
-                    className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-border-subtle bg-elevated/80 text-muted hover:text-accent hover:border-accent/50 transition-colors cursor-pointer shrink-0"
-                  >
-                    <Info className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                </div>
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                    selected
+                      ? "bg-accent text-accent-foreground font-semibold shadow-xs"
+                      : "text-secondary hover:bg-elevated"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{tab.label}</span>
+                </button>
               );
             })}
           </nav>
@@ -1309,6 +1309,21 @@ export default function WorkspacePage() {
             <ThemeToggle />
           </div>
         </header>
+
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+          <button
+            type="button"
+            aria-label={`Información sobre ${
+              tabs.find((t) => t.id === activeTab)?.infoName ?? "esta sección"
+            }`}
+            title={`Información sobre ${
+              tabs.find((t) => t.id === activeTab)?.infoName ?? "esta sección"
+            }`}
+            onClick={() => setInfoTabId(activeTab)}
+            className="absolute top-3 left-3 z-20 inline-flex h-7 w-7 items-center justify-center rounded-full border border-border-subtle bg-surface/90 text-muted shadow-xs hover:text-accent hover:border-accent/50 transition-colors cursor-pointer"
+          >
+            <Info className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
 
         {/* TAB 1: CHAT (Caja centrada con scroll interno fijo) */}
         {activeTab === "chat" && (
@@ -1559,7 +1574,6 @@ export default function WorkspacePage() {
                     })}
                   </div>
                 )}
-
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   {activeConv?.type === "group" && activeParticipants.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1604,20 +1618,56 @@ export default function WorkspacePage() {
                   </p>
                 )}
                 <form onSubmit={handleSendMessage} className="flex gap-2">
-                  <input
-                    ref={chatInputRef}
-                    aria-label="Mensaje para el agente"
-                    value={draftMsg}
-                    onChange={(e) => setDraftMsg(e.target.value)}
-                    onKeyDown={handleChatInputKeyDown}
-                    placeholder={
-                      activeConv?.type === "group"
-                        ? "Escribí usando @slug para dirigir el turno o / para comandos..."
-                        : "Escribí una instrucción para el agente o / para comandos..."
-                    }
-                    disabled={!activeConv}
-                    className="flex-1 min-h-[48px] rounded-2xl border border-border-strong bg-input px-4 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent disabled:opacity-50"
-                  />
+                  <div className="relative flex-1 min-h-[48px] rounded-2xl border border-border-strong bg-input focus-within:border-accent overflow-hidden">
+                    {draftMsg && (
+                      <div
+                        ref={chatHighlightRef}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 flex items-center px-4 py-2.5 text-sm whitespace-pre overflow-hidden"
+                      >
+                        {draftSegments.map((seg, idx) =>
+                          seg.type === "mention" ? (
+                            <span
+                              key={idx}
+                              className={`underline decoration-current/50 underline-offset-2 ${getAgentColor(seg.slug).text}`}
+                            >
+                              {seg.value}
+                            </span>
+                          ) : (
+                            <span key={idx} className="text-foreground">
+                              {seg.value}
+                            </span>
+                          )
+                        )}
+                      </div>
+                    )}
+                    <input
+                      ref={chatInputRef}
+                      aria-label="Mensaje para el agente"
+                      value={draftMsg}
+                      onChange={(e) => {
+                        setDraftMsg(e.target.value);
+                        if (chatHighlightRef.current) {
+                          chatHighlightRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                        }
+                      }}
+                      onKeyDown={handleChatInputKeyDown}
+                      onScroll={(e) => {
+                        if (chatHighlightRef.current) {
+                          chatHighlightRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                        }
+                      }}
+                      placeholder={
+                        activeConv?.type === "group"
+                          ? "Escribí usando @slug para dirigir el turno o / para comandos..."
+                          : "Escribí una instrucción para el agente o / para comandos..."
+                      }
+                      disabled={!activeConv}
+                      className={`relative w-full min-h-[48px] bg-transparent px-4 py-2.5 text-sm placeholder:text-muted focus:outline-none disabled:opacity-50 ${
+                        draftMsg ? "text-transparent caret-foreground selection:bg-accent/30" : "text-foreground"
+                      }`}
+                    />
+                  </div>
                   <button
                     type="submit"
                     disabled={!activeConv}
@@ -1901,6 +1951,7 @@ export default function WorkspacePage() {
             onError={setError}
           />
         )}
+        </div>
       </main>
 
       <TabInfoModal tabId={infoTabId} onClose={() => setInfoTabId(null)} />
