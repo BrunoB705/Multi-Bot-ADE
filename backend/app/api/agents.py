@@ -26,6 +26,7 @@ from app.infrastructure.db.models import (
     User,
     VoiceSession,
 )
+from app.presets import list_agent_presets
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/agents", tags=["agents"])
 
@@ -97,6 +98,15 @@ class MemoryEntryOut(BaseModel):
     source: str
     proposed_by_run_id: str | None = None
     updated_at: datetime
+
+
+class AgentPresetOut(BaseModel):
+    slug: str
+    name: str
+    description: str
+    system_instructions: str
+    recommended_tools: list[str]
+    skill_filename: str
 
 
 async def _serialize_agent(session: AsyncSession, agent: AgentProfile) -> AgentOut:
@@ -221,6 +231,26 @@ async def list_agents(
     )
     agents = (await session.execute(stmt)).scalars().all()
     return [await _serialize_agent(session, agent) for agent in agents]
+
+
+@router.get("/presets", response_model=list[AgentPresetOut])
+async def get_agent_presets(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[AgentPresetOut]:
+    await get_owned_project(project_id, current_user, session)
+    return [
+        AgentPresetOut(
+            slug=p.slug,
+            name=p.name,
+            description=p.description,
+            system_instructions=p.system_instructions,
+            recommended_tools=list(p.recommended_tools),
+            skill_filename=p.skill_filename,
+        )
+        for p in list_agent_presets()
+    ]
 
 
 @router.get("/memory/pending", response_model=list[MemoryEntryOut])

@@ -28,6 +28,15 @@ export interface AgentProfile {
   observable_status: string;
 }
 
+export interface AgentPresetItem {
+  slug: string;
+  name: string;
+  description: string;
+  system_instructions: string;
+  recommended_tools: string[];
+  skill_filename: string;
+}
+
 export interface AgentMemoryItem {
   id: string;
   agent_id: string;

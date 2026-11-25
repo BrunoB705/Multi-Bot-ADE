@@ -6,6 +6,7 @@ import { useDialog } from "@/components/ThemedDialog";
 import { AgentToolsChecklist } from "@/features/settings/AgentToolsChecklist";
 import {
   AgentMemoryItem,
+  AgentPresetItem,
   AgentProfile,
   apiFetch,
   DiscoveredMcpTool,
@@ -20,6 +21,7 @@ import {
 interface SettingsPanelProps {
   projectId: string;
   agents: AgentProfile[];
+  agentPresets?: AgentPresetItem[];
   onRefreshAgents: () => Promise<void>;
   onError: (msg: string | null) => void;
 }
@@ -32,6 +34,7 @@ const selectClass =
 export function SettingsPanel({
   projectId,
   agents,
+  agentPresets = [],
   onRefreshAgents,
   onError,
 }: SettingsPanelProps) {
@@ -891,14 +894,42 @@ export function SettingsPanel({
             />
           )}
 
-          <textarea
-            aria-label="Instrucciones del sistema"
-            value={editInstructions}
-            onChange={(e) => setEditInstructions(e.target.value)}
-            rows={2}
-            placeholder="System instructions del agente..."
-            className={`md:col-span-2 ${inputClass}`}
-          />
+          <div className="md:col-span-2 space-y-1.5">
+            {agentPresets.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="settings-skill-preset" className="text-xs text-muted">
+                  Instrucciones del sistema (editable)
+                </label>
+                <select
+                  id="settings-skill-preset"
+                  aria-label="Cargar plantilla SKILL.md en instrucciones"
+                  value=""
+                  onChange={(e) => {
+                    const preset = agentPresets.find((p) => p.slug === e.target.value);
+                    if (preset) {
+                      setEditInstructions(preset.system_instructions);
+                    }
+                  }}
+                  className="rounded-xl border border-border-strong bg-input px-2.5 py-1 text-xs text-foreground focus:border-accent"
+                >
+                  <option value="">Cargar plantilla SKILL.md...</option>
+                  {agentPresets.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      @{p.slug} — {p.name} ({p.skill_filename})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <textarea
+              aria-label="Instrucciones del sistema"
+              value={editInstructions}
+              onChange={(e) => setEditInstructions(e.target.value)}
+              rows={4}
+              placeholder="System instructions del agente..."
+              className={inputClass}
+            />
+          </div>
 
           <div className="flex flex-col gap-1">
             <label htmlFor="edit-max-steps" className="text-xs text-muted">

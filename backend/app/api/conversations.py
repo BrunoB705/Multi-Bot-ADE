@@ -195,6 +195,10 @@ class ConversationUpdate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
 
 
+class ConversationParticipantsAdd(BaseModel):
+    agent_ids: list[str] = Field(min_length=1)
+
+
 @router.patch("/{conversation_id}", response_model=ConversationOut)
 async def update_conversation(
     project_id: str,
@@ -212,6 +216,60 @@ async def update_conversation(
     conv.title = payload.title.strip()
     await session.commit()
     await session.refresh(conv)
+    return await _serialize_conversation(session, conv)
+
+
+@router.post("/{conversation_id}/participants", response_model=ConversationOut)
+async def add_conversation_participants(
+    project_id: str,
+    conversation_id: str,
+    payload: ConversationParticipantsAdd,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ConversationOut:
+    await get_owned_project(project_id, current_user, session)
+    conv = await session.get(Conversation, conversation_id)
+    if not conv or conv.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
+        )
+    if conv.type != ConversationType.GROUP.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Solo se pueden añadir participantes a una sala grupal",
+        )
+
+    unique_agent_ids = list(dict.fromkeys(payload.agent_ids))
+    agents = (
+        await session.execute(
+            select(AgentProfile).where(
+                AgentProfile.project_id == project_id,
+                AgentProfile.id.in_(unique_agent_ids),
+            )
+        )
+    ).scalars().all()
+    if len(agents) != len(unique_agent_ids):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uno o más agentes no pertenecen a este proyecto",
+        )
+
+    existing_ids = set(await _get_participant_agent_ids(session, conv.id))
+    added = False
+    for aid in unique_agent_ids:
+        if aid not in existing_ids:
+            session.add(
+                ConversationParticipant(
+                    conversation_id=conv.id,
+                    participant_type=ParticipantType.AGENT.value,
+                    participant_id=aid,
+                )
+            )
+            added = True
+
+    if added:
+        await session.commit()
+        await session.refresh(conv)
     return await _serialize_conversation(session, conv)
 
 

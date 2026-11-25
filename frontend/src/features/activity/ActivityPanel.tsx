@@ -1,0 +1,383 @@
+"use client";
+
+import { Filter, RotateCcw, Search, StopCircle } from "lucide-react";
+import { useMemo, useState } from "react";
+import { getAgentColor } from "@/lib/agentColors";
+import { ActivityRunSummary, AgentProfile, ProjectMetrics } from "@/lib/api";
+
+interface ActivityPanelProps {
+  metrics: ProjectMetrics | null;
+  activity: ActivityRunSummary[];
+  agents: AgentProfile[];
+  onCancelRun: (runId: string) => Promise<void>;
+}
+
+type DateRangeFilter = "all" | "1h" | "24h" | "7d" | "30d";
+
+const selectClass =
+  "rounded-xl border border-border-strong bg-input px-2.5 py-1.5 text-xs text-foreground focus:border-accent";
+
+const CANCELLABLE_STATUSES = new Set([
+  "queued",
+  "running",
+  "awaiting_approval",
+  "awaiting_input",
+  "awaiting_subrun",
+]);
+
+function matchesDateRange(createdAt: string, range: DateRangeFilter, fromDate: string): boolean {
+  const ts = Date.parse(createdAt);
+  if (Number.isNaN(ts)) return true;
+
+  if (fromDate) {
+    const startOfDay = Date.parse(`${fromDate}T00:00:00`);
+    if (!Number.isNaN(startOfDay) && ts < startOfDay) {
+      return false;
+    }
+  }
+
+  if (range === "all") return true;
+  const now = Date.now();
+  const windowMs: Record<Exclude<DateRangeFilter, "all">, number> = {
+    "1h": 60 * 60 * 1000,
+    "24h": 24 * 60 * 60 * 1000,
+    "7d": 7 * 24 * 60 * 60 * 1000,
+    "30d": 30 * 24 * 60 * 60 * 1000,
+  };
+  return now - ts <= windowMs[range];
+}
+
+export function ActivityPanel({
+  metrics,
+  activity,
+  agents,
+  onCancelRun,
+}: ActivityPanelProps) {
+  const [agentFilter, setAgentFilter] = useState<string>("all");
+  const [toolFilter, setToolFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [dateRange, setDateRange] = useState<DateRangeFilter>("all");
+  const [fromDate, setFromDate] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+
+  const agentsById = useMemo(
+    () => Object.fromEntries(agents.map((a) => [a.id, a])),
+    [agents]
+  );
+
+  const availableTools = useMemo(() => {
+    const set = new Set<string>();
+    for (const run of activity) {
+      for (const te of run.tool_executions) {
+        set.add(te.tool);
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [activity]);
+
+  const hasActiveFilters =
+    agentFilter !== "all" ||
+    toolFilter !== "all" ||
+    statusFilter !== "all" ||
+    dateRange !== "all" ||
+    fromDate !== "" ||
+    searchQuery.trim() !== "";
+
+  const filteredActivity = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return activity.filter((run) => {
+      if (agentFilter !== "all" && run.agent_id !== agentFilter) {
+        return false;
+      }
+
+      if (toolFilter === "__with_tools__") {
+        if (run.tool_executions.length === 0) return false;
+      } else if (toolFilter === "__without_tools__") {
+        if (run.tool_executions.length > 0) return false;
+      } else if (toolFilter !== "all") {
+        if (!run.tool_executions.some((te) => te.tool === toolFilter)) return false;
+      }
+
+      if (statusFilter === "errors_only") {
+        const hasError =
+          run.status === "failed" ||
+          Boolean(run.error_message) ||
+          run.tool_executions.some(
+            (te) => te.status === "failed" || te.status === "permission_denied" || Boolean(te.error_message)
+          );
+        if (!hasError) return false;
+      } else if (statusFilter !== "all" && run.status !== statusFilter) {
+        return false;
+      }
+
+      if (!matchesDateRange(run.created_at, dateRange, fromDate)) {
+        return false;
+      }
+
+      if (q) {
+        const ag = agentsById[run.agent_id];
+        const haystack = [
+          ag?.slug ?? "",
+          ag?.name ?? "",
+          run.status,
+          run.trigger_type,
+          run.error_message ?? "",
+          ...run.tool_executions.map((te) => `${te.tool} ${te.status} ${te.error_message ?? ""}`),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [activity, agentFilter, toolFilter, statusFilter, dateRange, fromDate, searchQuery, agentsById]);
+
+  function resetFilters() {
+    setAgentFilter("all");
+    setToolFilter("all");
+    setStatusFilter("all");
+    setDateRange("all");
+    setFromDate("");
+    setSearchQuery("");
+  }
+
+  return (
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+      {metrics && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {[
+            { label: "Total Corridas", value: metrics.total_runs },
+            { label: "Completadas", value: metrics.completed_runs },
+            { label: "Fallidas", value: metrics.failed_runs },
+            { label: "Delegadas", value: metrics.delegated_runs },
+            { label: "Tools OK", value: metrics.succeeded_tool_calls },
+            { label: "Bloqueadas (Permisos)", value: metrics.permission_denied_tool_calls },
+            {
+              label: "Tokens (In / Out)",
+              value: `${metrics.total_input_tokens} / ${metrics.total_output_tokens}`,
+            },
+            {
+              label: "Duración Promedio",
+              value: metrics.avg_duration_ms ? `${metrics.avg_duration_ms} ms` : "—",
+            },
+          ].map((card) => (
+            <div
+              key={card.label}
+              className="rounded-2xl border border-border-subtle bg-surface p-3.5 shadow-xs"
+            >
+              <p className="text-xs text-muted">{card.label}</p>
+              <p className="mt-1 font-mono text-lg font-semibold text-foreground">
+                {card.value}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Barra de filtros */}
+      <section
+        aria-label="Filtros de actividad y tool calls"
+        className="rounded-2xl border border-border-subtle bg-surface p-3.5 shadow-xs space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+            <Filter className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+            <span>Filtros de Traza</span>
+            <span className="font-mono font-normal text-muted">
+              ({filteredActivity.length} de {activity.length})
+            </span>
+          </div>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-elevated px-2.5 py-1 text-xs font-medium text-secondary hover:text-accent transition-colors cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span>Limpiar filtros</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+          <select
+            aria-label="Filtrar por agente"
+            value={agentFilter}
+            onChange={(e) => setAgentFilter(e.target.value)}
+            className={selectClass}
+          >
+            <option value="all">Todos los agentes</option>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name} (@{a.slug})
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por tool"
+            value={toolFilter}
+            onChange={(e) => setToolFilter(e.target.value)}
+            className={selectClass}
+          >
+            <option value="all">Todas las tools</option>
+            <option value="__with_tools__">Solo con tool calls</option>
+            <option value="__without_tools__">Sin tool calls</option>
+            {availableTools.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por estado"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className={selectClass}
+          >
+            <option value="all">Todos los estados</option>
+            <option value="errors_only">Solo con errores / bloqueos</option>
+            <option value="completed">completed</option>
+            <option value="running">running</option>
+            <option value="queued">queued</option>
+            <option value="failed">failed</option>
+            <option value="cancelled">cancelled</option>
+            <option value="awaiting_approval">awaiting_approval</option>
+            <option value="awaiting_input">awaiting_input</option>
+            <option value="awaiting_subrun">awaiting_subrun</option>
+          </select>
+
+          <select
+            aria-label="Filtrar por rango de tiempo"
+            value={dateRange}
+            onChange={(e) => setDateRange(e.target.value as DateRangeFilter)}
+            className={selectClass}
+          >
+            <option value="all">Todo el tiempo</option>
+            <option value="1h">Última hora</option>
+            <option value="24h">Últimas 24 horas</option>
+            <option value="7d">Últimos 7 días</option>
+            <option value="30d">Últimos 30 días</option>
+          </select>
+
+          <input
+            type="date"
+            aria-label="Filtrar desde fecha"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            className={selectClass}
+          />
+        </div>
+
+        <div className="relative">
+          <Search
+            className="h-3.5 w-3.5 text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            aria-label="Buscar en traza de ejecuciones"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Buscar por error, trigger, tool o agente..."
+            className="w-full rounded-xl border border-border-strong bg-input pl-8 pr-3 py-1.5 text-xs text-foreground placeholder:text-muted focus:border-accent"
+          />
+        </div>
+      </section>
+
+      <div className="space-y-3">
+        <h2 className="text-sm font-semibold text-foreground">
+          Traza de Ejecuciones y Tool Calls
+        </h2>
+        {filteredActivity.length === 0 ? (
+          <div className="rounded-2xl border border-border-subtle bg-surface p-6 text-center text-xs text-muted">
+            {activity.length === 0
+              ? "Todavía no hay ejecuciones registradas en este proyecto."
+              : "Ninguna ejecución coincide con los filtros seleccionados."}
+          </div>
+        ) : (
+          filteredActivity.map((r) => {
+            const ag = agentsById[r.agent_id];
+            const agColor = getAgentColor(ag?.slug || r.agent_id);
+            const createdLabel = (() => {
+              const d = new Date(r.created_at);
+              return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
+            })();
+            return (
+              <div
+                key={r.id}
+                className={`rounded-2xl border border-border-subtle border-l-4 ${agColor.borderLeft} bg-surface p-4 shadow-xs space-y-2 text-xs`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`font-mono font-semibold ${agColor.text}`}>
+                      @{ag?.slug || r.agent_id.slice(0, 6)}
+                    </span>
+                    <span className="text-muted">{r.trigger_type}</span>
+                    {r.parent_run_id && (
+                      <span className="rounded-md bg-indigo-50 dark:bg-indigo-500/20 px-2 py-0.5 font-mono text-xs text-indigo-700 dark:text-indigo-300">
+                        Delegada · depth {r.depth}
+                      </span>
+                    )}
+                    {createdLabel && (
+                      <span className="font-mono text-[11px] text-muted">{createdLabel}</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono uppercase font-medium text-foreground">
+                      {r.status}
+                    </span>
+                    {CANCELLABLE_STATUSES.has(r.status) && (
+                      <button
+                        type="button"
+                        aria-label={`Cancelar corrida ${r.id}`}
+                        onClick={() => void onCancelRun(r.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 dark:border-red-500/45 dark:bg-red-500/10 px-2 py-0.5 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
+                      >
+                        <StopCircle className="h-3 w-3" aria-hidden="true" />
+                        <span>Cancelar</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {r.error_message && (
+                  <p className="font-medium text-red-700 dark:text-red-300">
+                    Error: {r.error_message}
+                  </p>
+                )}
+                {r.tool_executions.length > 0 && (
+                  <ul className="space-y-1 border-t border-border-subtle pt-2">
+                    {r.tool_executions.map((te) => {
+                      const highlighted =
+                        toolFilter !== "all" &&
+                        toolFilter !== "__with_tools__" &&
+                        toolFilter !== "__without_tools__" &&
+                        te.tool === toolFilter;
+                      return (
+                        <li
+                          key={te.id}
+                          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs ${
+                            highlighted ? "bg-accent/10 border border-accent/30" : ""
+                          }`}
+                        >
+                          <span className="font-mono text-secondary">
+                            {te.tool} ({te.risk_level})
+                          </span>
+                          <span className="font-mono text-muted">
+                            {te.status}
+                            {te.duration_ms !== null ? ` · ${te.duration_ms}ms` : ""}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}

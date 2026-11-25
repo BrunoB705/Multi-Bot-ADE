@@ -16,21 +16,29 @@ import {
   Reply,
   Send,
   Settings,
+  Slash,
   Sparkles,
   StopCircle,
   Trash2,
+  UserPlus,
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { QuickCommandsModal } from "@/components/QuickCommandsModal";
 import { TabInfoModal, WorkspaceTabId } from "@/components/TabInfoModal";
 import { useDialog } from "@/components/ThemedDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { getAgentColor } from "@/lib/agentColors";
-import { extractMentionedSlugs } from "@/lib/mentions";
+import {
+  expandQuickCommand,
+  loadQuickCommands,
+  QuickCommand,
+} from "@/lib/quickCommands";
 import {
   ActivityRunSummary,
   AgentMemoryItem,
+  AgentPresetItem,
   AgentProfile,
   API_URL,
   apiFetch,
@@ -48,6 +56,7 @@ import {
 } from "@/lib/api";
 
 import { ChatMarkdown } from "@/components/ChatMarkdown";
+import { ActivityPanel } from "@/features/activity/ActivityPanel";
 import { AgentMemoryPanel } from "@/features/memory/AgentMemoryPanel";
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
 import { RoutinesPanel, VoiceCallPanel } from "@/features/voice/VoiceAndRoutinesPanels";
@@ -95,6 +104,10 @@ export default function WorkspacePage() {
   const [newProjectName, setNewProjectName] = useState("");
   const [newAgentSlug, setNewAgentSlug] = useState("");
   const [newAgentName, setNewAgentName] = useState("");
+  const [newAgentDescription, setNewAgentDescription] = useState("");
+  const [newAgentInstructions, setNewAgentInstructions] = useState("");
+  const [selectedPresetSlug, setSelectedPresetSlug] = useState("");
+  const [agentPresets, setAgentPresets] = useState<AgentPresetItem[]>([]);
   const [newAgentProviderId, setNewAgentProviderId] = useState("");
   const [newAgentModelId, setNewAgentModelId] = useState("");
   const [providers, setProviders] = useState<ProviderItem[]>([]);
@@ -106,6 +119,14 @@ export default function WorkspacePage() {
   const [groupTitle, setGroupTitle] = useState("");
   const [groupAgentIds, setGroupAgentIds] = useState<string[]>([]);
   const [groupCoordinatorId, setGroupCoordinatorId] = useState("");
+
+  const [showAddParticipants, setShowAddParticipants] = useState(false);
+  const [addParticipantIds, setAddParticipantIds] = useState<string[]>([]);
+  const [addingParticipants, setAddingParticipants] = useState(false);
+
+  const [quickCommands, setQuickCommands] = useState<QuickCommand[]>([]);
+  const [showQuickCommandsModal, setShowQuickCommandsModal] = useState(false);
+  const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
 
   const [taskResponses, setTaskResponses] = useState<Record<string, string>>({});
   const [newTaskTitle, setNewTaskTitle] = useState("");
@@ -157,6 +178,7 @@ export default function WorkspacePage() {
         met,
         provList,
         pendingMemList,
+        presetList,
       ] = await Promise.all([
         apiFetch<AgentProfile[]>(`/api/v1/projects/${projectId}/agents`),
         apiFetch<Conversation[]>(`/api/v1/projects/${projectId}/conversations`),
@@ -167,6 +189,9 @@ export default function WorkspacePage() {
         apiFetch<ProjectMetrics>(`/api/v1/projects/${projectId}/metrics`),
         apiFetch<ProviderItem[]>(`/api/v1/projects/${projectId}/providers`),
         apiFetch<AgentMemoryItem[]>(`/api/v1/projects/${projectId}/agents/memory/pending`),
+        apiFetch<AgentPresetItem[]>(`/api/v1/projects/${projectId}/agents/presets`).catch(
+          () => []
+        ),
       ]);
       setAgents(agentList);
       setConversations(convList);
@@ -177,8 +202,12 @@ export default function WorkspacePage() {
       setActivity(actList);
       setMetrics(met);
       setProviders(provList);
+      setAgentPresets(presetList);
       if (convList.length > 0) {
-        setActiveConv((prev) => prev ?? convList[0]);
+        setActiveConv((prev) => {
+          if (!prev) return convList[0];
+          return convList.find((c) => c.id === prev.id) ?? convList[0];
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error al cargar el proyecto");
@@ -246,8 +275,14 @@ export default function WorkspacePage() {
   }, [activeProjectId, loadProjectData, loadMessages]);
 
   useEffect(() => {
+    setQuickCommands(loadQuickCommands(activeProjectId));
+  }, [activeProjectId]);
+
+  useEffect(() => {
     if (activeProject && activeConv) {
       setRoutingHint(null);
+      setShowAddParticipants(false);
+      setAddParticipantIds([]);
       void loadMessages(activeProject.id, activeConv.id);
     }
   }, [activeProject, activeConv, loadMessages]);
@@ -269,6 +304,21 @@ export default function WorkspacePage() {
     }
   }
 
+  function handleSelectAgentPreset(slug: string) {
+    setSelectedPresetSlug(slug);
+    if (!slug) {
+      setNewAgentDescription("");
+      setNewAgentInstructions("");
+      return;
+    }
+    const preset = agentPresets.find((p) => p.slug === slug);
+    if (!preset) return;
+    setNewAgentSlug(preset.slug);
+    setNewAgentName(preset.name);
+    setNewAgentDescription(preset.description);
+    setNewAgentInstructions(preset.system_instructions);
+  }
+
   async function handleCreateAgent(e: FormEvent) {
     e.preventDefault();
     if (!activeProject || !newAgentSlug.trim() || !newAgentName.trim()) return;
@@ -281,6 +331,8 @@ export default function WorkspacePage() {
           body: JSON.stringify({
             slug: newAgentSlug.trim().toLowerCase(),
             name: newAgentName.trim(),
+            description: newAgentDescription.trim(),
+            system_instructions: newAgentInstructions,
             provider_connection_id: newAgentProviderId || null,
             model_id: newAgentModelId.trim() || "mock-default",
             config_json: { send_opencode_session: sendOpencodeSession },
@@ -289,11 +341,42 @@ export default function WorkspacePage() {
       );
       setNewAgentSlug("");
       setNewAgentName("");
+      setNewAgentDescription("");
+      setNewAgentInstructions("");
+      setSelectedPresetSlug("");
       setAgents((prev) => [...prev, created]);
 
       await createDirectConversation(activeProject.id, created);
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo crear el agente");
+    }
+  }
+
+  async function handleAddGroupParticipants(e: FormEvent) {
+    e.preventDefault();
+    if (!activeProject || !activeConv || addParticipantIds.length === 0) return;
+    setError(null);
+    setAddingParticipants(true);
+    try {
+      const updated = await apiFetch<Conversation>(
+        `/api/v1/projects/${activeProject.id}/conversations/${activeConv.id}/participants`,
+        {
+          method: "POST",
+          body: JSON.stringify({ agent_ids: addParticipantIds }),
+        }
+      );
+      setConversations((prev) =>
+        prev.map((c) => (c.id === updated.id ? updated : c))
+      );
+      setActiveConv(updated);
+      setAddParticipantIds([]);
+      setShowAddParticipants(false);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "No se pudieron añadir agentes a la sala"
+      );
+    } finally {
+      setAddingParticipants(false);
     }
   }
 
@@ -654,19 +737,69 @@ export default function WorkspacePage() {
     .map((id) => agentsById[id])
     .filter(Boolean);
 
+  const availableAgentsToAdd = useMemo(() => {
+    if (!activeConv || activeConv.type !== "group") return [];
+    const currentSet = new Set(activeConv.participant_agent_ids);
+    return agents.filter((a) => !currentSet.has(a.id));
+  }, [activeConv, agents]);
+
+  const slashMatch = useMemo(() => {
+    const trimmed = draftMsg.trimStart();
+    if (!trimmed.startsWith("/") || /\s/.test(trimmed)) return null;
+    return trimmed.slice(1).toLowerCase();
+  }, [draftMsg]);
+
+  const matchingSlashCommands = useMemo(() => {
+    if (slashMatch === null) return [];
+    return quickCommands.filter(
+      (c) =>
+        c.command.includes(slashMatch) ||
+        c.description.toLowerCase().includes(slashMatch)
+    );
+  }, [slashMatch, quickCommands]);
+
+  useEffect(() => {
+    setSlashSelectedIdx(0);
+  }, [slashMatch]);
+
+  function handleApplyQuickCommand(cmd: QuickCommand) {
+    const expanded = expandQuickCommand(cmd, {
+      projectName: activeProject?.name,
+      roomTitle: activeConv?.title,
+      isGroupRoom: activeConv?.type === "group",
+      participantSlugs: activeParticipants.map((a) => a.slug),
+    });
+    setDraftMsg(expanded);
+    setTimeout(() => {
+      chatInputRef.current?.focus();
+    }, 0);
+  }
+
+  function handleChatInputKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (matchingSlashCommands.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setSlashSelectedIdx((prev) => (prev + 1) % matchingSlashCommands.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setSlashSelectedIdx(
+        (prev) => (prev - 1 + matchingSlashCommands.length) % matchingSlashCommands.length
+      );
+    } else if (e.key === "Tab" || e.key === "Enter") {
+      e.preventDefault();
+      const chosen = matchingSlashCommands[slashSelectedIdx] ?? matchingSlashCommands[0];
+      if (chosen) handleApplyQuickCommand(chosen);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setDraftMsg("");
+    }
+  }
+
   const thinkingParticipants = activeParticipants.filter(
     (a) => a.observable_status === "thinking" || a.observable_status === "working"
   );
 
   const agentSlugs = useMemo(() => agents.map((a) => a.slug), [agents]);
-  const knownSlugSet = useMemo(
-    () => new Set(agentSlugs.map((s) => s.toLowerCase())),
-    [agentSlugs]
-  );
-  const draftMentionedSlugs = useMemo(
-    () => extractMentionedSlugs(draftMsg, knownSlugSet),
-    [draftMsg, knownSlugSet]
-  );
 
   const visibleNotes =
     noteFilter === "all" ? notes : notes.filter((n) => n.kind === noteFilter);
@@ -949,6 +1082,21 @@ export default function WorkspacePage() {
               Agentes ({agents.length})
             </h2>
             <form onSubmit={handleCreateAgent} className="space-y-1.5">
+              {agentPresets.length > 0 && (
+                <select
+                  aria-label="Plantilla predeterminada de agente (SKILL.md)"
+                  value={selectedPresetSlug}
+                  onChange={(e) => handleSelectAgentPreset(e.target.value)}
+                  className={`w-full ${inputBase}`}
+                >
+                  <option value="">Plantilla (SKILL.md): Personalizado</option>
+                  {agentPresets.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      @{p.slug} — {p.name}
+                    </option>
+                  ))}
+                </select>
+              )}
               <input
                 aria-label="Slug del agente"
                 value={newAgentSlug}
@@ -971,6 +1119,24 @@ export default function WorkspacePage() {
                   Crear
                 </button>
               </div>
+              {selectedPresetSlug && (
+                <div className="space-y-1 rounded-xl border border-border-subtle bg-elevated/70 p-2">
+                  <p className="text-[11px] font-medium text-muted">
+                    Instrucciones cargadas desde{" "}
+                    <span className="font-mono text-accent">
+                      {agentPresets.find((p) => p.slug === selectedPresetSlug)?.skill_filename}
+                    </span>{" "}
+                    (editables):
+                  </p>
+                  <textarea
+                    aria-label="Instrucciones iniciales del agente"
+                    value={newAgentInstructions}
+                    onChange={(e) => setNewAgentInstructions(e.target.value)}
+                    rows={3}
+                    className={`w-full ${inputBase}`}
+                  />
+                </div>
+              )}
               {providers.length > 0 && (
                 <div className="space-y-1.5 pt-1">
                   <select
@@ -1149,13 +1315,92 @@ export default function WorkspacePage() {
           <div className="flex-1 min-h-0 flex flex-col px-2 sm:px-4 py-3 sm:py-4 overflow-hidden">
             <div className="max-w-6xl w-full mx-auto flex-1 min-h-0 flex flex-col rounded-2xl border border-border-subtle bg-surface shadow-xs overflow-hidden">
               <div className="shrink-0 border-b border-border-subtle bg-elevated/70 px-4 sm:px-6 py-2.5 text-xs text-muted">
-                {activeConv
-                  ? activeConv.type === "group"
-                    ? `${activeConv.title} · Sala grupal (${activeParticipants
-                        .map((a) => `@${a.slug}`)
-                        .join(", ")})`
-                    : `${activeConv.title} · Chat directo 1:1`
-                  : "Seleccioná o creá una conversación"}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {activeConv
+                      ? activeConv.type === "group"
+                        ? `${activeConv.title} · Sala grupal (${activeParticipants
+                            .map((a) => `@${a.slug}`)
+                            .join(", ")})`
+                        : `${activeConv.title} · Chat directo 1:1`
+                      : "Seleccioná o creá una conversación"}
+                  </span>
+                  {activeConv?.type === "group" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddParticipants((v) => !v);
+                        setAddParticipantIds([]);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-medium text-accent hover:bg-canvas transition-colors cursor-pointer shrink-0"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{showAddParticipants ? "Cerrar" : "Añadir agente"}</span>
+                    </button>
+                  )}
+                </div>
+
+                {activeConv?.type === "group" && showAddParticipants && (
+                  <form
+                    onSubmit={handleAddGroupParticipants}
+                    className="mt-2.5 pt-2.5 border-t border-border-subtle space-y-2"
+                  >
+                    {availableAgentsToAdd.length === 0 ? (
+                      <p className="text-xs text-muted">
+                        Todos los agentes del proyecto ya participan en esta sala.
+                      </p>
+                    ) : (
+                      <>
+                        <p className="text-xs text-secondary font-medium">
+                          Seleccioná uno o más agentes para sumar a esta sala:
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {availableAgentsToAdd.map((a) => {
+                            const checked = addParticipantIds.includes(a.id);
+                            const color = getAgentColor(a.slug || a.id);
+                            return (
+                              <label
+                                key={a.id}
+                                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs cursor-pointer transition-colors ${
+                                  checked
+                                    ? `${color.chip} font-semibold`
+                                    : "border-border-subtle bg-surface text-secondary hover:border-border-strong"
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setAddParticipantIds((prev) =>
+                                      prev.includes(a.id)
+                                        ? prev.filter((id) => id !== a.id)
+                                        : [...prev, a.id]
+                                    )
+                                  }
+                                />
+                                <span>
+                                  {a.name} (@{a.slug})
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={addingParticipants || addParticipantIds.length === 0}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {addingParticipants
+                              ? "Añadiendo..."
+                              : `Añadir a la sala (${addParticipantIds.length})`}
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </form>
+                )}
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 bg-canvas/40">
@@ -1271,47 +1516,85 @@ export default function WorkspacePage() {
                 <div ref={messagesEndRef} />
               </div>
 
-              <div className="shrink-0 border-t border-border-subtle bg-surface p-4 space-y-2">
-                {activeConv?.type === "group" && activeParticipants.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs text-muted">Mencionar:</span>
-                    {activeParticipants.map((a) => {
-                      const agentColor = getAgentColor(a.slug || a.id);
+              <div className="relative shrink-0 border-t border-border-subtle bg-surface p-4 space-y-2">
+                {matchingSlashCommands.length > 0 && activeConv && (
+                  <div
+                    role="listbox"
+                    aria-label="Sugerencias de comandos rápidos"
+                    className="rounded-xl border border-border-strong bg-elevated p-1.5 shadow-lg space-y-0.5 max-h-56 overflow-y-auto"
+                  >
+                    <div className="px-2 py-1 text-[11px] font-medium text-muted flex items-center justify-between">
+                      <span>Comandos rápidos (Enter o Tab para insertar)</span>
+                      <span>Esc para cerrar</span>
+                    </div>
+                    {matchingSlashCommands.map((cmd, idx) => {
+                      const active = idx === slashSelectedIdx;
                       return (
                         <button
-                          key={a.id}
+                          key={cmd.id}
                           type="button"
-                          onClick={() => {
-                            setDraftMsg((prev) => `${prev}${prev ? " " : ""}@${a.slug} `);
-                            chatInputRef.current?.focus();
-                          }}
-                          className={`rounded-full border px-2.5 py-1 font-mono text-xs transition-opacity hover:opacity-85 cursor-pointer ${agentColor.chip}`}
+                          role="option"
+                          aria-selected={active}
+                          onMouseEnter={() => setSlashSelectedIdx(idx)}
+                          onClick={() => handleApplyQuickCommand(cmd)}
+                          className={`w-full text-left rounded-lg px-2.5 py-1.5 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            active
+                              ? "bg-accent/15 text-foreground"
+                              : "text-secondary hover:bg-surface"
+                          }`}
                         >
-                          @{a.slug}
+                          <div className="min-w-0">
+                            <span className="font-mono font-semibold text-accent">
+                              /{cmd.command}
+                            </span>{" "}
+                            <span className="text-muted">— {cmd.description}</span>
+                          </div>
+                          {cmd.preferredSlug && (
+                            <span className="font-mono text-[11px] text-muted shrink-0">
+                              @{cmd.preferredSlug}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
                   </div>
                 )}
-                {draftMentionedSlugs.length > 0 && (
-                  <div
-                    aria-label="Menciones detectadas en el borrador"
-                    className="flex flex-wrap items-center gap-1.5 text-xs"
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {activeConv?.type === "group" && activeParticipants.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs text-muted">Mencionar:</span>
+                      {activeParticipants.map((a) => {
+                        const agentColor = getAgentColor(a.slug || a.id);
+                        return (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() => {
+                              setDraftMsg((prev) => `${prev}${prev ? " " : ""}@${a.slug} `);
+                              chatInputRef.current?.focus();
+                            }}
+                            className={`rounded-full border px-2.5 py-1 font-mono text-xs transition-opacity hover:opacity-85 cursor-pointer ${agentColor.chip}`}
+                          >
+                            @{a.slug}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-muted">
+                      Tip: escribí <code className="font-mono">/</code> para comandos rápidos
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickCommandsModal(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-elevated px-2.5 py-1 text-xs font-medium text-secondary hover:text-accent hover:border-accent/50 transition-colors cursor-pointer shrink-0"
                   >
-                    <span className="text-muted">Dirigido a:</span>
-                    {draftMentionedSlugs.map((slug) => {
-                      const color = getAgentColor(slug);
-                      return (
-                        <span
-                          key={slug}
-                          className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-xs font-medium ${color.chip}`}
-                        >
-                          @{slug}
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
+                    <Slash className="h-3 w-3" aria-hidden="true" />
+                    <span>Comandos ({quickCommands.length})</span>
+                  </button>
+                </div>
                 {routingHint && (
                   <p
                     role="status"
@@ -1326,10 +1609,11 @@ export default function WorkspacePage() {
                     aria-label="Mensaje para el agente"
                     value={draftMsg}
                     onChange={(e) => setDraftMsg(e.target.value)}
+                    onKeyDown={handleChatInputKeyDown}
                     placeholder={
                       activeConv?.type === "group"
-                        ? "Escribí usando @slug para dirigir el turno..."
-                        : "Escribí una instrucción para el agente..."
+                        ? "Escribí usando @slug para dirigir el turno o / para comandos..."
+                        : "Escribí una instrucción para el agente o / para comandos..."
                     }
                     disabled={!activeConv}
                     className="flex-1 min-h-[48px] rounded-2xl border border-border-strong bg-input px-4 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-accent disabled:opacity-50"
@@ -1565,110 +1849,12 @@ export default function WorkspacePage() {
 
         {/* TAB 4: ACTIVITY & METRICS */}
         {activeTab === "activity" && (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
-            {metrics && (
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                {[
-                  { label: "Total Corridas", value: metrics.total_runs },
-                  { label: "Completadas", value: metrics.completed_runs },
-                  { label: "Fallidas", value: metrics.failed_runs },
-                  { label: "Delegadas", value: metrics.delegated_runs },
-                  { label: "Tools OK", value: metrics.succeeded_tool_calls },
-                  { label: "Bloqueadas (Permisos)", value: metrics.permission_denied_tool_calls },
-                  {
-                    label: "Tokens (In / Out)",
-                    value: `${metrics.total_input_tokens} / ${metrics.total_output_tokens}`,
-                  },
-                  {
-                    label: "Duración Promedio",
-                    value: metrics.avg_duration_ms ? `${metrics.avg_duration_ms} ms` : "—",
-                  },
-                ].map((card) => (
-                  <div
-                    key={card.label}
-                    className="rounded-2xl border border-border-subtle bg-surface p-3.5 shadow-xs"
-                  >
-                    <p className="text-xs text-muted">{card.label}</p>
-                    <p className="mt-1 font-mono text-lg font-semibold text-foreground">
-                      {card.value}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="space-y-3">
-              <h2 className="text-sm font-semibold text-foreground">
-                Traza de Ejecuciones y Tool Calls
-              </h2>
-              {activity.map((r) => {
-                const ag = agentsById[r.agent_id];
-                const agColor = getAgentColor(ag?.slug || r.agent_id);
-                return (
-                  <div
-                    key={r.id}
-                    className={`rounded-2xl border border-border-subtle border-l-4 ${agColor.borderLeft} bg-surface p-4 shadow-xs space-y-2 text-xs`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className={`font-mono font-semibold ${agColor.text}`}>
-                          @{ag?.slug || r.agent_id.slice(0, 6)}
-                        </span>
-                        <span className="text-muted">{r.trigger_type}</span>
-                        {r.parent_run_id && (
-                          <span className="rounded-md bg-indigo-50 dark:bg-indigo-500/20 px-2 py-0.5 font-mono text-xs text-indigo-700 dark:text-indigo-300">
-                            Delegada · depth {r.depth}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono uppercase font-medium text-foreground">
-                          {r.status}
-                        </span>
-                        {[
-                          "queued",
-                          "running",
-                          "awaiting_approval",
-                          "awaiting_input",
-                          "awaiting_subrun",
-                        ].includes(r.status) && (
-                          <button
-                            type="button"
-                            aria-label={`Cancelar corrida ${r.id}`}
-                            onClick={() => void handleCancelRun(r.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 dark:border-red-500/45 dark:bg-red-500/10 px-2 py-0.5 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
-                          >
-                            <StopCircle className="h-3 w-3" aria-hidden="true" />
-                            <span>Cancelar</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    {r.error_message && (
-                      <p className="font-medium text-red-700 dark:text-red-300">
-                        Error: {r.error_message}
-                      </p>
-                    )}
-                    {r.tool_executions.length > 0 && (
-                      <ul className="space-y-1 border-t border-border-subtle pt-2">
-                        {r.tool_executions.map((te) => (
-                          <li key={te.id} className="flex items-center justify-between text-xs">
-                            <span className="font-mono text-secondary">
-                              {te.tool} ({te.risk_level})
-                            </span>
-                            <span className="font-mono text-muted">
-                              {te.status}
-                              {te.duration_ms !== null ? ` · ${te.duration_ms}ms` : ""}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <ActivityPanel
+            metrics={metrics}
+            activity={activity}
+            agents={agents}
+            onCancelRun={handleCancelRun}
+          />
         )}
 
         {/* TAB 5: VOICE */}
@@ -1710,6 +1896,7 @@ export default function WorkspacePage() {
           <SettingsPanel
             projectId={activeProject.id}
             agents={agents}
+            agentPresets={agentPresets}
             onRefreshAgents={() => loadProjectData(activeProject.id)}
             onError={setError}
           />
@@ -1717,6 +1904,15 @@ export default function WorkspacePage() {
       </main>
 
       <TabInfoModal tabId={infoTabId} onClose={() => setInfoTabId(null)} />
+      <QuickCommandsModal
+        open={showQuickCommandsModal}
+        projectId={activeProjectId}
+        projectName={activeProject?.name}
+        commands={quickCommands}
+        onCommandsChange={setQuickCommands}
+        onSelectCommand={handleApplyQuickCommand}
+        onClose={() => setShowQuickCommandsModal(false)}
+      />
     </div>
   );
 }
