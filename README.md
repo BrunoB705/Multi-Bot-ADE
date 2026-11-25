@@ -6,9 +6,9 @@ Plataforma personal de coordinación y operación de agentes de IA persistentes 
 
 ## Arquitectura resumida
 
-- **Backend (`backend/`):** Python 3.12+ · FastAPI · SQLAlchemy 2.0 Async · Alembic · Worker asíncrono sobre PostgreSQL 18 (`SKIP LOCKED` + `LISTEN/NOTIFY`).
-- **Frontend (`frontend/`):** Next.js 16 (App Router, TypeScript) · Tailwind CSS · Zustand · SSE con reconexión `Last-Event-ID`.
-- **Persistencia (`db`):** PostgreSQL 18 (único motor de estado, cola y pub/sub en el MVP).
+- **Backend (`backend/`):** Python 3.12+ · FastAPI · SQLAlchemy 2.0 Async · Alembic · Worker asíncrono sobre PostgreSQL 18 (`SKIP LOCKED` + polling).
+- **Frontend (`frontend/`):** Next.js 16 (App Router, TypeScript) · Tailwind CSS · estado local de React (`useState`) · SSE con reconexión `Last-Event-ID`.
+- **Persistencia (`db`):** PostgreSQL 18 (único motor de estado y cola en el MVP; la entrega de eventos es por polling).
 
 ## Arranque rápido con Docker Compose
 
@@ -37,6 +37,7 @@ pnpm dev
 
 ## Documentación técnica
 
+- [Producto y frontera del MVP](docs/PRODUCT.md)
 - [Plan de implementación](docs/implementation-plan.md)
 - [Arquitectura](docs/architecture.md)
 - [Modelo de dominio](docs/domain-model.md)
