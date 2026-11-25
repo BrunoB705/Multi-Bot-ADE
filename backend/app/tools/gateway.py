@@ -5,6 +5,7 @@ import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -568,15 +569,7 @@ class ToolGateway:
             )
             existing_appr = (await session.execute(appr_stmt)).scalar_one_or_none()
 
-            if existing_appr and existing_appr.status == ApprovalStatus.APPROVED.value:
-                if existing_appr.consumed_at is not None:
-                    return ToolGatewayResult(
-                        status=ToolExecutionStatus.PERMISSION_DENIED,
-                        tool_execution_id=existing_exec.id if existing_exec else "",
-                        error_message="La aprobación ya fue consumida previamente",
-                    )
-                approval_to_consume = existing_appr
-            elif existing_appr and existing_appr.status == ApprovalStatus.REJECTED.value:
+            if existing_appr and existing_appr.status == ApprovalStatus.REJECTED.value:
                 if existing_exec:
                     existing_exec.status = ToolExecutionStatus.REJECTED.value
                     existing_exec.error_message = (
@@ -588,6 +581,34 @@ class ToolGateway:
                     tool_execution_id=existing_exec.id if existing_exec else "",
                     error_message="Operación rechazada por el usuario",
                 )
+
+            if existing_appr is not None:
+                expires_at = existing_appr.expires_at
+                # SQLite devuelve datetimes naive; Postgres los devuelve con zona.
+                if expires_at is not None and expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=UTC)
+                is_expired = expires_at is not None and utcnow() >= expires_at
+                if is_expired or existing_appr.status == ApprovalStatus.EXPIRED.value:
+                    # La expiración gana sobre APPROVED: nunca se ejecuta una aprobación vencida.
+                    existing_appr.status = ApprovalStatus.EXPIRED.value
+                    if existing_exec:
+                        existing_exec.status = ToolExecutionStatus.FAILED.value
+                        existing_exec.error_message = "La aprobación expiró"
+                    await session.flush()
+                    return ToolGatewayResult(
+                        status=ToolExecutionStatus.PERMISSION_DENIED,
+                        tool_execution_id=existing_exec.id if existing_exec else "",
+                        error_message="La aprobación expiró",
+                    )
+
+            if existing_appr and existing_appr.status == ApprovalStatus.APPROVED.value:
+                if existing_appr.consumed_at is not None:
+                    return ToolGatewayResult(
+                        status=ToolExecutionStatus.PERMISSION_DENIED,
+                        tool_execution_id=existing_exec.id if existing_exec else "",
+                        error_message="La aprobación ya fue consumida previamente",
+                    )
+                approval_to_consume = existing_appr
             else:
                 exec_row = existing_exec or ToolExecution(
                     project_id=project_id,
@@ -615,6 +636,8 @@ class ToolGateway:
                     args_sha256=args_hash,
                     redacted_args_json=redacted_args,
                     status=ApprovalStatus.PENDING.value,
+                    expires_at=utcnow()
+                    + timedelta(seconds=self._settings.approval_ttl_seconds),
                 )
                 if existing_appr is None:
                     session.add(appr)

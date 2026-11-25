@@ -51,6 +51,11 @@ class Settings(BaseSettings):
     max_delegation_depth: int = 2
     max_mentions_per_message: int = 3
     max_runs_per_turn: int = 5
+    # Techo de tools de riesgo medio (board.post_note, task.request_human_input,
+    # orchestrator.delegate_task) por corrida; el contrato exige cuota para ese nivel.
+    max_medium_tool_calls_per_run: int = 10
+    # Vigencia de una aprobación humana; vencida no se puede consumir ni decidir.
+    approval_ttl_seconds: int = 3600
 
     @field_validator("master_key")
     @classmethod

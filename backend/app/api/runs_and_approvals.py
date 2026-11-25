@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
@@ -371,8 +371,21 @@ async def decide_approval(
     if appr.status != ApprovalStatus.PENDING.value:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"La aprobación ya fue resuelta ({appr.status})",
+            detail="La aprobación expiró"
+            if appr.status == ApprovalStatus.EXPIRED.value
+            else f"La aprobación ya fue resuelta ({appr.status})",
         )
+    expires_at = appr.expires_at
+    if expires_at is not None:
+        # SQLite devuelve datetimes naive; Postgres los devuelve con zona.
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if utcnow() >= expires_at:
+            appr.status = ApprovalStatus.EXPIRED.value
+            await session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="La aprobación expiró"
+            )
     if payload.expected_args_sha256 and payload.expected_args_sha256 != appr.args_sha256:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

@@ -5,10 +5,6 @@ import json
 from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.infrastructure.db.models import AgentProfile, AgentRun
 
 
 class ContextPacket(BaseModel):
@@ -21,14 +17,26 @@ class ContextPacket(BaseModel):
 
 
 @dataclass(slots=True)
+class DelegationTarget:
+    """Vista mínima del agente destino: lo único que las reglas necesitan para decidir."""
+
+    id: str
+    slug: str
+    is_enabled: bool
+
+
+@dataclass(slots=True)
 class DelegationValidationResult:
+    """Decisión de delegación, con el destino solo cuando la delegación se permite."""
+
     allowed: bool
-    target_agent: AgentProfile | None = None
+    target_agent: DelegationTarget | None = None
     reason: str = "ok"
     objective_hash: str = ""
 
 
 def compute_delegation_hash(target_agent_id: str, objective: str) -> str:
+    """Hash canónico de (destino, objetivo) para detectar delegaciones duplicadas."""
     canonical = json.dumps(
         {"target": target_agent_id, "objective": objective.strip().lower()},
         sort_keys=True,
@@ -37,25 +45,33 @@ def compute_delegation_hash(target_agent_id: str, objective: str) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-async def validate_delegation(
-    session: AsyncSession,
+def evaluate_delegation(
     *,
-    parent_run: AgentRun,
     packet: ContextPacket,
+    target: DelegationTarget | None,
+    parent_agent_id: str,
+    parent_depth: int,
+    ancestor_agent_ids: set[str],
+    runs_in_turn: int,
+    sibling_objective_hashes: list[str],
     max_delegation_depth: int,
     max_runs_per_turn: int,
 ) -> DelegationValidationResult:
-    """Valida determinísticamente reglas de delegación, profundidad, ciclos y duplicados."""
-    target_slug = packet.target_agent_slug.strip().lstrip("@").lower()
+    """Aplica las reglas deterministas de delegación sobre datos ya cargados.
 
-    target = (
-        await session.execute(
-            select(AgentProfile).where(
-                AgentProfile.project_id == parent_run.project_id,
-                AgentProfile.slug == target_slug,
-            )
-        )
-    ).scalar_one_or_none()
+    El orden fija qué mensaje gana cuando más de una regla se incumple:
+    1. El destino debe existir.
+    2. El destino debe estar habilitado.
+    3. Un agente no puede delegarse una tarea a sí mismo.
+    4. La profundidad del hijo no puede superar `max_delegation_depth`.
+    5. El destino no puede estar en la cadena ancestral (A -> B -> A).
+    6. El turno no puede superar `max_runs_per_turn` corridas.
+    7. No puede repetirse el mismo objetivo bajo el mismo padre.
+
+    `ancestor_agent_ids` incluye al agente padre y a la cadena ancestral ya cargada; el
+    presupuesto y los hashes de hermanos también llegan resueltos desde el llamador.
+    """
+    target_slug = packet.target_agent_slug.strip().lstrip("@").lower()
 
     if target is None:
         return DelegationValidationResult(
@@ -67,66 +83,33 @@ async def validate_delegation(
             allowed=False,
             reason=f"target_disabled: '@{target_slug}' está deshabilitado",
         )
-    if target.id == parent_run.agent_id:
+    if target.id == parent_agent_id:
         return DelegationValidationResult(
             allowed=False,
             reason="cycle_detected: un agente no puede delegarse una tarea a sí mismo",
         )
-
-    # 1. Profundidad máxima
-    if parent_run.depth + 1 > max_delegation_depth:
+    if parent_depth + 1 > max_delegation_depth:
         return DelegationValidationResult(
             allowed=False,
             reason=(
-                f"max_depth_exceeded: profundidad {parent_run.depth + 1} "
+                f"max_depth_exceeded: profundidad {parent_depth + 1} "
                 f"supera el límite ({max_delegation_depth})"
             ),
         )
-
-    # 2. Recorrido de cadena ancestral para prevención de ciclos (A -> B -> A)
-    ancestor_agent_ids: set[str] = {parent_run.agent_id}
-    cursor_parent_id = parent_run.parent_run_id
-    hops = 0
-    while cursor_parent_id and hops <= max_delegation_depth + 2:
-        anc = await session.get(AgentRun, cursor_parent_id)
-        if anc is None:
-            break
-        ancestor_agent_ids.add(anc.agent_id)
-        cursor_parent_id = anc.parent_run_id
-        hops += 1
-
     if target.id in ancestor_agent_ids:
         return DelegationValidationResult(
             allowed=False,
             reason=f"cycle_detected: '@{target_slug}' ya participa en la cadena de delegación",
         )
-
-    # 3. Presupuesto total de corridas por turno (correlation_id)
-    total_runs = (
-        await session.execute(
-            select(func.count(AgentRun.id)).where(
-                AgentRun.correlation_id == parent_run.correlation_id
-            )
-        )
-    ).scalar_one()
-    if total_runs >= max_runs_per_turn:
+    if runs_in_turn >= max_runs_per_turn:
         return DelegationValidationResult(
             allowed=False,
             reason=f"max_runs_per_turn_exceeded: límite de {max_runs_per_turn} corridas alcanzado",
         )
 
-    # 4. Prevención de delegaciones duplicadas bajo el mismo padre
-    obj_hash = compute_delegation_hash(target.id, packet.objective)
-    siblings = (
-        await session.execute(
-            select(AgentRun).where(
-                AgentRun.parent_run_id == parent_run.id,
-                AgentRun.agent_id == target.id,
-            )
-        )
-    ).scalars().all()
-    for sib in siblings:
-        if (sib.input_json or {}).get("objective_hash") == obj_hash:
+    objective_hash = compute_delegation_hash(target.id, packet.objective)
+    for sibling_hash in sibling_objective_hashes:
+        if sibling_hash == objective_hash:
             return DelegationValidationResult(
                 allowed=False,
                 reason=(
@@ -139,5 +122,5 @@ async def validate_delegation(
         allowed=True,
         target_agent=target,
         reason="ok",
-        objective_hash=obj_hash,
+        objective_hash=objective_hash,
     )

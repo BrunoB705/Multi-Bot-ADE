@@ -223,6 +223,8 @@ class AgentRun(Base, TimestampMixin):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    provider_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     cancel_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

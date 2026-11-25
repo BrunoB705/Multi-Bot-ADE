@@ -5,7 +5,7 @@ from datetime import timedelta
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -44,9 +44,15 @@ from app.infrastructure.llm.gateway import (
     OpenAICompatibleAdapter,
 )
 from app.infrastructure.queue.postgres_queue import enqueue_job, notify_channel
-from app.orchestration.delegation import ContextPacket, validate_delegation
+from app.orchestration.delegation import ContextPacket
+from app.runtime.delegation_service import validate_delegation
 from app.runtime.scheduler import finalize_routine_execution
 from app.tools.gateway import ToolGateway
+
+
+def _tool_call_arguments(raw: Any) -> dict[str, Any]:
+    """Normaliza los argumentos de un tool call guardado en el checkpoint JSON."""
+    return raw if isinstance(raw, dict) else {}
 
 
 class AgentRuntime:
@@ -323,7 +329,26 @@ class AgentRuntime:
                 ensure_ascii=False,
             )
 
-        # 2. Validar esquema ContextPacket
+        # 2. Cuota por corrida de tools de riesgo medio
+        quota_error = await self._enforce_medium_quota(
+            session,
+            run=run,
+            agent=agent,
+            tool_name="orchestrator",
+            action_name="delegate_task",
+            idempotency_key=idempotency_key,
+            redacted_args=redacted_args,
+        )
+        if quota_error is not None:
+            await self._emit_event(
+                session,
+                run,
+                "delegation_rejected",
+                {"reason": "quota_exceeded"},
+            )
+            return False, quota_error
+
+        # 3. Validar esquema ContextPacket
         try:
             packet = ContextPacket.model_validate(arguments)
         except ValidationError as exc:
@@ -344,7 +369,7 @@ class AgentRuntime:
             await session.flush()
             return False, json.dumps({"status": "failed", "error": err}, ensure_ascii=False)
 
-        # 3. Validar reglas deterministas de delegación (ciclos, profundidad, duplicado)
+        # 4. Validar reglas deterministas de delegación (ciclos, profundidad, duplicado)
         val = await validate_delegation(
             session,
             parent_run=run,
@@ -378,7 +403,7 @@ class AgentRuntime:
                 ensure_ascii=False,
             )
 
-        # 4. Crear AgentRun hijo, encolar ejecución y pausar padre sin bloquear worker
+        # 5. Crear AgentRun hijo, encolar ejecución y pausar padre sin bloquear worker
         child_run = AgentRun(
             project_id=run.project_id,
             agent_id=val.target_agent.id,
@@ -455,6 +480,57 @@ class AgentRuntime:
         await session.commit()
         return True, ""
 
+    async def _enforce_medium_quota(
+        self,
+        session: AsyncSession,
+        *,
+        run: AgentRun,
+        agent: AgentProfile,
+        tool_name: str,
+        action_name: str,
+        idempotency_key: str,
+        redacted_args: dict[str, Any],
+    ) -> str | None:
+        """Aplica la cuota por corrida de herramientas de riesgo medio.
+
+        Devuelve `None` si todavía hay cupo, o el JSON de error si la corrida ya alcanzó
+        `max_medium_tool_calls_per_run`.
+        """
+        result = await session.execute(
+            select(func.count(ToolExecution.id)).where(
+                ToolExecution.run_id == run.id,
+                ToolExecution.risk_level == RiskLevel.MEDIUM.value,
+                ToolExecution.status.in_(
+                    (
+                        ToolExecutionStatus.SUCCEEDED.value,
+                        ToolExecutionStatus.RUNNING.value,
+                        ToolExecutionStatus.PENDING_APPROVAL.value,
+                    )
+                ),
+            )
+        )
+        used = int(result.scalar_one())
+        if used < self._settings.max_medium_tool_calls_per_run:
+            return None
+
+        err = f"Cuota de herramientas de riesgo medio agotada para esta corrida ({used})"
+        session.add(
+            ToolExecution(
+                project_id=run.project_id,
+                run_id=run.id,
+                agent_id=agent.id,
+                tool_name=tool_name,
+                action_name=action_name,
+                idempotency_key=idempotency_key,
+                risk_level=RiskLevel.MEDIUM.value,
+                status=ToolExecutionStatus.FAILED.value,
+                redacted_args_json=redacted_args,
+                error_message=err,
+            )
+        )
+        await session.flush()
+        return json.dumps({"status": "quota_exceeded", "error": err}, ensure_ascii=False)
+
     async def _check_internal_permission(
         self,
         session: AsyncSession,
@@ -497,6 +573,21 @@ class AgentRuntime:
             return False, json.dumps(
                 {"status": "permission_denied", "error": err}, ensure_ascii=False
             )
+
+        # La cuota se evalúa después del permiso: un agente sin permiso debe quedar
+        # auditado como `permission_denied`, no como `quota_exceeded`.
+        if risk_level == RiskLevel.MEDIUM:
+            quota_error = await self._enforce_medium_quota(
+                session,
+                run=run,
+                agent=agent,
+                tool_name=tool_name,
+                action_name=action_name,
+                idempotency_key=idempotency_key,
+                redacted_args=redacted_args,
+            )
+            if quota_error is not None:
+                return False, quota_error
         return True, ""
 
     async def _handle_human_input_tool_call(
@@ -704,7 +795,7 @@ class AgentRuntime:
         for idx, tc in enumerate(tool_calls):
             tc_id = str(tc["id"])
             tc_name = str(tc["name"])
-            tc_args = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
+            tc_args = _tool_call_arguments(tc.get("arguments"))
             remaining = tool_calls[idx + 1 :]
 
             await self._emit_event(
@@ -882,9 +973,39 @@ class AgentRuntime:
             await session.commit()
             return run
 
+        # Claim atómico: dos jobs del mismo run pueden leer `queued` a la vez, así que la
+        # transición a `running` es un compare-and-swap sobre el estado en la base.
+        now = utcnow()
+        claim = await session.execute(
+            update(AgentRun)
+            .where(
+                AgentRun.id == run.id,
+                AgentRun.status.in_(
+                    (
+                        RunStatus.QUEUED.value,
+                        RunStatus.AWAITING_APPROVAL.value,
+                        RunStatus.AWAITING_INPUT.value,
+                        RunStatus.AWAITING_SUBRUN.value,
+                    )
+                ),
+            )
+            .values(
+                status=RunStatus.RUNNING.value,
+                started_at=func.coalesce(AgentRun.started_at, now),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        # `execute` devuelve un `CursorResult` para DML; si el driver no informara el
+        # rowcount, no se asume nada: fallar es preferible a ejecutar dos veces el run.
+        rowcount = getattr(claim, "rowcount", None)
+        if rowcount is None:
+            raise RuntimeError("No se pudo confirmar el claim atómico del run")
+        if rowcount == 0:
+            # Otro ejecutor ganó el claim: no se emiten eventos ni se toca nada más.
+            return run
         run.status = RunStatus.RUNNING.value
         if run.started_at is None:
-            run.started_at = utcnow()
+            run.started_at = now
         await self._emit_event(session, run, "run_started", {"agent_slug": agent.slug})
         await session.commit()
 
@@ -1106,6 +1227,8 @@ class AgentRuntime:
 
             run.input_tokens += response.input_tokens
             run.output_tokens += response.output_tokens
+            run.model_id = response.model_id
+            run.provider_name = response.provider_name
             await self._emit_event(
                 session,
                 run,
@@ -1115,6 +1238,8 @@ class AgentRuntime:
                     "tool_calls_count": len(response.tool_calls),
                     "input_tokens": response.input_tokens,
                     "output_tokens": response.output_tokens,
+                    "model_id": response.model_id,
+                    "provider_name": response.provider_name,
                 },
             )
 
