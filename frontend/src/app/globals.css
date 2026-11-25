@@ -121,7 +121,7 @@ body {
     radial-gradient(50% 45% at 12% 85%, rgba(16, 185, 129, 0.20), transparent 70%);
 }
 
-[data-theme="aurora"] body > * {
+[data-theme="aurora"] body > :not([data-dialog-overlay]) {
   position: relative;
   z-index: 1;
 }

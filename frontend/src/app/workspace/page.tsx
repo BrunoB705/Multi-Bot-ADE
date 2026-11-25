@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { useDialog } from "@/components/ThemedDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { getAgentColor } from "@/lib/agentColors";
 import {
@@ -92,6 +93,7 @@ export default function WorkspacePage() {
   const [sidebarModels, setSidebarModels] = useState<ProviderModelItem[]>([]);
   const [sendOpencodeSession, setSendOpencodeSession] = useState(true);
 
+  const [showDirectForm, setShowDirectForm] = useState(false);
   const [showGroupForm, setShowGroupForm] = useState(false);
   const [groupTitle, setGroupTitle] = useState("");
   const [groupAgentIds, setGroupAgentIds] = useState<string[]>([]);
@@ -107,6 +109,7 @@ export default function WorkspacePage() {
   const [noteFilter, setNoteFilter] = useState<string>("all");
 
   const [error, setError] = useState<string | null>(null);
+  const { confirm, prompt } = useDialog();
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -263,21 +266,37 @@ export default function WorkspacePage() {
       setNewAgentName("");
       setAgents((prev) => [...prev, created]);
 
-      const conv = await apiFetch<Conversation>(
-        `/api/v1/projects/${activeProject.id}/conversations`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            type: "direct",
-            title: `Chat con ${created.name}`,
-            agent_ids: [created.id],
-          }),
-        }
-      );
-      setConversations((prev) => [conv, ...prev]);
-      setActiveConv(conv);
+      await createDirectConversation(activeProject.id, created);
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo crear el agente");
+    }
+  }
+
+  async function createDirectConversation(projectId: string, agent: AgentProfile) {
+    const conv = await apiFetch<Conversation>(
+      `/api/v1/projects/${projectId}/conversations`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          type: "direct",
+          title: `Chat con ${agent.name}`,
+          agent_ids: [agent.id],
+        }),
+      }
+    );
+    setConversations((prev) => [conv, ...prev]);
+    setActiveConv(conv);
+    setActiveTab("chat");
+    return conv;
+  }
+
+  async function handleCreateDirectConversation(agent: AgentProfile) {
+    if (!activeProject) return;
+    setError(null);
+    try {
+      await createDirectConversation(activeProject.id, agent);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo crear el chat 1:1");
     }
   }
 
@@ -455,7 +474,13 @@ export default function WorkspacePage() {
   }
 
   async function handleDeleteProject(project: Project) {
-    if (!window.confirm(`¿Eliminar el proyecto "${project.name}" y todo su historial?`)) return;
+    const ok = await confirm({
+      title: "Eliminar proyecto",
+      message: `¿Eliminar el proyecto "${project.name}" y todo su historial?`,
+      confirmLabel: "Eliminar",
+      destructive: true,
+    });
+    if (!ok) return;
     setError(null);
     try {
       await apiFetch(`/api/v1/projects/${project.id}`, { method: "DELETE" });
@@ -473,7 +498,13 @@ export default function WorkspacePage() {
 
   async function handleDeleteConversation(conv: Conversation) {
     if (!activeProject) return;
-    if (!window.confirm(`¿Eliminar la conversación "${conv.title}"?`)) return;
+    const ok = await confirm({
+      title: "Eliminar conversación",
+      message: `¿Eliminar la conversación "${conv.title}"?`,
+      confirmLabel: "Eliminar",
+      destructive: true,
+    });
+    if (!ok) return;
     setError(null);
     try {
       await apiFetch(
@@ -493,7 +524,13 @@ export default function WorkspacePage() {
 
   async function handleDeleteAgent(agent: AgentProfile) {
     if (!activeProject) return;
-    if (!window.confirm(`¿Eliminar el agente "${agent.name}" (@${agent.slug})?`)) return;
+    const ok = await confirm({
+      title: "Eliminar agente",
+      message: `¿Eliminar el agente "${agent.name}" (@${agent.slug})?`,
+      confirmLabel: "Eliminar",
+      destructive: true,
+    });
+    if (!ok) return;
     setError(null);
     try {
       await apiFetch(
@@ -507,7 +544,13 @@ export default function WorkspacePage() {
   }
 
   async function handleRenameProject(project: Project) {
-    const nextName = window.prompt("Nuevo nombre del proyecto:", project.name)?.trim();
+    const raw = await prompt({
+      title: "Renombrar proyecto",
+      message: "Ingresá el nuevo nombre del proyecto:",
+      defaultValue: project.name,
+      confirmLabel: "Guardar",
+    });
+    const nextName = raw?.trim();
     if (!nextName || nextName === project.name) return;
     setError(null);
     try {
@@ -523,7 +566,13 @@ export default function WorkspacePage() {
 
   async function handleRenameConversation(conv: Conversation) {
     if (!activeProject) return;
-    const nextTitle = window.prompt("Nuevo nombre de la conversación:", conv.title)?.trim();
+    const raw = await prompt({
+      title: "Renombrar conversación",
+      message: "Ingresá el nuevo nombre de la conversación:",
+      defaultValue: conv.title,
+      confirmLabel: "Guardar",
+    });
+    const nextTitle = raw?.trim();
     if (!nextTitle || nextTitle === conv.title) return;
     setError(null);
     try {
@@ -539,7 +588,13 @@ export default function WorkspacePage() {
 
   async function handleRenameAgent(agent: AgentProfile) {
     if (!activeProject) return;
-    const nextName = window.prompt("Nuevo nombre del agente:", agent.name)?.trim();
+    const raw = await prompt({
+      title: "Renombrar agente",
+      message: `Ingresá el nuevo nombre para @${agent.slug}:`,
+      defaultValue: agent.name,
+      confirmLabel: "Guardar",
+    });
+    const nextName = raw?.trim();
     if (!nextName || nextName === agent.name) return;
     setError(null);
     try {
@@ -665,20 +720,59 @@ export default function WorkspacePage() {
 
         {activeProject && (
           <section className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-muted">
                 Conversaciones ({conversations.length})
               </h2>
-              {agents.length >= 2 && (
-                <button
-                  type="button"
-                  onClick={() => setShowGroupForm((v) => !v)}
-                  className="text-xs font-medium text-accent hover:underline cursor-pointer"
-                >
-                  {showGroupForm ? "Cerrar" : "+ Sala grupal"}
-                </button>
+              {agents.length >= 1 && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDirectForm((v) => !v);
+                      setShowGroupForm(false);
+                    }}
+                    className="text-xs font-medium text-accent hover:underline cursor-pointer"
+                  >
+                    {showDirectForm ? "Cerrar" : "+ Chat 1:1"}
+                  </button>
+                  {agents.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGroupForm((v) => !v);
+                        setShowDirectForm(false);
+                      }}
+                      className="text-xs font-medium text-accent hover:underline cursor-pointer"
+                    >
+                      {showGroupForm ? "Cerrar" : "+ Sala grupal"}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
+
+            {showDirectForm && (
+              <div className="rounded-xl border border-border-subtle bg-elevated p-3 space-y-2">
+                <p className="text-xs text-muted">Elegí un agente para iniciar chat 1:1:</p>
+                <div className="space-y-1">
+                  {agents.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => {
+                        setShowDirectForm(false);
+                        void handleCreateDirectConversation(a);
+                      }}
+                      className="w-full text-left rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-xs text-foreground hover:bg-indigo-50 dark:hover:bg-canvas transition-colors cursor-pointer flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate font-medium">{a.name}</span>
+                      <span className="font-mono text-muted shrink-0">@{a.slug}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {showGroupForm && (
               <form
@@ -895,6 +989,15 @@ export default function WorkspacePage() {
                     >
                       {a.observable_status}
                     </span>
+                    <button
+                      type="button"
+                      aria-label={`Nuevo chat 1:1 con ${a.name}`}
+                      title="Nuevo chat 1:1"
+                      onClick={() => void handleCreateDirectConversation(a)}
+                      className="rounded-lg p-1.5 text-muted hover:text-accent hover:bg-indigo-50 dark:hover:bg-elevated transition-colors cursor-pointer"
+                    >
+                      <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
                     <button
                       type="button"
                       aria-label={`Renombrar agente ${a.name}`}

@@ -2,6 +2,7 @@
 
 import { Brain, Cpu, KeyRound, RefreshCw, Server, Shield, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { useDialog } from "@/components/ThemedDialog";
 import {
   AgentMemoryItem,
   AgentProfile,
@@ -33,6 +34,7 @@ export function SettingsPanel({
   onRefreshAgents,
   onError,
 }: SettingsPanelProps) {
+  const { confirm } = useDialog();
   const [secrets, setSecrets] = useState<SecretItem[]>([]);
   const [providers, setProviders] = useState<ProviderItem[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerItem[]>([]);
@@ -196,7 +198,13 @@ export function SettingsPanel({
   );
 
   async function handleDeleteSecret(secret: SecretItem) {
-    if (!window.confirm(`¿Eliminar el secreto "${secret.name}"?`)) return;
+    const ok = await confirm({
+      title: "Eliminar secreto",
+      message: `¿Eliminar el secreto "${secret.name}"?`,
+      confirmLabel: "Eliminar",
+      destructive: true,
+    });
+    if (!ok) return;
     onError(null);
     try {
       await apiFetch(`/api/v1/projects/${projectId}/secrets/${secret.id}`, {
@@ -209,7 +217,13 @@ export function SettingsPanel({
   }
 
   async function handleDeleteProvider(provider: ProviderItem) {
-    if (!window.confirm(`¿Eliminar el proveedor "${provider.name}"?`)) return;
+    const ok = await confirm({
+      title: "Eliminar proveedor",
+      message: `¿Eliminar el proveedor "${provider.name}"?`,
+      confirmLabel: "Eliminar",
+      destructive: true,
+    });
+    if (!ok) return;
     onError(null);
     try {
       await apiFetch(`/api/v1/projects/${projectId}/providers/${provider.id}`, {
@@ -222,8 +236,13 @@ export function SettingsPanel({
   }
 
   async function handleDeleteMcp(server: McpServerItem) {
-    if (!window.confirm(`¿Eliminar el servidor MCP "mcp:${server.name}"?`)) return;
-    onError(null);
+    const ok = await confirm({
+      title: "Eliminar servidor MCP",
+      message: `¿Eliminar el servidor MCP "mcp:${server.name}"?`,
+      confirmLabel: "Eliminar",
+      destructive: true,
+    });
+    if (!ok) return;
     try {
       await apiFetch(`/api/v1/projects/${projectId}/mcp-servers/${server.id}`, {
         method: "DELETE",

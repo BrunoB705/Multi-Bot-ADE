@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
+import { ThemedDialogProvider } from "@/components/ThemedDialog";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import "./globals.css";
 
@@ -37,7 +38,9 @@ export default function RootLayout({
       className={`${inter.variable} ${jetbrainsMono.variable}`}
     >
       <body className="min-h-screen bg-canvas text-foreground antialiased">
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          <ThemedDialogProvider>{children}</ThemedDialogProvider>
+        </ThemeProvider>
       </body>
     </html>
   );
