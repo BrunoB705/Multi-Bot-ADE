@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="es" data-style="soft-ui">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Multi-Bot ADE · Comparativa Dark Sobrio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    /* 1. Soft UI Evolution (Dark) */
+    [data-style="soft-ui"] {
+      --bg-canvas: #16181d;
+      --bg-surface: #1d2026;
+      --bg-elevated: #242830;
+      --bg-input: #14161b;
+      --border: #2e333d;
+      --text-primary: #e4e6eb;
+      --text-secondary: #b8bec9;
+      --text-muted: #8b92a0;
+      --accent: #6366f1;
+      --accent-fg: #ffffff;
+      --user-bubble: #252b3b;
+      --user-border: #37415c;
+      --radius: 14px;
+      --shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+      --agent-1: #818cf8;
+      --agent-2: #34d399;
+      --agent-3: #f472b6;
+    }
+
+    /* 2. AI-Native UI (Dark) */
+    [data-style="ai-native-dark"] {
+      --bg-canvas: #121418;
+      --bg-surface: #181b21;
+      --bg-elevated: #20242c;
+      --bg-input: #121418;
+      --border: #2a2f3a;
+      --text-primary: #e5e7eb;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #818cf8;
+      --accent-fg: #0f172a;
+      --user-bubble: #1e2538;
+      --user-border: #334155;
+      --radius: 16px;
+      --shadow: none;
+      --agent-1: #93c5fd;
+      --agent-2: #6ee7b7;
+      --agent-3: #f9a8d4;
+    }
+
+    /* 3. Minimalism & Swiss Style (Dark) */
+    [data-style="swiss-dark"] {
+      --bg-canvas: #111111;
+      --bg-surface: #161616;
+      --bg-elevated: #1c1c1c;
+      --bg-input: #111111;
+      --border: #2c2c2c;
+      --text-primary: #ebebeb;
+      --text-secondary: #b5b5b5;
+      --text-muted: #7e7e7e;
+      --accent: #d4d4d8;
+      --accent-fg: #111111;
+      --user-bubble: #1f1f1f;
+      --user-border: #3a3a3a;
+      --radius: 4px;
+      --shadow: none;
+      --agent-1: #a5b4fc;
+      --agent-2: #86efac;
+      --agent-3: #fda4af;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      font-family: "Inter", system-ui, -apple-system, sans-serif;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 24px 16px;
+      gap: 18px;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    .switcher-bar {
+      width: 100%;
+      max-width: 1060px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-radius: var(--radius);
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+    }
+
+    .switcher-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .switcher-btns {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .style-btn {
+      padding: 8px 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .style-btn.active {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+
+    .shell {
+      width: 100%;
+      max-width: 1060px;
+      min-height: 580px;
+      border-radius: var(--radius);
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      display: grid;
+      grid-template-columns: 260px 1fr;
+      overflow: hidden;
+    }
+
+    @media (max-width: 800px) {
+      .shell { grid-template-columns: 1fr; }
+    }
+
+    .sidebar {
+      border-right: 1px solid var(--border);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .brand {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .section-label {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+    }
+
+    .list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+
+    .proj-item {
+      padding: 8px 10px;
+      border-radius: var(--radius);
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      border: 1px solid transparent;
+    }
+
+    .proj-item.active {
+      background: var(--bg-elevated);
+      border-color: var(--border);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .agent-card {
+      padding: 9px 11px;
+      border-radius: var(--radius);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .agent-name { font-size: 12px; font-weight: 600; }
+    .agent-slug { font-family: "JetBrains Mono", monospace; font-size: 11px; }
+
+    .status {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    .main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .topbar {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+
+    .tab {
+      padding: 7px 12px;
+      border-radius: var(--radius);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      border: 1px solid transparent;
+      background: transparent;
+    }
+
+    .tab.active {
+      background: var(--accent);
+      color: var(--accent-fg);
+      font-weight: 600;
+    }
+
+    .chat {
+      flex: 1;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: var(--bg-canvas);
+    }
+
+    .bubble {
+      max-width: 78%;
+      padding: 12px 14px;
+      border-radius: var(--radius);
+      font-size: 13.5px;
+      line-height: 1.55;
+      border: 1px solid var(--border);
+    }
+
+    .bubble-user {
+      align-self: flex-end;
+      background: var(--user-bubble);
+      border-color: var(--user-border);
+    }
+
+    .bubble-agent {
+      align-self: flex-start;
+      background: var(--bg-surface);
+    }
+
+    .composer {
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-surface);
+      display: flex;
+      gap: 8px;
+    }
+
+    .input {
+      flex: 1;
+      height: 44px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      padding: 0 14px;
+      color: var(--text-primary);
+      font-size: 13px;
+      outline: none;
+    }
+
+    .send {
+      height: 44px;
+      padding: 0 18px;
+      border-radius: var(--radius);
+      border: none;
+      background: var(--accent);
+      color: var(--accent-fg);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="switcher-bar">
+    <span class="switcher-title">Comparativa Dark Sobrio (0% neón · 0% blur)</span>
+    <div class="switcher-btns">
+      <button type="button" class="style-btn active" onclick="setStyle('soft-ui', this)">1. Soft UI Evolution (Dark)</button>
+      <button type="button" class="style-btn" onclick="setStyle('ai-native-dark', this)">2. AI-Native UI (Dark)</button>
+      <button type="button" class="style-btn" onclick="setStyle('swiss-dark', this)">3. Minimalism & Swiss (Dark)</button>
+    </div>
+  </div>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">Multi-Bot ADE</div>
+
+      <div>
+        <div class="section-label">Proyectos</div>
+        <ul class="list">
+          <li class="proj-item active">Core Platform</li>
+          <li class="proj-item">Ops Automation</li>
+        </ul>
+      </div>
+
+      <div>
+        <div class="section-label">Agentes (3)</div>
+        <ul class="list">
+          <li class="agent-card" style="border-left: 3px solid var(--agent-1);">
+            <div>
+              <div class="agent-name">Investigador</div>
+              <div class="agent-slug" style="color: var(--agent-1);">@investigador</div>
+            </div>
+            <span class="status">idle</span>
+          </li>
+          <li class="agent-card" style="border-left: 3px solid var(--agent-2);">
+            <div>
+              <div class="agent-name">Coder</div>
+              <div class="agent-slug" style="color: var(--agent-2);">@coder</div>
+            </div>
+            <span class="status">working</span>
+          </li>
+          <li class="agent-card" style="border-left: 3px solid var(--agent-3);">
+            <div>
+              <div class="agent-name">Reviewer</div>
+              <div class="agent-slug" style="color: var(--agent-3);">@reviewer</div>
+            </div>
+            <span class="status">idle</span>
+          </li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <div class="tabs">
+          <button type="button" class="tab active">Chat</button>
+          <button type="button" class="tab">Pending & Tasks (1)</button>
+          <button type="button" class="tab">Board (2)</button>
+          <button type="button" class="tab">Activity & Metrics</button>
+          <button type="button" class="tab">Settings</button>
+        </div>
+        <span style="font-size:12px; color:var(--text-muted);">Proyecto: <strong style="color:var(--text-primary);">Core Platform</strong></span>
+      </div>
+
+      <div class="chat">
+        <div class="bubble bubble-user">
+          @investigador revisá el log de errores de hoy y @coder proponé el fix si hace falta.
+        </div>
+
+        <div class="bubble bubble-agent" style="border-left: 3px solid var(--agent-1);">
+          <div class="agent-slug" style="color: var(--agent-1); margin-bottom:4px;">Investigador (@investigador)</div>
+          Encontré un timeout intermitente en el worker al consultar el proveedor local. Ya dejé el detalle en Board.
+        </div>
+
+        <div class="bubble bubble-agent" style="border-left: 3px solid var(--agent-2);">
+          <div class="agent-slug" style="color: var(--agent-2); margin-bottom:4px;">Coder (@coder)</div>
+          Listo, subí el timeout a 30s y agregué reintento con backoff. Queda esperando tu aprobación.
+        </div>
+
+        <div class="bubble bubble-agent" style="border-left: 3px solid var(--agent-3);">
+          <div class="agent-slug" style="color: var(--agent-3); margin-bottom:4px;">Reviewer (@reviewer)</div>
+          Tests unitarios y de integración en verde. Sin cambios fuera de alcance.
+        </div>
+      </div>
+
+      <form class="composer" onsubmit="event.preventDefault();">
+        <input class="input" type="text" placeholder="Escribí @slug para dirigir el turno..." />
+        <button type="submit" class="send">Enviar</button>
+      </form>
+    </main>
+  </div>
+
+  <script>
+    function setStyle(name, btn) {
+      document.documentElement.setAttribute('data-style', name);
+      document.querySelectorAll('.style-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+    }
+  </script>
+</body>
+</html>
