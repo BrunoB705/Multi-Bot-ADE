@@ -58,10 +58,10 @@ class Settings(BaseSettings):
     agent_chat_similarity_threshold: float = 0.85
     turn_director_timeout_seconds: float = 12.0
     turn_director_history_window: int = 10
-    turn_director_max_output_tokens: int = 180
-    # Techos de tokens de salida para controlar costos sin cortar contexto útil
-    default_max_output_tokens: int = 1200
-    agent_chat_max_output_tokens: int = 650
+    turn_director_max_output_tokens: int = 800
+    # Techos de tokens de salida (incluyen tokens de razonamiento en modelos thinking)
+    default_max_output_tokens: int = 4096
+    agent_chat_max_output_tokens: int = 2500
     # Techo de tools de riesgo medio (board.post_note, task.request_human_input,
     # orchestrator.delegate_task) por corrida; el contrato exige cuota para ese nivel.
     max_medium_tool_calls_per_run: int = 10

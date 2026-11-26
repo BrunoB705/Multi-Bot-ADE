@@ -438,6 +438,9 @@ class AgentRuntime:
                         f"Compañeros presentes en esta sala:\n{peers_lines}\n"
                         "- Conversá como en un canal de equipo real (estilo Slack): mensajes "
                         "breves, directos y naturales; evitá monólogos largos al coordinar.\n"
+                        "- Toda la coordinación con tus compañeros ocurre AQUÍ en el chat de "
+                        "forma visible y autónoma: hablales directo en tu mensaje en vez de "
+                        "delegar tareas por detrás.\n"
                         "- Reaccioná a lo que dijo tu compañero, hacé preguntas puntuales, "
                         "pasale partes concretas a quien corresponda, debatí o pedí revisión.\n"
                         "- Si te dirigís a un compañero específico, mencioná su `@slug` para "
@@ -2011,6 +2014,20 @@ class AgentRuntime:
         ).scalars().all()
         exposed_tools = self._tool_gateway.list_tools_for_permissions(list(perms))
         if run.conversation_id and run.trigger_type != RunTriggerType.DELEGATION.value:
+            run_conv = await session.get(Conversation, run.conversation_id)
+            if (
+                run_conv is not None
+                and run_conv.type == ConversationType.GROUP.value
+                and run_conv.allow_agent_to_agent
+            ):
+                # En salas con diálogo fluido activo, toda la comunicación entre agentes
+                # ocurre visiblemente en el chat (no mediante delegaciones ocultas).
+                exposed_tools = [
+                    t
+                    for t in exposed_tools
+                    if t.get("function", {}).get("name") != "orchestrator.delegate_task"
+                ]
+
             invite_denied = any(
                 p.tool_name == "conversation"
                 and p.action_name == "invite_agent"
@@ -2444,11 +2461,30 @@ class AgentRuntime:
 
             if not response.tool_calls:
                 final_text = response.content.strip()
+                if not final_text and run.step_count < agent.max_steps:
+                    # Algunos modelos con razonamiento agotan tokens pensando y devuelven
+                    # content vacío; pedimos una respuesta visible breve antes de cerrar.
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Respondé ahora con un mensaje breve y concreto en el chat "
+                                "para tus compañeros (sin respuesta vacía)."
+                            ),
+                        }
+                    )
+                    run.checkpoint_json = {"messages": messages}
+                    await session.commit()
+                    continue
                 run.result_text = final_text
                 run.status = RunStatus.COMPLETED.value
                 run.finished_at = utcnow()
                 result_msg: Message | None = None
-                if run.conversation_id and run.trigger_type != RunTriggerType.DELEGATION.value:
+                if (
+                    final_text
+                    and run.conversation_id
+                    and run.trigger_type != RunTriggerType.DELEGATION.value
+                ):
                     result_msg = Message(
                         conversation_id=run.conversation_id,
                         sender_type=MessageSenderType.AGENT.value,
