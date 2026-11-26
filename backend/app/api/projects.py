@@ -25,6 +25,8 @@ class ProjectUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=160)
     description: str | None = None
     status: str | None = None
+    turn_director_provider_connection_id: str | None = None
+    turn_director_model_id: str | None = Field(default=None, max_length=160)
 
 
 class ProjectOut(BaseModel):
@@ -32,6 +34,8 @@ class ProjectOut(BaseModel):
     name: str
     description: str
     status: str
+    turn_director_provider_connection_id: str | None = None
+    turn_director_model_id: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -138,6 +142,19 @@ async def update_project(
         project.description = payload.description.strip()
     if payload.status is not None:
         project.status = payload.status
+    if "turn_director_provider_connection_id" in payload.model_fields_set:
+        prov_id = (payload.turn_director_provider_connection_id or "").strip() or None
+        if prov_id is not None:
+            provider = await session.get(ProviderConnection, prov_id)
+            if provider is None or provider.project_id != project.id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="El proveedor del Director de Turnos no pertenece a este proyecto",
+                )
+        project.turn_director_provider_connection_id = prov_id
+    if "turn_director_model_id" in payload.model_fields_set:
+        model_id = (payload.turn_director_model_id or "").strip() or None
+        project.turn_director_model_id = model_id
     await session.commit()
     await session.refresh(project)
     return ProjectOut.model_validate(project, from_attributes=True)

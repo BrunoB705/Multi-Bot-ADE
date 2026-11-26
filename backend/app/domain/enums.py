@@ -51,6 +51,8 @@ class RunStatus(StrEnum):
 class RunTriggerType(StrEnum):
     USER_MESSAGE = "user_message"
     MENTION = "mention"
+    AGENT_MENTION = "agent_mention"
+    AGENT_DIRECTOR = "agent_director"
     DELEGATION = "delegation"
     MANUAL_TASK = "manual_task"
     SCHEDULED_ROUTINE = "scheduled_routine"

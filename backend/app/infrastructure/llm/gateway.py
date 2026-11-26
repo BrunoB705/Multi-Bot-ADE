@@ -66,6 +66,7 @@ class OpenAICompatibleAdapter:
         tools: list[dict[str, Any]] | None = None,
         timeout_seconds: float = 60.0,
         extra_headers: dict[str, str] | None = None,
+        max_tokens: int | None = None,
     ) -> ModelResponse:
         kwargs: dict[str, Any] = {
             "model": model_id,
@@ -76,6 +77,8 @@ class OpenAICompatibleAdapter:
             kwargs["tools"] = tools
         if extra_headers:
             kwargs["extra_headers"] = extra_headers
+        if max_tokens is not None and max_tokens > 0:
+            kwargs["max_tokens"] = max_tokens
 
         try:
             completion = await self._client.chat.completions.create(**kwargs)

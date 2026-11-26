@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_app_settings, get_current_user, get_db_session
 from app.api.projects import get_owned_project
 from app.core.config import Settings
+from app.core.security import generate_uuidv7
 from app.domain.enums import (
     ConversationType,
     MessageSenderType,
@@ -18,6 +19,7 @@ from app.domain.enums import (
     ParticipantType,
     RunStatus,
 )
+from app.infrastructure.db.base import utcnow
 from app.infrastructure.db.models import (
     AgentProfile,
     AgentRun,
@@ -39,6 +41,8 @@ class ConversationCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     agent_ids: list[str] = Field(min_length=1)
     coordinator_agent_id: str | None = None
+    allow_agent_to_agent: bool = False
+    max_agent_hops: int = Field(default=16, ge=2, le=30)
 
 
 class ConversationOut(BaseModel):
@@ -47,6 +51,8 @@ class ConversationOut(BaseModel):
     type: str
     title: str
     coordinator_agent_id: str | None
+    allow_agent_to_agent: bool = False
+    max_agent_hops: int = 16
     participant_agent_ids: list[str] = Field(default_factory=list)
     summary_text: str | None = None
     summary_through_message_id: str | None = None
@@ -102,6 +108,8 @@ async def _serialize_conversation(
         type=conv.type,
         title=conv.title,
         coordinator_agent_id=conv.coordinator_agent_id,
+        allow_agent_to_agent=conv.allow_agent_to_agent,
+        max_agent_hops=conv.max_agent_hops,
         participant_agent_ids=agent_ids,
         summary_text=conv.summary_text,
         summary_through_message_id=conv.summary_through_message_id,
@@ -123,6 +131,11 @@ async def create_conversation(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Una conversación grupal requiere al menos 2 agentes",
+        )
+    if payload.type != ConversationType.GROUP and payload.allow_agent_to_agent:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El diálogo entre agentes solo está disponible en salas grupales",
         )
     if payload.coordinator_agent_id and payload.coordinator_agent_id not in unique_agent_ids:
         raise HTTPException(
@@ -150,6 +163,8 @@ async def create_conversation(
         type=payload.type.value,
         title=payload.title.strip(),
         coordinator_agent_id=payload.coordinator_agent_id,
+        allow_agent_to_agent=payload.allow_agent_to_agent,
+        max_agent_hops=payload.max_agent_hops,
     )
     session.add(conv)
     await session.flush()
@@ -192,11 +207,54 @@ async def list_conversations(
 
 
 class ConversationUpdate(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    allow_agent_to_agent: bool | None = None
+    max_agent_hops: int | None = Field(default=None, ge=2, le=30)
 
 
 class ConversationParticipantsAdd(BaseModel):
     agent_ids: list[str] = Field(min_length=1)
+
+
+class StopChainOut(BaseModel):
+    conversation_id: str
+    cancelled_run_ids: list[str]
+
+
+async def _cancel_active_conversation_runs(
+    session: AsyncSession,
+    *,
+    project_id: str,
+    conversation_id: str,
+    reason: str,
+) -> list[str]:
+    """Cancela corridas activas o encoladas de una conversación (interrupción o freno)."""
+    active_runs = (
+        await session.execute(
+            select(AgentRun).where(
+                AgentRun.conversation_id == conversation_id,
+                AgentRun.status.in_((RunStatus.QUEUED.value, RunStatus.RUNNING.value)),
+            )
+        )
+    ).scalars().all()
+
+    now = utcnow()
+    cancelled_ids: list[str] = []
+    for run in active_runs:
+        run.cancel_requested_at = run.cancel_requested_at or now
+        if run.status == RunStatus.QUEUED.value:
+            run.status = RunStatus.CANCELLED.value
+            run.finished_at = now
+        session.add(
+            ExecutionEvent(
+                project_id=project_id,
+                run_id=run.id,
+                event_type="run_cancelled",
+                payload_json={"reason": reason, "conversation_id": conversation_id},
+            )
+        )
+        cancelled_ids.append(run.id)
+    return cancelled_ids
 
 
 @router.patch("/{conversation_id}", response_model=ConversationOut)
@@ -213,10 +271,71 @@ async def update_conversation(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
         )
-    conv.title = payload.title.strip()
+    if payload.allow_agent_to_agent is True and conv.type != ConversationType.GROUP.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El diálogo entre agentes solo está disponible en salas grupales",
+        )
+    if payload.title is not None:
+        conv.title = payload.title.strip()
+    if payload.allow_agent_to_agent is not None:
+        conv.allow_agent_to_agent = payload.allow_agent_to_agent
+    if payload.max_agent_hops is not None:
+        conv.max_agent_hops = payload.max_agent_hops
     await session.commit()
     await session.refresh(conv)
     return await _serialize_conversation(session, conv)
+
+
+@router.post("/{conversation_id}/stop-chain", response_model=StopChainOut)
+async def stop_conversation_chain(
+    project_id: str,
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> StopChainOut:
+    """Detiene inmediatamente una charla activa entre agentes en la conversación."""
+    await get_owned_project(project_id, current_user, session)
+    conv = await session.get(Conversation, conversation_id)
+    if not conv or conv.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
+        )
+
+    cancelled_ids = await _cancel_active_conversation_runs(
+        session,
+        project_id=project_id,
+        conversation_id=conversation_id,
+        reason="user_stopped_chain",
+    )
+    if cancelled_ids:
+        session.add(
+            Message(
+                conversation_id=conversation_id,
+                sender_type=MessageSenderType.SYSTEM.value,
+                sender_id=None,
+                message_type=MessageType.CHAT.value,
+                content="Charla entre agentes detenida por el usuario.",
+                metadata_json={
+                    "system_notice": "agent_chain_stopped",
+                    "cancelled_run_ids": cancelled_ids,
+                },
+            )
+        )
+        session.add(
+            ExecutionEvent(
+                project_id=project_id,
+                run_id=cancelled_ids[0],
+                event_type="agent_chain_stopped",
+                payload_json={
+                    "conversation_id": conversation_id,
+                    "cancelled_run_ids": cancelled_ids,
+                },
+            )
+        )
+        await session.commit()
+
+    return StopChainOut(conversation_id=conversation_id, cancelled_run_ids=cancelled_ids)
 
 
 @router.post("/{conversation_id}/participants", response_model=ConversationOut)
@@ -374,6 +493,16 @@ async def post_message(
         max_mentions_per_message=settings.max_mentions_per_message,
     )
 
+    # Interrupción limpia: si había una charla activa entre agentes en esta sala, se frena
+    # para que los agentes atiendan el nuevo mensaje del usuario.
+    await _cancel_active_conversation_runs(
+        session,
+        project_id=project_id,
+        conversation_id=conversation_id,
+        reason="user_interrupted_chain",
+    )
+
+    turn_correlation_id = generate_uuidv7()
     msg = Message(
         conversation_id=conversation_id,
         sender_type=MessageSenderType.USER.value,
@@ -381,6 +510,7 @@ async def post_message(
         message_type=MessageType.CHAT.value,
         content=payload.content.strip(),
         metadata_json={
+            "correlation_id": turn_correlation_id,
             "routing_reason": routing.routing_reason,
             "mentioned_slugs": routing.mentioned_slugs,
             "ignored_mentions": routing.ignored_mentions,
@@ -398,6 +528,7 @@ async def post_message(
             project_id=project_id,
             agent_id=agent.id,
             conversation_id=conversation_id,
+            correlation_id=turn_correlation_id,
             status=RunStatus.QUEUED.value,
             trigger_type=routing.trigger_type.value,
             input_json={"message_id": msg.id, "routing_reason": routing.routing_reason},

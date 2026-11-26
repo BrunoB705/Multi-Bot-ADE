@@ -11,6 +11,7 @@ import {
   apiFetch,
   DiscoveredMcpTool,
   McpServerItem,
+  Project,
   ProviderItem,
   ProviderModelItem,
   SecretItem,
@@ -20,9 +21,11 @@ import {
 
 interface SettingsPanelProps {
   projectId: string;
+  project?: Project | null;
   agents: AgentProfile[];
   agentPresets?: AgentPresetItem[];
   onRefreshAgents: () => Promise<void>;
+  onProjectUpdated?: (updated: Project) => void;
   onError: (msg: string | null) => void;
 }
 
@@ -33,9 +36,11 @@ const selectClass =
 
 export function SettingsPanel({
   projectId,
+  project = null,
   agents,
   agentPresets = [],
   onRefreshAgents,
+  onProjectUpdated,
   onError,
 }: SettingsPanelProps) {
   const { confirm } = useDialog();
@@ -84,6 +89,77 @@ export function SettingsPanel({
   const [editAgentPermissions, setEditAgentPermissions] = useState<ToolPermissionItem[]>([]);
   const [memKey, setMemKey] = useState("");
   const [memContent, setMemContent] = useState("");
+
+  const [directorProviderId, setDirectorProviderId] = useState(
+    project?.turn_director_provider_connection_id || ""
+  );
+  const [directorModelId, setDirectorModelId] = useState(
+    project?.turn_director_model_id || ""
+  );
+  const [directorModels, setDirectorModels] = useState<ProviderModelItem[]>([]);
+  const [loadingDirectorModels, setLoadingDirectorModels] = useState(false);
+  const [savingDirector, setSavingDirector] = useState(false);
+  const [directorSavedMsg, setDirectorSavedMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDirectorProviderId(project?.turn_director_provider_connection_id || "");
+    setDirectorModelId(project?.turn_director_model_id || "");
+  }, [project?.id, project?.turn_director_provider_connection_id, project?.turn_director_model_id]);
+
+  const loadDirectorProviderModels = useCallback(
+    async (providerId: string) => {
+      if (!providerId) {
+        setDirectorModels([]);
+        return;
+      }
+      setLoadingDirectorModels(true);
+      try {
+        const list = await apiFetch<ProviderModelItem[]>(
+          `/api/v1/projects/${projectId}/providers/${providerId}/models`
+        );
+        setDirectorModels(list);
+      } catch {
+        setDirectorModels([]);
+      } finally {
+        setLoadingDirectorModels(false);
+      }
+    },
+    [projectId]
+  );
+
+  useEffect(() => {
+    void loadDirectorProviderModels(directorProviderId);
+  }, [directorProviderId, loadDirectorProviderModels]);
+
+  async function handleSaveTurnDirector(e: FormEvent) {
+    e.preventDefault();
+    onError(null);
+    setDirectorSavedMsg(null);
+    setSavingDirector(true);
+    try {
+      const updated = await apiFetch<Project>(`/api/v1/projects/${projectId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          turn_director_provider_connection_id: directorProviderId || null,
+          turn_director_model_id: directorModelId.trim() || null,
+        }),
+      });
+      onProjectUpdated?.(updated);
+      setDirectorSavedMsg(
+        updated.turn_director_model_id
+          ? `Director configurado con ${updated.turn_director_model_id}`
+          : "Director en modo automático (usa el modelo del agente activo)"
+      );
+    } catch (err) {
+      onError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo guardar la configuración del Director de turnos"
+      );
+    } finally {
+      setSavingDirector(false);
+    }
+  }
 
   const loadSettings = useCallback(async () => {
     try {
@@ -1066,6 +1142,78 @@ export function SettingsPanel({
             </ul>
           </div>
         )}
+      </section>
+
+      <section className="rounded-2xl border border-border-subtle bg-surface p-5 space-y-3 shadow-xs">
+        <div className="flex items-center gap-2">
+          <Cpu className="h-4 w-4 text-accent" aria-hidden="true" />
+          <h3 className="text-sm font-semibold text-foreground">
+            Director de turnos (Diálogo fluido entre agentes)
+          </h3>
+        </div>
+        <p className="text-xs text-muted">
+          Elegí un modelo rápido y económico para decidir qué compañero sigue hablando cuando los
+          agentes conversan de forma natural sin arrobarse explícitamente. Si lo dejás vacío, usa el
+          modelo del último agente que habló.
+        </p>
+        <form onSubmit={handleSaveTurnDirector} className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label className="block text-[11px] font-medium text-secondary">
+              Proveedor del Director
+            </label>
+            <select
+              aria-label="Proveedor del Director de turnos"
+              value={directorProviderId}
+              onChange={(e) => setDirectorProviderId(e.target.value)}
+              className={selectClass}
+            >
+              <option value="">Automático (mismo proveedor del agente)</option>
+              {providers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.provider_type})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-[11px] font-medium text-secondary">
+              Modelo rápido del Director
+            </label>
+            <input
+              aria-label="Modelo del Director de turnos"
+              list="turn-director-models"
+              value={directorModelId}
+              onChange={(e) => setDirectorModelId(e.target.value)}
+              placeholder={
+                loadingDirectorModels
+                  ? "Cargando modelos..."
+                  : "Ej: gemini-2.5-flash-lite, gpt-4o-mini..."
+              }
+              className={inputClass}
+            />
+            <datalist id="turn-director-models">
+              {directorModels.map((m) => (
+                <option key={m.id} value={m.id} />
+              ))}
+            </datalist>
+          </div>
+
+          <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={savingDirector}
+              className="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              {savingDirector ? "Guardando..." : "Guardar Director de turnos"}
+            </button>
+            {directorSavedMsg && (
+              <span className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+                {directorSavedMsg}
+              </span>
+            )}
+          </div>
+        </form>
       </section>
     </div>
   );

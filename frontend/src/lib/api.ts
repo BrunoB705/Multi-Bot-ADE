@@ -9,6 +9,8 @@ export interface Project {
   name: string;
   description: string;
   status: string;
+  turn_director_provider_connection_id?: string | null;
+  turn_director_model_id?: string | null;
 }
 
 export interface AgentProfile {
@@ -72,6 +74,8 @@ export interface Conversation {
   type: string;
   title: string;
   coordinator_agent_id: string | null;
+  allow_agent_to_agent?: boolean;
+  max_agent_hops?: number;
   participant_agent_ids: string[];
   summary_text?: string | null;
   summary_through_message_id?: string | null;
@@ -129,6 +133,7 @@ export interface BoardNoteItem {
 export interface ActivityRunSummary {
   id: string;
   agent_id: string;
+  conversation_id?: string | null;
   parent_run_id: string | null;
   depth: number;
   status: string;

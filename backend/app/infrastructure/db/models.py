@@ -60,6 +60,10 @@ class Project(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    turn_director_provider_connection_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True
+    )
+    turn_director_model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
 
 
 class SecretCredential(Base, TimestampMixin):
@@ -153,6 +157,8 @@ class Conversation(Base, TimestampMixin):
     coordinator_agent_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("agent_profiles.id", ondelete="SET NULL"), nullable=True
     )
+    allow_agent_to_agent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    max_agent_hops: Mapped[int] = mapped_column(Integer, default=16, nullable=False)
     summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary_through_message_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 

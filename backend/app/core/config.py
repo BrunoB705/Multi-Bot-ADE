@@ -51,6 +51,17 @@ class Settings(BaseSettings):
     max_delegation_depth: int = 2
     max_mentions_per_message: int = 3
     max_runs_per_turn: int = 5
+    # Diálogo fluido entre agentes (Enfoque híbrido: @mención directa + Turn Director liviano)
+    default_max_agent_hops: int = 16
+    max_agent_hops_hard_limit: int = 30
+    max_agent_mentions_per_agent_message: int = 1
+    agent_chat_similarity_threshold: float = 0.85
+    turn_director_timeout_seconds: float = 12.0
+    turn_director_history_window: int = 10
+    turn_director_max_output_tokens: int = 180
+    # Techos de tokens de salida para controlar costos sin cortar contexto útil
+    default_max_output_tokens: int = 1200
+    agent_chat_max_output_tokens: int = 650
     # Techo de tools de riesgo medio (board.post_note, task.request_human_input,
     # orchestrator.delegate_task) por corrida; el contrato exige cuota para ese nivel.
     max_medium_tool_calls_per_run: int = 10
@@ -58,9 +69,10 @@ class Settings(BaseSettings):
     approval_ttl_seconds: int = 3600
 
     # Continuidad de conversación y memoria controlada por agente
-    conversation_recent_messages_limit: int = 30
-    conversation_summary_batch_size: int = 10
+    conversation_recent_messages_limit: int = 12
+    conversation_summary_batch_size: int = 6
     conversation_summary_max_chars: int = 2500
+    conversation_history_max_chars: int = 12000
     agent_memory_max_chars: int = 4000
     agent_memory_max_pending_proposals: int = 20
 

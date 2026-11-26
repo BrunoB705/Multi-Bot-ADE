@@ -246,6 +246,34 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
             handler=_runtime_internal_placeholder,
         ),
         ToolSpec(
+            tool_name="conversation",
+            action_name="invite_agent",
+            description=(
+                "Solicita autorización al usuario para sumar a otro agente del proyecto "
+                "a la conversación actual (1:1 o grupal) y conversar directamente con él."
+            ),
+            risk_level=RiskLevel.HIGH,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "agent_slug": {
+                        "type": "string",
+                        "description": "Slug del agente del proyecto que querés sumar.",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Motivo breve para el usuario de por qué conviene sumarlo.",
+                    },
+                    "handoff_message": {
+                        "type": "string",
+                        "description": "Consulta o contexto inicial opcional para ese compañero.",
+                    },
+                },
+                "required": ["agent_slug", "reason"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
             tool_name="task",
             action_name="request_human_input",
             description=(
@@ -692,6 +720,12 @@ class ToolGateway:
             }
             for spec in self._registry.values()
         ]
+
+    def get_openai_tool(self, full_name: str) -> dict[str, Any] | None:
+        spec = self._registry.get(full_name)
+        if spec is None or spec.risk_level == RiskLevel.CRITICAL:
+            return None
+        return spec.to_openai_tool()
 
     def list_tools_for_permissions(self, permissions: list[ToolPermission]) -> list[dict[str, Any]]:
         allowed_keys = {

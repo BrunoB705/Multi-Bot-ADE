@@ -8,6 +8,7 @@ from app.infrastructure.llm.gateway import (
     DeterministicMockAdapter,
     ModelGateway,
     ModelGatewayError,
+    OpenAICompatibleAdapter,
 )
 
 
@@ -110,25 +111,37 @@ async def compact_conversation_history(
     parts.append("Mensajes a compactar:\n" + "\n".join(transcript_lines))
     prompt = "\n\n".join(parts)
 
+    compact_messages = [
+        {
+            "role": "system",
+            "content": (
+                "Compactá el historial previo de la conversación en un resumen factual "
+                f"y conciso en español (máximo {max_chars} caracteres). Conservá "
+                "decisiones tomadas, restricciones, nombres clave y pendientes abiertos. "
+                "No inventes datos."
+            ),
+        },
+        {"role": "user", "content": prompt},
+    ]
+
     try:
-        resp = await gateway.complete(
-            model_id=model_id,
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "Compactá el historial previo de la conversación en un resumen factual "
-                        f"y conciso en español (máximo {max_chars} caracteres). Conservá "
-                        "decisiones tomadas, restricciones, nombres clave y pendientes abiertos. "
-                        "No inventes datos."
-                    ),
-                },
-                {"role": "user", "content": prompt},
-            ],
-            tools=None,
-            timeout_seconds=min(timeout_seconds, 20.0),
-            extra_headers=extra_headers,
-        )
+        if isinstance(gateway, OpenAICompatibleAdapter):
+            resp = await gateway.complete(
+                model_id=model_id,
+                messages=compact_messages,
+                tools=None,
+                timeout_seconds=min(timeout_seconds, 20.0),
+                extra_headers=extra_headers,
+                max_tokens=600,
+            )
+        else:
+            resp = await gateway.complete(
+                model_id=model_id,
+                messages=compact_messages,
+                tools=None,
+                timeout_seconds=min(timeout_seconds, 20.0),
+                extra_headers=extra_headers,
+            )
         summary = resp.content.strip()
         if summary:
             return summary[:max_chars]

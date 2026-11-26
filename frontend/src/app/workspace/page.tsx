@@ -120,6 +120,10 @@ export default function WorkspacePage() {
   const [groupTitle, setGroupTitle] = useState("");
   const [groupAgentIds, setGroupAgentIds] = useState<string[]>([]);
   const [groupCoordinatorId, setGroupCoordinatorId] = useState("");
+  const [groupAllowAgentToAgent, setGroupAllowAgentToAgent] = useState(true);
+  const [groupMaxAgentHops, setGroupMaxAgentHops] = useState(16);
+  const [updatingAgentChatSettings, setUpdatingAgentChatSettings] = useState(false);
+  const [stoppingChain, setStoppingChain] = useState(false);
 
   const [showAddParticipants, setShowAddParticipants] = useState(false);
   const [addParticipantIds, setAddParticipantIds] = useState<string[]>([]);
@@ -266,11 +270,18 @@ export default function WorkspacePage() {
       }
     };
     es.onmessage = refresh;
+    es.addEventListener("run_started", refresh);
     es.addEventListener("run_completed", refresh);
+    es.addEventListener("run_cancelled", refresh);
+    es.addEventListener("agent_handoff_enqueued", refresh);
+    es.addEventListener("agent_handoff_blocked", refresh);
+    es.addEventListener("agent_chain_stopped", refresh);
+    es.addEventListener("conversation_participant_invited", refresh);
     es.addEventListener("delegation_created", refresh);
     es.addEventListener("delegation_resolved", refresh);
     es.addEventListener("input_requested", refresh);
-    es.addEventListener("approval_requested", () => void loadProjectData(activeProjectId));
+    es.addEventListener("approval_requested", refresh);
+    es.addEventListener("approval_decided", refresh);
     es.addEventListener("memory_proposed", () => void loadProjectData(activeProjectId));
     es.addEventListener("conversation_compacted", () => void loadProjectData(activeProjectId));
     return () => es.close();
@@ -430,18 +441,73 @@ export default function WorkspacePage() {
             title: groupTitle.trim(),
             agent_ids: groupAgentIds,
             coordinator_agent_id: groupCoordinatorId || null,
+            allow_agent_to_agent: groupAllowAgentToAgent,
+            max_agent_hops: groupMaxAgentHops,
           }),
         }
       );
       setGroupTitle("");
       setGroupAgentIds([]);
       setGroupCoordinatorId("");
+      setGroupAllowAgentToAgent(true);
+      setGroupMaxAgentHops(16);
       setShowGroupForm(false);
       setConversations((prev) => [conv, ...prev]);
       setActiveConv(conv);
       setActiveTab("chat");
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo crear la sala grupal");
+    }
+  }
+
+  async function handleUpdateGroupAgentChatSettings(
+    nextAllow: boolean,
+    nextMaxHops: number
+  ) {
+    if (!activeProject || !currentActiveConv || currentActiveConv.type !== "group") return;
+    setUpdatingAgentChatSettings(true);
+    setError(null);
+    try {
+      const updated = await apiFetch<Conversation>(
+        `/api/v1/projects/${activeProject.id}/conversations/${currentActiveConv.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            allow_agent_to_agent: nextAllow,
+            max_agent_hops: nextMaxHops,
+          }),
+        }
+      );
+      setActiveConv(updated);
+      setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo actualizar la configuración de diálogo entre agentes"
+      );
+    } finally {
+      setUpdatingAgentChatSettings(false);
+    }
+  }
+
+  async function handleStopConversationChain() {
+    if (!activeProject || !currentActiveConv) return;
+    setStoppingChain(true);
+    setError(null);
+    try {
+      await apiFetch(
+        `/api/v1/projects/${activeProject.id}/conversations/${currentActiveConv.id}/stop-chain`,
+        { method: "POST" }
+      );
+      await loadMessages(activeProject.id, currentActiveConv.id);
+      await loadProjectData(activeProject.id);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "No se pudo detener la charla entre agentes"
+      );
+    } finally {
+      setStoppingChain(false);
     }
   }
 
@@ -817,6 +883,31 @@ export default function WorkspacePage() {
   const currentActiveConv =
     conversations.find((c) => c.id === activeConv?.id) ?? activeConv;
 
+  const hasActiveConvChain = Boolean(
+    currentActiveConv &&
+      activity.some(
+        (r) =>
+          r.conversation_id === currentActiveConv.id &&
+          (r.status === "queued" || r.status === "running")
+      )
+  );
+
+  const activeConvInviteApprovals = useMemo(() => {
+    if (!currentActiveConv) return [];
+    return approvals.filter((appr) => {
+      if (appr.status !== "pending") return false;
+      if (appr.tool_name !== "conversation" || appr.action_name !== "invite_agent") {
+        return false;
+      }
+      const argsConvId = appr.redacted_args_json?.conversation_id;
+      if (typeof argsConvId === "string") {
+        return argsConvId === currentActiveConv.id;
+      }
+      const run = activity.find((r) => r.id === appr.run_id);
+      return run?.conversation_id === currentActiveConv.id;
+    });
+  }, [approvals, activity, currentActiveConv]);
+
   const tabs = [
     { id: "chat", label: "Chat", infoName: "Chat", icon: MessageSquare },
     {
@@ -1034,6 +1125,28 @@ export default function WorkspacePage() {
                     ) : null;
                   })}
                 </select>
+                <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={groupAllowAgentToAgent}
+                    onChange={(e) => setGroupAllowAgentToAgent(e.target.checked)}
+                  />
+                  <span>Permitir diálogo fluido entre agentes</span>
+                </label>
+                {groupAllowAgentToAgent && (
+                  <select
+                    aria-label="Máximo de turnos entre agentes"
+                    value={groupMaxAgentHops}
+                    onChange={(e) => setGroupMaxAgentHops(Number(e.target.value))}
+                    className={`w-full ${inputBase}`}
+                  >
+                    {[8, 12, 16, 24, 30].map((n) => (
+                      <option key={n} value={n}>
+                        Techo de charla: máx. {n} turnos
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="submit"
                   disabled={groupAgentIds.length < 2 || !groupTitle.trim()}
@@ -1340,18 +1453,74 @@ export default function WorkspacePage() {
                         : `${activeConv.title} · Chat directo 1:1`
                       : "Seleccioná o creá una conversación"}
                   </span>
-                  {activeConv?.type === "group" && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAddParticipants((v) => !v);
-                        setAddParticipantIds([]);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-medium text-accent hover:bg-canvas transition-colors cursor-pointer shrink-0"
-                    >
-                      <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{showAddParticipants ? "Cerrar" : "Añadir agente"}</span>
-                    </button>
+                  {currentActiveConv?.type === "group" && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={updatingAgentChatSettings}
+                        onClick={() =>
+                          void handleUpdateGroupAgentChatSettings(
+                            !currentActiveConv.allow_agent_to_agent,
+                            currentActiveConv.max_agent_hops ?? 16
+                          )
+                        }
+                        title="Permite que los agentes conversen de forma fluida (vía @menciones directas y Director de turnos)"
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                          currentActiveConv.allow_agent_to_agent
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-emerald-500/15 dark:text-emerald-300"
+                            : "border-border-strong bg-surface text-secondary hover:bg-canvas"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-1.5 w-1.5 rounded-full ${
+                            currentActiveConv.allow_agent_to_agent ? "bg-emerald-500" : "bg-muted"
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          Diálogo: {currentActiveConv.allow_agent_to_agent ? "ON" : "OFF"}
+                        </span>
+                      </button>
+                      {currentActiveConv.allow_agent_to_agent && (
+                        <select
+                          aria-label="Límite de turnos entre agentes"
+                          disabled={updatingAgentChatSettings}
+                          value={currentActiveConv.max_agent_hops ?? 16}
+                          onChange={(e) =>
+                            void handleUpdateGroupAgentChatSettings(true, Number(e.target.value))
+                          }
+                          className="rounded-lg border border-border-strong bg-surface px-2 py-1 text-xs text-secondary focus:outline-none focus:ring-2 focus:ring-accent/30"
+                        >
+                          {[8, 12, 16, 24, 30].map((n) => (
+                            <option key={n} value={n}>
+                              Máx. {n} turnos
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {hasActiveConvChain && (
+                        <button
+                          type="button"
+                          disabled={stoppingChain}
+                          onClick={() => void handleStopConversationChain()}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 dark:border-red-500/45 dark:bg-red-500/15 px-2.5 py-1 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/25 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <StopCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{stoppingChain ? "Deteniendo..." : "Detener charla"}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddParticipants((v) => !v);
+                          setAddParticipantIds([]);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-medium text-accent hover:bg-canvas transition-colors cursor-pointer shrink-0"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{showAddParticipants ? "Cerrar" : "Añadir agente"}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -1420,6 +1589,17 @@ export default function WorkspacePage() {
 
               <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 bg-canvas/40">
                 {messages.map((m) => {
+                  if (m.sender_type === "system") {
+                    return (
+                      <div
+                        key={m.id}
+                        role="status"
+                        className="mx-auto max-w-[90%] sm:max-w-[75%] rounded-xl border border-amber-300/80 bg-amber-50/80 dark:border-amber-500/35 dark:bg-amber-500/10 px-3.5 py-2 text-center text-xs text-amber-900 dark:text-amber-200"
+                      >
+                        {m.content}
+                      </div>
+                    );
+                  }
                   const senderAgent = m.sender_id ? agentsById[m.sender_id] : null;
                   const agentColor = senderAgent
                     ? getAgentColor(senderAgent.slug || senderAgent.id)
@@ -1461,6 +1641,53 @@ export default function WorkspacePage() {
                         </div>
                       )}
                       <ChatMarkdown content={m.content} agentSlugs={agentSlugs} />
+                    </div>
+                  );
+                })}
+
+                {activeConvInviteApprovals.map((appr) => {
+                  const args = appr.redacted_args_json || {};
+                  const targetSlug =
+                    typeof args.agent_slug === "string" ? args.agent_slug : "agente";
+                  const targetName =
+                    typeof args.agent_name === "string" ? args.agent_name : targetSlug;
+                  const reason =
+                    typeof args.reason === "string"
+                      ? args.reason
+                      : "Solicita sumarlo a esta conversación.";
+                  const requester = agentsById[appr.agent_id];
+                  return (
+                    <div
+                      key={appr.id}
+                      role="region"
+                      aria-label={`Solicitud para sumar a @${targetSlug}`}
+                      className="mx-auto max-w-[92%] sm:max-w-[82%] rounded-2xl border border-indigo-300/80 bg-indigo-50/90 dark:border-indigo-500/45 dark:bg-indigo-500/10 px-4 py-3.5 shadow-xs space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-indigo-950 dark:text-indigo-200">
+                        <UserPlus className="h-4 w-4 text-accent shrink-0" aria-hidden="true" />
+                        <span>
+                          {requester ? `@${requester.slug}` : "Un agente"} quiere sumar a{" "}
+                          <span className="font-mono">@{targetSlug}</span> ({targetName}) a esta
+                          conversación
+                        </span>
+                      </div>
+                      <p className="text-xs text-secondary leading-relaxed">{reason}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleDecision(appr, "approved")}
+                          className="rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+                        >
+                          Aprobar y sumar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDecision(appr, "rejected")}
+                          className="rounded-xl border border-border-strong bg-surface px-3.5 py-1.5 text-xs font-medium text-secondary hover:bg-canvas transition-colors cursor-pointer"
+                        >
+                          Rechazar
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -1519,11 +1746,15 @@ export default function WorkspacePage() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => void handleCancelActiveRuns()}
+                        onClick={() =>
+                          void (currentActiveConv
+                            ? handleStopConversationChain()
+                            : handleCancelActiveRuns())
+                        }
                         className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 dark:border-red-500/45 dark:bg-red-500/10 px-2 py-1 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
                       >
                         <StopCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Detener</span>
+                        <span>Detener charla</span>
                       </button>
                     </div>
                   );
@@ -1945,9 +2176,14 @@ export default function WorkspacePage() {
         {activeTab === "settings" && activeProject && (
           <SettingsPanel
             projectId={activeProject.id}
+            project={activeProject}
             agents={agents}
             agentPresets={agentPresets}
             onRefreshAgents={() => loadProjectData(activeProject.id)}
+            onProjectUpdated={(updated) => {
+              setActiveProject(updated);
+              setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+            }}
             onError={setError}
           />
         )}
