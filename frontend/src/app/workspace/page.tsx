@@ -5,6 +5,8 @@ import {
   AlertTriangle,
   Brain,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Info,
   LayoutGrid,
@@ -128,6 +130,7 @@ export default function WorkspacePage() {
   const [showAddParticipants, setShowAddParticipants] = useState(false);
   const [addParticipantIds, setAddParticipantIds] = useState<string[]>([]);
   const [addingParticipants, setAddingParticipants] = useState(false);
+  const [collapsedMsgIds, setCollapsedMsgIds] = useState<Record<string, boolean>>({});
 
   const [quickCommands, setQuickCommands] = useState<QuickCommand[]>([]);
   const [showQuickCommandsModal, setShowQuickCommandsModal] = useState(false);
@@ -574,14 +577,17 @@ export default function WorkspacePage() {
 
   async function handleCancelActiveRuns() {
     if (!activeProject) return;
-    const cancellable = activity.filter((r) =>
-      ["queued", "running", "awaiting_approval", "awaiting_input", "awaiting_subrun"].includes(
-        r.status
-      )
-    );
-    if (cancellable.length === 0) return;
     setError(null);
     try {
+      const freshRuns = await apiFetch<ActivityRunSummary[]>(
+        `/api/v1/projects/${activeProject.id}/runs`
+      );
+      const cancellable = freshRuns.filter((r) =>
+        ["queued", "running", "awaiting_approval", "awaiting_input", "awaiting_subrun"].includes(
+          r.status
+        )
+      );
+      if (cancellable.length === 0) return;
       await Promise.all(
         cancellable.map((r) =>
           apiFetch(`/api/v1/projects/${activeProject.id}/runs/${r.id}/cancel`, {
@@ -1604,6 +1610,7 @@ export default function WorkspacePage() {
                   const agentColor = senderAgent
                     ? getAgentColor(senderAgent.slug || senderAgent.id)
                     : null;
+                  const isCollapsed = Boolean(collapsedMsgIds[m.id]);
                   return (
                     <div
                       key={m.id}
@@ -1628,19 +1635,44 @@ export default function WorkspacePage() {
                           >
                             {senderAgent.name} (@{senderAgent.slug})
                           </p>
-                          <button
-                            type="button"
-                            aria-label={`Responder a @${senderAgent.slug}`}
-                            title={`Responder a @${senderAgent.slug}`}
-                            onClick={() => handleReplyToAgent(senderAgent)}
-                            className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-medium text-muted hover:text-accent hover:bg-elevated transition-colors cursor-pointer shrink-0"
-                          >
-                            <Reply className="h-3 w-3" aria-hidden="true" />
-                            <span>Responder</span>
-                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-expanded={!isCollapsed}
+                              aria-label={isCollapsed ? "Expandir mensaje" : "Minimizar mensaje"}
+                              title={isCollapsed ? "Expandir mensaje" : "Minimizar mensaje"}
+                              onClick={() =>
+                                setCollapsedMsgIds((prev) => ({
+                                  ...prev,
+                                  [m.id]: !prev[m.id],
+                                }))
+                              }
+                              className="inline-flex items-center justify-center rounded-lg p-1 text-muted hover:text-foreground hover:bg-elevated transition-colors cursor-pointer"
+                            >
+                              {isCollapsed ? (
+                                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Responder a @${senderAgent.slug}`}
+                              title={`Responder a @${senderAgent.slug}`}
+                              onClick={() => handleReplyToAgent(senderAgent)}
+                              className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-medium text-muted hover:text-accent hover:bg-elevated transition-colors cursor-pointer"
+                            >
+                              <Reply className="h-3 w-3" aria-hidden="true" />
+                              <span>Responder</span>
+                            </button>
+                          </div>
                         </div>
                       )}
-                      <ChatMarkdown content={m.content} agentSlugs={agentSlugs} />
+                      {isCollapsed ? (
+                        <p className="line-clamp-2 text-xs text-muted">{m.content}</p>
+                      ) : (
+                        <ChatMarkdown content={m.content} agentSlugs={agentSlugs} />
+                      )}
                     </div>
                   );
                 })}

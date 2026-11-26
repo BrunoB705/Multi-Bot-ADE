@@ -77,6 +77,7 @@ export function SettingsPanel({
   const [editProviderId, setEditProviderId] = useState("");
   const [editModelId, setEditModelId] = useState("");
   const [editTalkerModelId, setEditTalkerModelId] = useState("");
+  const [editReasoningEffort, setEditReasoningEffort] = useState("");
   const [editInstructions, setEditInstructions] = useState("");
   const [editMaxSteps, setEditMaxSteps] = useState(8);
   const [editDailyBudget, setEditDailyBudget] = useState("");
@@ -501,6 +502,8 @@ export function SettingsPanel({
       setEditProviderId(pid);
       setEditModelId(ag.model_id || "");
       setEditTalkerModelId(ag.talker_model_id || "");
+      const effort = ag.config_json?.reasoning_effort;
+      setEditReasoningEffort(typeof effort === "string" ? effort : "");
       setEditInstructions(ag.system_instructions || "");
       setEditMaxSteps(ag.max_steps || 8);
       setEditDailyBudget(ag.daily_token_budget != null ? String(ag.daily_token_budget) : "");
@@ -521,6 +524,11 @@ export function SettingsPanel({
     setAgentSavedMsg(null);
     const parsedBudget = editDailyBudget.trim() ? Number(editDailyBudget.trim()) : null;
     try {
+      const currentAg = agents.find((a) => a.id === editAgentId);
+      const nextConfig = {
+        ...(currentAg?.config_json || {}),
+        reasoning_effort: editReasoningEffort || null,
+      };
       await apiFetch(`/api/v1/projects/${projectId}/agents/${editAgentId}`, {
         method: "PATCH",
         body: JSON.stringify({
@@ -531,6 +539,7 @@ export function SettingsPanel({
           max_steps: Number(editMaxSteps) || 8,
           daily_token_budget: parsedBudget && parsedBudget >= 100 ? parsedBudget : null,
           is_enabled: editIsEnabled,
+          config_json: nextConfig,
         }),
       });
       setAgentSavedMsg("Configuración guardada en el agente.");
@@ -969,6 +978,19 @@ export function SettingsPanel({
               className={inputClass}
             />
           )}
+
+          <select
+            aria-label="Reasoning effort (variant)"
+            value={editReasoningEffort}
+            onChange={(e) => setEditReasoningEffort(e.target.value)}
+            className={selectClass}
+          >
+            <option value="">Reasoning effort: por defecto</option>
+            <option value="minimal">Reasoning effort: minimal</option>
+            <option value="low">Reasoning effort: low</option>
+            <option value="medium">Reasoning effort: medium</option>
+            <option value="high">Reasoning effort: high</option>
+          </select>
 
           <div className="md:col-span-2 space-y-1.5">
             {agentPresets.length > 0 && (

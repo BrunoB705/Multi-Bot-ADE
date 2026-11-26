@@ -28,6 +28,7 @@ export interface AgentProfile {
   max_steps: number;
   is_enabled: boolean;
   observable_status: string;
+  config_json?: Record<string, unknown>;
 }
 
 export interface AgentPresetItem {
