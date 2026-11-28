@@ -1,7 +1,8 @@
 "use client";
 
-import { Clock, Mic, Pause, Phone, PhoneOff, Play } from "lucide-react";
+import { Clock, Mic, Pause, Phone, PhoneOff, Play, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { useDialog } from "@/components/ThemedDialog";
 import { getAgentColor } from "@/lib/agentColors";
 import {
   AgentProfile,
@@ -208,6 +209,7 @@ export function RoutinesPanel({
   onRefresh,
   onError,
 }: RoutinesPanelProps) {
+  const { confirm } = useDialog();
   const [routines, setRoutines] = useState<RoutineItem[]>([]);
   const [name, setName] = useState("");
   const [agentId, setAgentId] = useState("");
@@ -275,6 +277,26 @@ export function RoutinesPanel({
       await onRefresh();
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo disparar la rutina");
+    }
+  }
+
+  async function handleDelete(r: RoutineItem) {
+    const ok = await confirm({
+      title: "Eliminar rutina",
+      message: `¿Eliminar la rutina "${r.name}"? Esta acción no se puede deshacer.`,
+      confirmLabel: "Eliminar",
+      destructive: true,
+    });
+    if (!ok) return;
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${projectId}/routines/${r.id}`, {
+        method: "DELETE",
+      });
+      await loadRoutines();
+      await onRefresh();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo eliminar la rutina");
     }
   }
 
@@ -350,38 +372,49 @@ export function RoutinesPanel({
                     (@{agentsById[r.agent_id]?.slug || r.agent_id.slice(0, 6)})
                   </span>
                 </p>
-              <p className="text-muted">
-                Cada {r.interval_minutes} min · Estado: {r.is_enabled ? "Activa" : "Pausada"} ·
-                Fallos consecutivos: {r.consecutive_failures}/{r.max_consecutive_failures}
-              </p>
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => void handleTrigger(r.id)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
-              >
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Ejecutar ahora</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleToggle(r)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3 py-2 text-xs font-medium text-foreground hover:bg-elevated transition-colors cursor-pointer"
-              >
-                {r.is_enabled ? (
-                  <>
-                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Pausar</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Activar</span>
-                  </>
-                )}
-              </button>
-            </div>
+                <p className="text-muted">
+                  Cada {r.interval_minutes} min · Estado: {r.is_enabled ? "Activa" : "Pausada"} ·{" "}
+                  Ejecuciones: <span className="font-mono text-foreground">{r.execution_count ?? 0}</span> ·{" "}
+                  Fallos consecutivos: {r.consecutive_failures}/{r.max_consecutive_failures}
+                  {r.last_status ? ` · Última: ${r.last_status}` : ""}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleTrigger(r.id)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+                >
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Ejecutar ahora</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggle(r)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3 py-2 text-xs font-medium text-foreground hover:bg-elevated transition-colors cursor-pointer"
+                >
+                  {r.is_enabled ? (
+                    <>
+                      <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Pausar</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Activar</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Eliminar rutina ${r.name}`}
+                  onClick={() => void handleDelete(r)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-red-300 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10 px-2.5 py-2 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Eliminar</span>
+                </button>
+              </div>
           </div>
           );
         })}

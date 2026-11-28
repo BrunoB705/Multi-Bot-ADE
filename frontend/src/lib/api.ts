@@ -278,7 +278,7 @@ export interface ProjectMetrics {
 
 export interface SecretItem {
   id: string;
-  project_id: string;
+  project_id: string | null;
   name: string;
   kind: string;
   created_at: string;
@@ -309,7 +309,7 @@ export interface ToolCatalogItem {
 
 export interface McpServerItem {
   id: string;
-  project_id: string;
+  project_id: string | null;
   name: string;
   transport: string;
   url: string;
@@ -342,6 +342,7 @@ export interface RoutineItem {
   is_enabled: boolean;
   consecutive_failures: number;
   max_consecutive_failures: number;
+  execution_count?: number;
   next_run_at: string;
   last_status: string | null;
 }

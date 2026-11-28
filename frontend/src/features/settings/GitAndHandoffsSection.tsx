@@ -14,6 +14,7 @@ interface GitAndHandoffsSectionProps {
   projectId: string;
   agents: AgentProfile[];
   secrets: SecretItem[];
+  refreshTrigger?: number;
   onError: (msg: string | null) => void;
 }
 
@@ -26,6 +27,7 @@ export function GitAndHandoffsSection({
   projectId,
   agents,
   secrets,
+  refreshTrigger = 0,
   onError,
 }: GitAndHandoffsSectionProps) {
   const [gitStatus, setGitStatus] = useState<{
@@ -44,6 +46,7 @@ export function GitAndHandoffsSection({
 
   const [worktrees, setWorktrees] = useState<WorktreeItem[]>([]);
   const [wtAgentId, setWtAgentId] = useState("");
+  const [summarizingWtId, setSummarizingWtId] = useState<string | null>(null);
   const [diffModal, setDiffModal] = useState<{
     branch: string;
     diffText: string;
@@ -80,7 +83,7 @@ export function GitAndHandoffsSection({
 
   useEffect(() => {
     void loadAll();
-  }, [loadAll]);
+  }, [loadAll, refreshTrigger]);
 
   async function handleAttachRepo(e: FormEvent) {
     e.preventDefault();
@@ -178,15 +181,23 @@ export function GitAndHandoffsSection({
 
   async function handleSummarizeWorktree(wtId: string) {
     setGitBusy(true);
+    setSummarizingWtId(wtId);
+    setGitMsg(null);
     onError(null);
     try {
-      await apiFetch(`/api/v1/projects/${projectId}/git/worktrees/${wtId}/summarize`, {
-        method: "POST",
-      });
+      const updated = await apiFetch<WorktreeItem>(
+        `/api/v1/projects/${projectId}/git/worktrees/${wtId}/summarize`,
+        {
+          method: "POST",
+        }
+      );
+      setWorktrees((prev) => prev.map((w) => (w.id === wtId ? updated : w)));
+      setGitMsg("Resumen de cambios actualizado.");
       await loadAll();
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo resumir el worktree");
     } finally {
+      setSummarizingWtId(null);
       setGitBusy(false);
     }
   }
@@ -276,7 +287,7 @@ export function GitAndHandoffsSection({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 items-start">
       {/* Git & Worktrees */}
       <section className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-5 space-y-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -436,10 +447,15 @@ export function GitAndHandoffsSection({
                           type="button"
                           disabled={gitBusy}
                           onClick={() => void handleSummarizeWorktree(wt.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/20 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/20 disabled:opacity-50 cursor-pointer"
                         >
-                          <Sparkles className="h-3 w-3" aria-hidden="true" />
-                          <span>Resumir cambios</span>
+                          <Sparkles
+                            className={`h-3 w-3 ${summarizingWtId === wt.id ? "animate-pulse" : ""}`}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {summarizingWtId === wt.id ? "Resumiendo..." : "Resumir cambios"}
+                          </span>
                         </button>
                         <button
                           type="button"

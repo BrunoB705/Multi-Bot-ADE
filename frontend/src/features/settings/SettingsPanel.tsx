@@ -35,6 +35,64 @@ const inputClass =
 const selectClass =
   "w-full rounded-xl border border-border-strong bg-input px-2.5 py-2 text-xs text-foreground focus:border-accent";
 
+const OPENCODE_GO_ROLE_RECOMMENDATIONS: Array<{
+  role: string;
+  slug: string;
+  mediumLow: string;
+  low: string;
+  note: string;
+}> = [
+  {
+    role: "Coordinador",
+    slug: "coordinator",
+    mediumLow: "glm-5.3",
+    low: "glm-5.3-flash",
+    note: "Planificación, síntesis y enrutamiento de turnos sin gastar de más.",
+  },
+  {
+    role: "Investigador",
+    slug: "researcher",
+    mediumLow: "deepseek-v4.1-flash",
+    low: "deepseek-v4.1-flash",
+    note: "Lectura de contexto amplio y análisis comparativo.",
+  },
+  {
+    role: "Coder",
+    slug: "coder",
+    mediumLow: "deepseek-v4.1-flash",
+    low: "mimo-v2.6-flash",
+    note: "Implementación y edición precisa de código multi-archivo.",
+  },
+  {
+    role: "Backend",
+    slug: "backend",
+    mediumLow: "qwen3.8-flash",
+    low: "qwen3.8-flash",
+    note: "APIs, SQL, migraciones y lógica de negocio.",
+  },
+  {
+    role: "Frontend",
+    slug: "frontend",
+    mediumLow: "claude-haiku-5.5",
+    low: "minimax-m3.1-flash",
+    note: "UI, componentes React/Tailwind y accesibilidad.",
+  },
+  {
+    role: "Reviewer",
+    slug: "reviewer",
+    mediumLow: "deepseek-v4.1-flash",
+    low: "glm-5.3-flash",
+    note: "Detección de regresiones, bordes y seguridad.",
+  },
+  {
+    role: "QA",
+    slug: "qa",
+    mediumLow: "mimo-v2.6-flash",
+    low: "mimo-v2.6-flash",
+    note: "Diseño de casos de prueba y verificación de criterios.",
+  },
+];
+
 export function SettingsPanel({
   projectId,
   project = null,
@@ -54,10 +112,14 @@ export function SettingsPanel({
   const [secValue, setSecValue] = useState("");
 
   const [provName, setProvName] = useState("");
-  const [provType, setProvType] = useState("opencode");
-  const [provUrl, setProvUrl] = useState("http://localhost:11434/v1");
+  const [provType, setProvType] = useState("opencode_cli");
+  const [provUrl, setProvUrl] = useState("https://opencode.ai/zen/go/v1");
   const [provCredId, setProvCredId] = useState("");
   const [editingProvId, setEditingProvId] = useState<string | null>(null);
+  const [providerModelProbe, setProviderModelProbe] = useState<
+    Record<string, { loading?: boolean; count?: number; sample?: string[]; error?: string }>
+  >({});
+  const [worktreeRefreshTick, setWorktreeRefreshTick] = useState(0);
 
   const [mcpName, setMcpName] = useState("");
   const [mcpUrl, setMcpUrl] = useState("");
@@ -302,6 +364,34 @@ export function SettingsPanel({
     setProvType(p.provider_type);
     setProvUrl(p.base_url);
     setProvCredId(p.credential_id || "");
+  }
+
+  async function handleProbeProviderModels(provider: ProviderItem) {
+    setProviderModelProbe((prev) => ({
+      ...prev,
+      [provider.id]: { loading: true },
+    }));
+    try {
+      const list = await apiFetch<ProviderModelItem[]>(
+        `/api/v1/projects/${projectId}/providers/${provider.id}/models`
+      );
+      setProviderModelProbe((prev) => ({
+        ...prev,
+        [provider.id]: {
+          loading: false,
+          count: list.length,
+          sample: list.slice(0, 4).map((m) => m.id),
+        },
+      }));
+    } catch (err) {
+      setProviderModelProbe((prev) => ({
+        ...prev,
+        [provider.id]: {
+          loading: false,
+          error: err instanceof Error ? err.message : "No se pudieron listar modelos",
+        },
+      }));
+    }
   }
 
   async function handleCreateMcp(e: FormEvent) {
@@ -626,6 +716,7 @@ export function SettingsPanel({
         }),
       });
       setAgentSavedMsg("Configuración guardada en el agente.");
+      setWorktreeRefreshTick((n) => n + 1);
       await onRefreshAgents();
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo actualizar el agente");
@@ -633,12 +724,12 @@ export function SettingsPanel({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 items-start">
       {/* Secretos Cifrados */}
       <section className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <KeyRound className="h-4 w-4 text-accent" aria-hidden="true" />
-          <span>Secretos Cifrados ({secrets.length})</span>
+          <span>Secretos Cifrados Globales ({secrets.length})</span>
         </h2>
         <form onSubmit={handleCreateSecret} className="space-y-2">
           <input
@@ -698,27 +789,77 @@ export function SettingsPanel({
               aria-label="Nombre del proveedor"
               value={provName}
               onChange={(e) => setProvName(e.target.value)}
-              placeholder="Nombre (ej: OpenCode Local)"
+              placeholder="Nombre (ej: OpenCode CLI Go)"
               className={inputClass}
             />
             <select
               aria-label="Tipo de proveedor"
               value={provType}
-              onChange={(e) => setProvType(e.target.value)}
+              onChange={(e) => {
+                const nextType = e.target.value;
+                setProvType(nextType);
+                if (!editingProvId) {
+                  if (
+                    (nextType === "opencode_cli" || nextType === "opencode") &&
+                    (!provUrl.trim() || provUrl.trim() === "http://localhost:11434/v1")
+                  ) {
+                    setProvUrl("https://opencode.ai/zen/go/v1");
+                  }
+                }
+              }}
               className="rounded-xl border border-border-strong bg-input px-2.5 py-2 text-xs text-foreground focus:border-accent"
             >
-              <option value="opencode">opencode (API HTTP)</option>
-              <option value="opencode_cli">opencode_cli (sesiones persistentes nativas)</option>
-              <option value="openai_compatible">openai_compatible</option>
+              <option value="opencode_cli">
+                opencode_cli (motor CLI nativo · sesiones persistentes)
+              </option>
+              <option value="opencode">opencode (API HTTP OpenAI-compatible)</option>
+              <option value="openai_compatible">openai_compatible (API HTTP genérica)</option>
             </select>
           </div>
           <input
             aria-label="Base URL del proveedor"
             value={provUrl}
             onChange={(e) => setProvUrl(e.target.value)}
-            placeholder="Base URL (OpenAI-compatible)"
+            placeholder="Base URL (ej: https://opencode.ai/zen/go/v1 o proxy Observability)"
             className={inputClass}
           />
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-muted">Presets URL:</span>
+            <button
+              type="button"
+              onClick={() => setProvUrl("https://opencode.ai/zen/go/v1")}
+              className="rounded-lg border border-border-strong bg-elevated px-2 py-0.5 text-secondary hover:text-accent cursor-pointer"
+            >
+              OpenCode Go
+            </button>
+            <button
+              type="button"
+              onClick={() => setProvUrl("http://host.docker.internal:4000/v1")}
+              className="rounded-lg border border-border-strong bg-elevated px-2 py-0.5 text-secondary hover:text-accent cursor-pointer"
+            >
+              Observability / Proxy Docker
+            </button>
+            <button
+              type="button"
+              onClick={() => setProvUrl("http://localhost:11434/v1")}
+              className="rounded-lg border border-border-strong bg-elevated px-2 py-0.5 text-secondary hover:text-accent cursor-pointer"
+            >
+              Local / Ollama
+            </button>
+          </div>
+          {provType === "opencode_cli" && (
+            <p className="rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 text-[11px] text-secondary leading-relaxed">
+              <strong className="text-foreground">OpenCode CLI nativo:</strong> ejecuta el motor
+              real <code className="font-mono">opencode</code> en el worker con sesiones
+              persistentes, <code className="font-mono">/models</code> desde esta Base URL,
+              secreto global y <code className="font-mono">--variant</code> según{" "}
+              <code className="font-mono">reasoning_effort</code>. Al asignarlo a{" "}
+              <code className="font-mono">@coder</code>,{" "}
+              <code className="font-mono">@frontend</code> o{" "}
+              <code className="font-mono">@backend</code> usa automáticamente su Git worktree
+              activo.
+            </p>
+          )}
           <select
             aria-label="Credencial del proveedor"
             value={provCredId}
@@ -728,7 +869,7 @@ export function SettingsPanel({
             <option value="">Sin credencial (modelo local)</option>
             {secrets.map((s) => (
               <option key={s.id} value={s.id}>
-                Secreto: {s.name}
+                Secreto global: {s.name}
               </option>
             ))}
           </select>
@@ -745,8 +886,8 @@ export function SettingsPanel({
                 onClick={() => {
                   setEditingProvId(null);
                   setProvName("");
-                  setProvType("opencode");
-                  setProvUrl("http://localhost:11434/v1");
+                  setProvType("opencode_cli");
+                  setProvUrl("https://opencode.ai/zen/go/v1");
                   setProvCredId("");
                 }}
                 className="rounded-xl border border-border-strong bg-surface px-3 py-2 text-xs font-medium text-secondary hover:bg-canvas cursor-pointer"
@@ -757,47 +898,98 @@ export function SettingsPanel({
           </div>
         </form>
         <ul className="space-y-1.5 text-xs text-secondary">
-          {providers.map((p) => (
-            <li
-              key={p.id}
-              className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-elevated px-3 py-2"
-            >
-              <div className="min-w-0 truncate">
-                <span className="font-medium text-foreground">{p.name}</span>{" "}
-                <span className="font-mono text-muted">({p.provider_type})</span>
-                <span className="block text-[11px] font-mono text-muted truncate">
-                  {p.base_url}
-                </span>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  aria-label={`Editar proveedor ${p.name}`}
-                  onClick={() => handleStartEditProvider(p)}
-                  className="rounded-lg p-1 text-muted hover:text-accent hover:bg-indigo-50 dark:hover:bg-surface transition-colors cursor-pointer"
-                >
-                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Eliminar proveedor ${p.name}`}
-                  onClick={() => void handleDeleteProvider(p)}
-                  className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            </li>
-          ))}
+          {providers.map((p) => {
+            const linkedSecret = secrets.find((s) => s.id === p.credential_id);
+            const probe = providerModelProbe[p.id];
+            const isCli = p.provider_type === "opencode_cli";
+            return (
+              <li
+                key={p.id}
+                className="rounded-xl border border-border-subtle bg-elevated px-3 py-2 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-foreground">{p.name}</span>
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
+                          isCli
+                            ? "bg-accent/15 text-accent font-semibold"
+                            : "bg-surface text-muted border border-border-subtle"
+                        }`}
+                      >
+                        {isCli ? "opencode_cli · CLI Nativo" : p.provider_type}
+                      </span>
+                      {linkedSecret && (
+                        <span className="rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[10px] text-muted">
+                          Secreto: {linkedSecret.name}
+                        </span>
+                      )}
+                    </div>
+                    <span className="block text-[11px] font-mono text-muted truncate">
+                      {p.base_url}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={probe?.loading}
+                      aria-label={`Listar modelos de ${p.name}`}
+                      onClick={() => void handleProbeProviderModels(p)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2 py-1 text-[11px] font-medium text-accent hover:bg-canvas disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${probe?.loading ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>{probe?.loading ? "..." : "/models"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Editar proveedor ${p.name}`}
+                      onClick={() => handleStartEditProvider(p)}
+                      className="rounded-lg p-1 text-muted hover:text-accent hover:bg-indigo-50 dark:hover:bg-surface transition-colors cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Eliminar proveedor ${p.name}`}
+                      onClick={() => void handleDeleteProvider(p)}
+                      className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+                {probe && !probe.loading && probe.count !== undefined && (
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
+                    {probe.count} modelo(s) en /models
+                    {probe.sample && probe.sample.length > 0
+                      ? `: ${probe.sample.join(", ")}${probe.count > probe.sample.length ? "…" : ""}`
+                      : ""}
+                  </p>
+                )}
+                {probe && !probe.loading && probe.error && (
+                  <p className="text-[11px] text-red-700 dark:text-red-300 break-words">
+                    {probe.error}
+                  </p>
+                )}
+              </li>
+            );
+          })}
         </ul>
       </section>
 
-      {/* Servidores MCP */}
+      {/* Servidores MCP Globales */}
       <section className="rounded-2xl border border-border-subtle border-l-4 border-l-info bg-surface p-4 shadow-xs space-y-3">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Server className="h-4 w-4 text-info" aria-hidden="true" />
-          <span>Servidores MCP ({mcpServers.length})</span>
+          <span>Servidores MCP Globales ({mcpServers.length})</span>
         </h2>
+        <p className="text-[11px] text-muted">
+          Se comparten automáticamente entre todos tus proyectos.
+        </p>
         <form onSubmit={handleCreateMcp} className="space-y-2">
           <input
             aria-label="Slug del servidor MCP"
@@ -1118,6 +1310,20 @@ export function SettingsPanel({
             <option value="high">Reasoning effort: high</option>
           </select>
 
+          {providers.find((p) => p.id === editProviderId)?.provider_type === "opencode_cli" && (
+            <div className="md:col-span-2 rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 text-[11px] text-secondary">
+              <strong className="text-foreground">Motor opencode_cli activo:</strong> las sesiones
+              se persisten por conversación (con delta prompts),{" "}
+              <code className="font-mono">reasoning_effort</code> se propaga como{" "}
+              <code className="font-mono">--variant</code> y los agentes{" "}
+              <code className="font-mono">@coder</code>,{" "}
+              <code className="font-mono">@frontend</code> y{" "}
+              <code className="font-mono">@backend</code> trabajan automáticamente sobre su{" "}
+              <code className="font-mono">AgentWorktree</code> activo si hay un repositorio Git
+              anclado.
+            </div>
+          )}
+
           <div className="md:col-span-2 space-y-1.5">
             {agentPresets.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1157,13 +1363,13 @@ export function SettingsPanel({
 
           <div className="flex flex-col gap-1">
             <label htmlFor="edit-max-steps" className="text-xs text-muted">
-              Máximo de pasos por corrida (1-30)
+              Máximo de pasos por corrida (1-50)
             </label>
             <input
               id="edit-max-steps"
               type="number"
               min={1}
-              max={30}
+              max={50}
               value={editMaxSteps}
               onChange={(e) => setEditMaxSteps(Number(e.target.value))}
               className={inputClass}
@@ -1296,6 +1502,7 @@ export function SettingsPanel({
         projectId={projectId}
         agents={agents}
         secrets={secrets}
+        refreshTrigger={worktreeRefreshTick}
         onError={onError}
       />
 
@@ -1426,6 +1633,73 @@ export function SettingsPanel({
             )}
           </div>
         </form>
+      </section>
+
+      {/* Recomendación de Modelos por Rol (OpenCode Go) */}
+      <section className="md:col-span-2 rounded-2xl border border-border-subtle border-l-4 border-l-info bg-surface p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            <Cpu className="h-4 w-4 text-info" aria-hidden="true" />
+            <span>Recomendación de Modelos por Rol (OpenCode Go)</span>
+          </h2>
+          <span className="text-[11px] text-muted">
+            Sugerencia: modelo medio/bajo como principal y costo bajo como Talker
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr className="border-b border-border-subtle text-muted">
+                <th className="py-2 pr-3 font-medium">Rol</th>
+                <th className="py-2 pr-3 font-medium">Costo medio / bajo</th>
+                <th className="py-2 pr-3 font-medium">Costo bajo (Talker / rápido)</th>
+                <th className="py-2 pr-3 font-medium">Enfoque</th>
+                <th className="py-2 text-right font-medium">Acción</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border-subtle">
+              {OPENCODE_GO_ROLE_RECOMMENDATIONS.map((rec) => (
+                <tr key={rec.slug} className="hover:bg-elevated/60 transition-colors">
+                  <td className="py-2 pr-3 font-semibold text-foreground whitespace-nowrap">
+                    {rec.role}{" "}
+                    <span className="font-mono text-[11px] font-normal text-muted">
+                      (@{rec.slug})
+                    </span>
+                  </td>
+                  <td className="py-2 pr-3 font-mono text-accent whitespace-nowrap">
+                    {rec.mediumLow}
+                  </td>
+                  <td className="py-2 pr-3 font-mono text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                    {rec.low}
+                  </td>
+                  <td className="py-2 pr-3 text-muted">{rec.note}</td>
+                  <td className="py-2 text-right whitespace-nowrap">
+                    <button
+                      type="button"
+                      disabled={!editAgentId}
+                      title={
+                        editAgentId
+                          ? "Carga estos modelos en el formulario de arriba (Recordá guardar)"
+                          : "Seleccioná primero un agente arriba para aplicar"
+                      }
+                      onClick={() => {
+                        setEditModelId(rec.mediumLow);
+                        setEditTalkerModelId(rec.low);
+                        setAgentSavedMsg(
+                          `Cargado ${rec.mediumLow} + Talker ${rec.low}. Hacé clic en "Guardar configuración del agente".`
+                        );
+                      }}
+                      className="rounded-lg border border-border-strong bg-elevated px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-canvas disabled:opacity-40 transition-colors cursor-pointer"
+                    >
+                      Aplicar
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
     </div>
   );

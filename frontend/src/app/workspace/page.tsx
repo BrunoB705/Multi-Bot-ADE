@@ -520,6 +520,7 @@ export default function WorkspacePage() {
 
     es.addEventListener("message_delta", handleMessageDelta as EventListener);
     es.addEventListener("run_started", scheduleActivityRefresh);
+    es.addEventListener("tool_call_completed", scheduleActivityRefresh);
     es.addEventListener("run_completed", scheduleChatRefresh);
     es.addEventListener("run_cancelled", scheduleChatRefresh);
     es.addEventListener("agent_handoff_enqueued", scheduleChatRefresh);
