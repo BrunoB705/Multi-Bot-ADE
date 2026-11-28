@@ -2,7 +2,6 @@
 
 Plataforma personal de coordinación y operación de agentes de IA persistentes con contextos aislados, orquestación determinista, ejecución asíncrona verificable y capa gobernada de herramientas con aprobaciones humanas.
 
-> **Nota de marca:** `Multi-Bot ADE` (`mb-ade`) es el identificador provisorio neutral hasta definir el nombre definitivo. El nombre visible se configura desde `ADE_APP_DISPLAY_NAME` / `NEXT_PUBLIC_APP_DISPLAY_NAME`.
 
 ## Arquitectura resumida
 
