@@ -224,6 +224,12 @@ async def test_phase6_talker_reasoner_budget_routines_and_ops_tools(tmp_path: Pa
         routines_after = client.get(f"/api/v1/projects/{pid}/routines").json()
         assert routines_after[0]["is_enabled"] is False
         assert routines_after[0]["consecutive_failures"] == 2
+        assert routines_after[0]["execution_count"] == 3
+
+        # Eliminar rutina existente
+        del_r = client.delete(f"/api/v1/projects/{pid}/routines/{routine['id']}")
+        assert del_r.status_code == 204
+        assert client.get(f"/api/v1/projects/{pid}/routines").json() == []
 
         # 4. Cloudflare purge_cache exige aprobación humana
         fail_next["value"] = False

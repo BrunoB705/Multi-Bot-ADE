@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db_session
@@ -44,10 +44,16 @@ class RoutineOut(BaseModel):
     is_enabled: bool
     max_consecutive_failures: int
     consecutive_failures: int
+    execution_count: int = 0
     next_run_at: datetime
     last_run_at: datetime | None
     last_status: str | None
     created_at: datetime
+
+
+def _serialize_routine(routine: Routine, execution_count: int = 0) -> RoutineOut:
+    data = RoutineOut.model_validate(routine, from_attributes=True)
+    return data.model_copy(update={"execution_count": execution_count})
 
 
 class RoutineExecutionOut(BaseModel):
@@ -89,7 +95,7 @@ async def create_routine(
     session.add(routine)
     await session.commit()
     await session.refresh(routine)
-    return RoutineOut.model_validate(routine, from_attributes=True)
+    return _serialize_routine(routine, execution_count=0)
 
 
 @router.get("", response_model=list[RoutineOut])
@@ -106,7 +112,18 @@ async def list_routines(
             .order_by(Routine.created_at.desc())
         )
     ).scalars().all()
-    return [RoutineOut.model_validate(r, from_attributes=True) for r in rows]
+    if not rows:
+        return []
+    routine_ids = [r.id for r in rows]
+    counts_rows = (
+        await session.execute(
+            select(RoutineExecution.routine_id, func.count(RoutineExecution.id))
+            .where(RoutineExecution.routine_id.in_(routine_ids))
+            .group_by(RoutineExecution.routine_id)
+        )
+    ).all()
+    counts_by_id = {str(rid): int(cnt) for rid, cnt in counts_rows}
+    return [_serialize_routine(r, execution_count=counts_by_id.get(r.id, 0)) for r in rows]
 
 
 @router.patch("/{routine_id}", response_model=RoutineOut)
@@ -127,7 +144,16 @@ async def update_routine(
         routine.consecutive_failures = 0
     await session.commit()
     await session.refresh(routine)
-    return RoutineOut.model_validate(routine, from_attributes=True)
+    exec_count = int(
+        (
+            await session.execute(
+                select(func.count(RoutineExecution.id)).where(
+                    RoutineExecution.routine_id == routine.id
+                )
+            )
+        ).scalar_one()
+    )
+    return _serialize_routine(routine, execution_count=exec_count)
 
 
 @router.delete("/{routine_id}", status_code=status.HTTP_204_NO_CONTENT)
