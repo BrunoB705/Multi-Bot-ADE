@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db_session, get_secret_vault
 from app.core.security import SecretVault
+from app.domain.enums import ProjectResponseStyle
 from app.infrastructure.db.models import Project, ProviderConnection, SecretCredential, User
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
@@ -19,6 +20,7 @@ router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = ""
+    response_style: ProjectResponseStyle = ProjectResponseStyle.WARM
 
 
 class ProjectUpdate(BaseModel):
@@ -27,6 +29,7 @@ class ProjectUpdate(BaseModel):
     status: str | None = None
     turn_director_provider_connection_id: str | None = None
     turn_director_model_id: str | None = Field(default=None, max_length=160)
+    response_style: ProjectResponseStyle | None = None
 
 
 class ProjectOut(BaseModel):
@@ -36,6 +39,10 @@ class ProjectOut(BaseModel):
     status: str
     turn_director_provider_connection_id: str | None = None
     turn_director_model_id: str | None = None
+    response_style: str = ProjectResponseStyle.WARM.value
+    git_repo_url: str | None = None
+    git_default_branch: str = "main"
+    git_local_path: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -59,6 +66,14 @@ class ProviderCreate(BaseModel):
     provider_type: str = Field(default="openai_compatible", max_length=64)
     base_url: str = Field(min_length=1, max_length=512)
     credential_id: str | None = None
+
+
+class ProviderUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    provider_type: str | None = Field(default=None, max_length=64)
+    base_url: str | None = Field(default=None, min_length=1, max_length=512)
+    credential_id: str | None = None
+    is_enabled: bool | None = None
 
 
 class ProviderOut(BaseModel):
@@ -97,6 +112,7 @@ async def create_project(
         owner_user_id=current_user.id,
         name=payload.name.strip(),
         description=payload.description.strip(),
+        response_style=payload.response_style.value,
     )
     session.add(project)
     await session.commit()
@@ -155,6 +171,8 @@ async def update_project(
     if "turn_director_model_id" in payload.model_fields_set:
         model_id = (payload.turn_director_model_id or "").strip() or None
         project.turn_director_model_id = model_id
+    if payload.response_style is not None:
+        project.response_style = payload.response_style.value
     await session.commit()
     await session.refresh(project)
     return ProjectOut.model_validate(project, from_attributes=True)
@@ -289,6 +307,50 @@ async def list_providers(
     )
     rows = (await session.execute(stmt)).scalars().all()
     return [ProviderOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.patch("/{project_id}/providers/{provider_id}", response_model=ProviderOut)
+async def update_provider(
+    project_id: str,
+    provider_id: str,
+    payload: ProviderUpdate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ProviderOut:
+    await get_owned_project(project_id, current_user, session)
+    provider = await session.get(ProviderConnection, provider_id)
+    if not provider or provider.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Proveedor no encontrado"
+        )
+    if payload.name is not None:
+        provider.name = payload.name.strip()
+    if payload.provider_type is not None:
+        provider.provider_type = payload.provider_type.strip()
+    if payload.base_url is not None:
+        provider.base_url = payload.base_url.strip()
+    if "credential_id" in payload.model_fields_set:
+        cred_id = (payload.credential_id or "").strip() or None
+        if cred_id is not None:
+            cred = await session.get(SecretCredential, cred_id)
+            if not cred or cred.project_id != project_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Credencial inválida para este proyecto",
+                )
+        provider.credential_id = cred_id
+    if payload.is_enabled is not None:
+        provider.is_enabled = payload.is_enabled
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ya existe un proveedor con ese nombre en el proyecto",
+        ) from exc
+    await session.refresh(provider)
+    return ProviderOut.model_validate(provider, from_attributes=True)
 
 
 @router.delete("/{project_id}/providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)

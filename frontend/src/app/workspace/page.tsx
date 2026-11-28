@@ -3,11 +3,14 @@
 import {
   Activity,
   AlertTriangle,
+  Bell,
   Brain,
   Check,
   ChevronDown,
   ChevronUp,
   Clock,
+  Cpu,
+  Import,
   Info,
   LayoutGrid,
   Lock,
@@ -16,6 +19,7 @@ import {
   Pencil,
   Plus,
   Reply,
+  Search,
   Send,
   Settings,
   Slash,
@@ -27,6 +31,9 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ActiveInboxDrawer } from "@/components/ActiveInboxDrawer";
+import { GlobalSearchModal } from "@/components/GlobalSearchModal";
+import { QuickAgentModelsBar } from "@/components/QuickAgentModelsBar";
 import { QuickCommandsModal } from "@/components/QuickCommandsModal";
 import { TabInfoModal, WorkspaceTabId } from "@/components/TabInfoModal";
 import { useDialog } from "@/components/ThemedDialog";
@@ -39,6 +46,7 @@ import {
   QuickCommand,
 } from "@/lib/quickCommands";
 import {
+  ActiveInboxData,
   ActivityRunSummary,
   AgentMemoryItem,
   AgentPresetItem,
@@ -50,6 +58,8 @@ import {
   BoardNoteItem,
   ChatMessage,
   Conversation,
+  ConversationMemoryItem,
+  GlobalSearchResult,
   PostMessageResult,
   Project,
   ProjectMetrics,
@@ -120,14 +130,36 @@ export default function WorkspacePage() {
   const [showDirectForm, setShowDirectForm] = useState(false);
   const [showGroupForm, setShowGroupForm] = useState(false);
   const [groupTitle, setGroupTitle] = useState("");
+  const [groupInstructions, setGroupInstructions] = useState("");
+  const [groupChatMode, setGroupChatMode] = useState<"natural" | "guided_debate">("natural");
   const [groupAgentIds, setGroupAgentIds] = useState<string[]>([]);
   const [groupCoordinatorId, setGroupCoordinatorId] = useState("");
   const [groupAllowAgentToAgent, setGroupAllowAgentToAgent] = useState(true);
-  const [groupMaxAgentHops, setGroupMaxAgentHops] = useState(16);
+  const [groupMaxAgentHops, setGroupMaxAgentHops] = useState(6);
   const [updatingAgentChatSettings, setUpdatingAgentChatSettings] = useState(false);
   const [stoppingChain, setStoppingChain] = useState(false);
 
+  const [replyToMsg, setReplyToMsg] = useState<ChatMessage | null>(null);
+  const [expandedStepRunIds, setExpandedStepRunIds] = useState<Record<string, boolean>>({});
+  const [showRoomMemories, setShowRoomMemories] = useState(false);
+  const [roomMemories, setRoomMemories] = useState<ConversationMemoryItem[]>([]);
+  const [newRoomMemory, setNewRoomMemory] = useState("");
+  const [savingRoomMemory, setSavingRoomMemory] = useState(false);
+  const [showRoomInstructions, setShowRoomInstructions] = useState(false);
+  const [draftRoomInstructions, setDraftRoomInstructions] = useState("");
+  const [savingRoomInstructions, setSavingRoomInstructions] = useState(false);
+  const [groupSourceConvId, setGroupSourceConvId] = useState("");
+  const [showImportContext, setShowImportContext] = useState(false);
+  const [importSourceConvId, setImportSourceConvId] = useState("");
+  const [importingContext, setImportingContext] = useState(false);
+
+  const [showGlobalSearch, setShowGlobalSearch] = useState(false);
+  const [showActiveInbox, setShowActiveInbox] = useState(false);
+  const [activeInbox, setActiveInbox] = useState<ActiveInboxData | null>(null);
+  const [webNotificationsEnabled, setWebNotificationsEnabled] = useState(false);
+
   const [showAddParticipants, setShowAddParticipants] = useState(false);
+  const [showQuickModels, setShowQuickModels] = useState(false);
   const [addParticipantIds, setAddParticipantIds] = useState<string[]>([]);
   const [addingParticipants, setAddingParticipants] = useState(false);
   const [collapsedMsgIds, setCollapsedMsgIds] = useState<Record<string, boolean>>({});
@@ -234,14 +266,139 @@ export default function WorkspacePage() {
     }
   }, []);
 
+  const loadRoomMemories = useCallback(async (projectId: string, convId: string) => {
+    try {
+      const list = await apiFetch<ConversationMemoryItem[]>(
+        `/api/v1/projects/${projectId}/conversations/${convId}/memories`
+      );
+      setRoomMemories(list);
+    } catch {
+      setRoomMemories([]);
+    }
+  }, []);
+
+  const refreshAgentsAndActivity = useCallback(async (projectId: string) => {
+    try {
+      const [agentList, actList, met] = await Promise.all([
+        apiFetch<AgentProfile[]>(`/api/v1/projects/${projectId}/agents`),
+        apiFetch<ActivityRunSummary[]>(`/api/v1/projects/${projectId}/activity`),
+        apiFetch<ProjectMetrics>(`/api/v1/projects/${projectId}/metrics`),
+      ]);
+      setAgents(agentList);
+      setActivity(actList);
+      setMetrics(met);
+    } catch {
+      // Silencioso en refresco incremental SSE
+    }
+  }, []);
+
+  const refreshApprovalsAndTasks = useCallback(async (projectId: string) => {
+    try {
+      const [apprList, taskList] = await Promise.all([
+        apiFetch<ApprovalItem[]>(`/api/v1/projects/${projectId}/approvals?status=pending`),
+        apiFetch<TaskItem[]>(`/api/v1/projects/${projectId}/tasks`),
+      ]);
+      setApprovals(apprList);
+      setTasks(taskList);
+    } catch {
+      // Silencioso en refresco incremental SSE
+    }
+  }, []);
+
+  const refreshConversations = useCallback(async (projectId: string) => {
+    try {
+      const convList = await apiFetch<Conversation[]>(
+        `/api/v1/projects/${projectId}/conversations`
+      );
+      setConversations(convList);
+      setActiveConv((prev) => {
+        if (!prev) return convList[0] ?? null;
+        return convList.find((c) => c.id === prev.id) ?? convList[0] ?? null;
+      });
+    } catch {
+      // Silencioso en refresco incremental SSE
+    }
+  }, []);
+
+  const refreshPendingMemory = useCallback(async (projectId: string) => {
+    try {
+      const list = await apiFetch<AgentMemoryItem[]>(
+        `/api/v1/projects/${projectId}/agents/memory/pending`
+      );
+      setPendingMemory(list);
+    } catch {
+      // Silencioso en refresco incremental SSE
+    }
+  }, []);
+
   const activeConvIdRef = useRef<string | null>(null);
+  const deltaSeqRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
     activeConvIdRef.current = activeConv?.id ?? null;
   }, [activeConv]);
 
+  const loadActiveInbox = useCallback(async () => {
+    try {
+      const data = await apiFetch<ActiveInboxData>("/api/v1/inbox");
+      setActiveInbox(data);
+    } catch {
+      // Silencioso
+    }
+  }, []);
+
+  const triggerWebNotification = useCallback(
+    (title: string, body: string) => {
+      if (
+        !webNotificationsEnabled ||
+        typeof window === "undefined" ||
+        !("Notification" in window) ||
+        Notification.permission !== "granted"
+      ) {
+        return;
+      }
+      try {
+        const n = new Notification(title, { body });
+        n.onclick = () => {
+          window.focus();
+          setShowActiveInbox(true);
+        };
+      } catch {
+        // Ignorar si el navegador bloquea notificaciones
+      }
+    },
+    [webNotificationsEnabled]
+  );
+
+  function handleToggleWebNotifications() {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (webNotificationsEnabled) {
+      setWebNotificationsEnabled(false);
+      return;
+    }
+    if (Notification.permission === "granted") {
+      setWebNotificationsEnabled(true);
+      return;
+    }
+    void Notification.requestPermission().then((perm) => {
+      setWebNotificationsEnabled(perm === "granted");
+    });
+  }
+
   useEffect(() => {
     void loadProjects();
-  }, [loadProjects]);
+    void loadActiveInbox();
+  }, [loadProjects, loadActiveInbox]);
+
+  useEffect(() => {
+    const onKeyDown = (ev: globalThis.KeyboardEvent) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        setShowGlobalSearch((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const activeProjectId = activeProject?.id ?? null;
   useEffect(() => {
@@ -249,6 +406,7 @@ export default function WorkspacePage() {
     setAgents([]);
     setConversations([]);
     setMessages([]);
+    setRoomMemories([]);
     setApprovals([]);
     setTasks([]);
     setNotes([]);
@@ -257,51 +415,192 @@ export default function WorkspacePage() {
     setMetrics(null);
     setProviders([]);
     setActiveConv(null);
+    setReplyToMsg(null);
     setGroupAgentIds([]);
     setGroupCoordinatorId("");
     setShowGroupForm(false);
+    deltaSeqRef.current.clear();
     void loadProjectData(activeProjectId);
 
     const es = new EventSource(
       `${API_URL}/api/v1/projects/${activeProjectId}/events/stream`,
       { withCredentials: true }
     );
-    const refresh = () => {
-      void loadProjectData(activeProjectId);
-      if (activeConvIdRef.current) {
-        void loadMessages(activeProjectId, activeConvIdRef.current);
+
+    let chatTimer: ReturnType<typeof setTimeout> | null = null;
+    let activityTimer: ReturnType<typeof setTimeout> | null = null;
+    let approvalsTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleChatRefresh = () => {
+      if (chatTimer) return;
+      chatTimer = setTimeout(() => {
+        chatTimer = null;
+        void refreshAgentsAndActivity(activeProjectId);
+        if (activeConvIdRef.current) {
+          void loadMessages(activeProjectId, activeConvIdRef.current);
+        }
+      }, 280);
+    };
+
+    const scheduleActivityRefresh = () => {
+      if (activityTimer) return;
+      activityTimer = setTimeout(() => {
+        activityTimer = null;
+        void refreshAgentsAndActivity(activeProjectId);
+      }, 250);
+    };
+
+    const scheduleApprovalsRefresh = () => {
+      if (approvalsTimer) return;
+      approvalsTimer = setTimeout(() => {
+        approvalsTimer = null;
+        void refreshApprovalsAndTasks(activeProjectId);
+        void refreshAgentsAndActivity(activeProjectId);
+      }, 250);
+    };
+
+    const handleMessageDelta = (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data) as {
+          conversation_id?: string;
+          run_id?: string;
+          message_id?: string;
+          agent_id?: string;
+          seq?: number;
+          delta?: string;
+          done?: boolean;
+        };
+        if (!data.message_id || data.conversation_id !== activeConvIdRef.current) {
+          return;
+        }
+        const msgId = data.message_id;
+        const seq = typeof data.seq === "number" ? data.seq : 0;
+        const lastSeq = deltaSeqRef.current.get(msgId) ?? 0;
+        if (seq > 0 && seq <= lastSeq) {
+          return;
+        }
+        if (seq > 0) {
+          deltaSeqRef.current.set(msgId, seq);
+        }
+        const chunk = data.delta ?? "";
+        const isDone = Boolean(data.done);
+
+        setMessages((prev) => {
+          const idx = prev.findIndex((m) => m.id === msgId);
+          if (idx >= 0) {
+            const next = [...prev];
+            const existing = next[idx];
+            next[idx] = {
+              ...existing,
+              content: `${existing.content}${chunk}`,
+              isStreaming: !isDone,
+            };
+            return next;
+          }
+          if (!chunk && isDone) return prev;
+          return [
+            ...prev,
+            {
+              id: msgId,
+              conversation_id: data.conversation_id!,
+              sender_type: "agent",
+              sender_id: data.agent_id ?? null,
+              message_type: "result",
+              content: chunk,
+              metadata_json: { run_id: data.run_id ?? null, streaming: !isDone },
+              created_at: new Date().toISOString(),
+              isStreaming: !isDone,
+            },
+          ];
+        });
+      } catch {
+        // Ignorar delta malformado
       }
     };
-    es.onmessage = refresh;
-    es.addEventListener("run_started", refresh);
-    es.addEventListener("run_completed", refresh);
-    es.addEventListener("run_cancelled", refresh);
-    es.addEventListener("agent_handoff_enqueued", refresh);
-    es.addEventListener("agent_handoff_blocked", refresh);
-    es.addEventListener("agent_chain_stopped", refresh);
-    es.addEventListener("conversation_participant_invited", refresh);
-    es.addEventListener("delegation_created", refresh);
-    es.addEventListener("delegation_resolved", refresh);
-    es.addEventListener("input_requested", refresh);
-    es.addEventListener("approval_requested", refresh);
-    es.addEventListener("approval_decided", refresh);
-    es.addEventListener("memory_proposed", () => void loadProjectData(activeProjectId));
-    es.addEventListener("conversation_compacted", () => void loadProjectData(activeProjectId));
-    return () => es.close();
-  }, [activeProjectId, loadProjectData, loadMessages]);
+
+    es.addEventListener("message_delta", handleMessageDelta as EventListener);
+    es.addEventListener("run_started", scheduleActivityRefresh);
+    es.addEventListener("run_completed", scheduleChatRefresh);
+    es.addEventListener("run_cancelled", scheduleChatRefresh);
+    es.addEventListener("agent_handoff_enqueued", scheduleChatRefresh);
+    es.addEventListener("agent_handoff_blocked", scheduleChatRefresh);
+    es.addEventListener("agent_chain_stopped", scheduleChatRefresh);
+    es.addEventListener("conversation_participant_invited", () => {
+      void refreshConversations(activeProjectId);
+      scheduleChatRefresh();
+    });
+    es.addEventListener("delegation_created", scheduleApprovalsRefresh);
+    es.addEventListener("delegation_resolved", scheduleApprovalsRefresh);
+    es.addEventListener("input_requested", () => {
+      scheduleApprovalsRefresh();
+      void loadActiveInbox();
+      triggerWebNotification(
+        "Un agente necesita tu respuesta",
+        "Abrí la Bandeja Activa para destrabar el agente."
+      );
+    });
+    es.addEventListener("approval_requested", () => {
+      scheduleApprovalsRefresh();
+      void loadActiveInbox();
+      triggerWebNotification(
+        "Aprobación pendiente",
+        "Un agente solicitó tu confirmación en Multi-Bot ADE."
+      );
+    });
+    es.addEventListener("approval_decided", () => {
+      scheduleApprovalsRefresh();
+      void loadActiveInbox();
+    });
+    es.addEventListener("worktree_summary_ready", () => {
+      void loadActiveInbox();
+      triggerWebNotification(
+        "Cambios listos en Git Worktree",
+        "Un agente terminó de modificar código y generó el resumen."
+      );
+    });
+    es.addEventListener("memory_proposed", () => void refreshPendingMemory(activeProjectId));
+    es.addEventListener("conversation_compacted", () => {
+      void refreshConversations(activeProjectId);
+      if (activeConvIdRef.current) {
+        void loadRoomMemories(activeProjectId, activeConvIdRef.current);
+      }
+    });
+    return () => {
+      if (chatTimer) clearTimeout(chatTimer);
+      if (activityTimer) clearTimeout(activityTimer);
+      if (approvalsTimer) clearTimeout(approvalsTimer);
+      es.close();
+    };
+  }, [
+    activeProjectId,
+    loadProjectData,
+    loadMessages,
+    loadRoomMemories,
+    loadActiveInbox,
+    triggerWebNotification,
+    refreshAgentsAndActivity,
+    refreshApprovalsAndTasks,
+    refreshConversations,
+    refreshPendingMemory,
+  ]);
 
   useEffect(() => {
     setQuickCommands(loadQuickCommands(activeProjectId));
   }, [activeProjectId]);
 
+  const activeConvId = activeConv?.id ?? null;
   useEffect(() => {
-    if (activeProject && activeConv) {
+    if (activeProjectId && activeConvId) {
       setRoutingHint(null);
+      setReplyToMsg(null);
       setShowAddParticipants(false);
+      setShowQuickModels(false);
       setAddParticipantIds([]);
-      void loadMessages(activeProject.id, activeConv.id);
+      setShowRoomInstructions(false);
+      void loadMessages(activeProjectId, activeConvId);
+      void loadRoomMemories(activeProjectId, activeConvId);
     }
-  }, [activeProject, activeConv, loadMessages]);
+  }, [activeProjectId, activeConvId, loadMessages, loadRoomMemories]);
 
   async function handleCreateProject(e: FormEvent) {
     e.preventDefault();
@@ -352,6 +651,7 @@ export default function WorkspacePage() {
             provider_connection_id: newAgentProviderId || null,
             model_id: newAgentModelId.trim() || "mock-default",
             config_json: { send_opencode_session: sendOpencodeSession },
+            grant_default_tools: true,
           }),
         }
       );
@@ -442,18 +742,24 @@ export default function WorkspacePage() {
           body: JSON.stringify({
             type: "group",
             title: groupTitle.trim(),
+            instructions: groupInstructions.trim(),
+            chat_mode: groupChatMode,
             agent_ids: groupAgentIds,
             coordinator_agent_id: groupCoordinatorId || null,
             allow_agent_to_agent: groupAllowAgentToAgent,
             max_agent_hops: groupMaxAgentHops,
+            source_conversation_id: groupSourceConvId || null,
           }),
         }
       );
       setGroupTitle("");
+      setGroupInstructions("");
+      setGroupChatMode("natural");
+      setGroupSourceConvId("");
       setGroupAgentIds([]);
       setGroupCoordinatorId("");
       setGroupAllowAgentToAgent(true);
-      setGroupMaxAgentHops(16);
+      setGroupMaxAgentHops(6);
       setShowGroupForm(false);
       setConversations((prev) => [conv, ...prev]);
       setActiveConv(conv);
@@ -465,7 +771,8 @@ export default function WorkspacePage() {
 
   async function handleUpdateGroupAgentChatSettings(
     nextAllow: boolean,
-    nextMaxHops: number
+    nextMaxHops: number,
+    nextChatMode?: "natural" | "guided_debate"
   ) {
     if (!activeProject || !currentActiveConv || currentActiveConv.type !== "group") return;
     setUpdatingAgentChatSettings(true);
@@ -478,6 +785,7 @@ export default function WorkspacePage() {
           body: JSON.stringify({
             allow_agent_to_agent: nextAllow,
             max_agent_hops: nextMaxHops,
+            ...(nextChatMode ? { chat_mode: nextChatMode } : {}),
           }),
         }
       );
@@ -494,6 +802,111 @@ export default function WorkspacePage() {
     }
   }
 
+  async function handleSaveRoomInstructions(e: FormEvent) {
+    e.preventDefault();
+    if (!activeProject || !currentActiveConv) return;
+    setSavingRoomInstructions(true);
+    setError(null);
+    try {
+      const updated = await apiFetch<Conversation>(
+        `/api/v1/projects/${activeProject.id}/conversations/${currentActiveConv.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ instructions: draftRoomInstructions.trim() }),
+        }
+      );
+      setActiveConv(updated);
+      setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setShowRoomInstructions(false);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "No se pudieron guardar las instrucciones de la sala"
+      );
+    } finally {
+      setSavingRoomInstructions(false);
+    }
+  }
+
+  async function handleAddRoomMemory(e: FormEvent) {
+    e.preventDefault();
+    if (!activeProject || !currentActiveConv || !newRoomMemory.trim()) return;
+    setSavingRoomMemory(true);
+    setError(null);
+    try {
+      const created = await apiFetch<ConversationMemoryItem>(
+        `/api/v1/projects/${activeProject.id}/conversations/${currentActiveConv.id}/memories`,
+        {
+          method: "POST",
+          body: JSON.stringify({ content: newRoomMemory.trim() }),
+        }
+      );
+      setRoomMemories((prev) => [...prev, created]);
+      setNewRoomMemory("");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "No se pudo guardar la memoria de la sala"
+      );
+    } finally {
+      setSavingRoomMemory(false);
+    }
+  }
+
+  async function handleDeleteRoomMemory(memoryId: string) {
+    if (!activeProject || !currentActiveConv) return;
+    setError(null);
+    try {
+      await apiFetch(
+        `/api/v1/projects/${activeProject.id}/conversations/${currentActiveConv.id}/memories/${memoryId}`,
+        { method: "DELETE" }
+      );
+      setRoomMemories((prev) => prev.filter((m) => m.id !== memoryId));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "No se pudo eliminar la memoria de la sala"
+      );
+    }
+  }
+
+  async function handleImportContextFromRoom(e: FormEvent) {
+    e.preventDefault();
+    if (!activeProject || !currentActiveConv || !importSourceConvId) return;
+    setImportingContext(true);
+    setError(null);
+    try {
+      await apiFetch(
+        `/api/v1/projects/${activeProject.id}/conversations/${currentActiveConv.id}/import-context`,
+        {
+          method: "POST",
+          body: JSON.stringify({ source_conversation_id: importSourceConvId }),
+        }
+      );
+      setImportSourceConvId("");
+      setShowImportContext(false);
+      await loadRoomMemories(activeProject.id, currentActiveConv.id);
+      await refreshConversations(activeProject.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo importar el contexto");
+    } finally {
+      setImportingContext(false);
+    }
+  }
+
+  function handleSelectGlobalSearchResult(result: GlobalSearchResult) {
+    const targetProject = projects.find((p) => p.id === result.project_id);
+    if (targetProject && targetProject.id !== activeProject?.id) {
+      setActiveProject(targetProject);
+    }
+    if (result.kind === "board_note") {
+      setActiveTab("board");
+    } else if (result.kind === "worktree") {
+      setActiveTab("settings");
+    } else if (result.conversation_id) {
+      setActiveTab("chat");
+      const foundConv = conversations.find((c) => c.id === result.conversation_id);
+      if (foundConv) setActiveConv(foundConv);
+    }
+  }
+
   async function handleStopConversationChain() {
     if (!activeProject || !currentActiveConv) return;
     setStoppingChain(true);
@@ -504,7 +917,7 @@ export default function WorkspacePage() {
         { method: "POST" }
       );
       await loadMessages(activeProject.id, currentActiveConv.id);
-      await loadProjectData(activeProject.id);
+      await refreshAgentsAndActivity(activeProject.id);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "No se pudo detener la charla entre agentes"
@@ -519,27 +932,52 @@ export default function WorkspacePage() {
     if (!activeProject || !activeConv || !draftMsg.trim()) return;
     setError(null);
     const content = draftMsg.trim();
+    const replyTarget = replyToMsg;
+    const tempId = `optimistic-${crypto.randomUUID()}`;
+    const optimisticMsg: ChatMessage = {
+      id: tempId,
+      conversation_id: activeConv.id,
+      reply_to_message_id: replyTarget?.id ?? null,
+      sender_type: "user",
+      sender_id: null,
+      message_type: "chat",
+      content,
+      created_at: new Date().toISOString(),
+    };
     setDraftMsg("");
+    setReplyToMsg(null);
+    setMessages((prev) => [...prev, optimisticMsg]);
     try {
       const res = await apiFetch<PostMessageResult>(
         `/api/v1/projects/${activeProject.id}/conversations/${activeConv.id}/messages`,
         {
           method: "POST",
           headers: { "Idempotency-Key": crypto.randomUUID() },
-          body: JSON.stringify({ content }),
+          body: JSON.stringify({
+            content,
+            reply_to_message_id: replyTarget?.id ?? null,
+          }),
         }
       );
+      setMessages((prev) => {
+        const withoutTemp = prev.filter((m) => m.id !== tempId);
+        if (withoutTemp.some((m) => m.id === res.message.id)) {
+          return withoutTemp;
+        }
+        return [...withoutTemp, res.message];
+      });
       if (res.enqueued_run_ids.length === 0 && res.routing_reason === "no_mention_or_coordinator") {
         setRoutingHint(
-          "Ningún agente intervino: mencioná con @slug o definí un coordinador en la sala."
+          "Ningún agente intervino: mencioná con @slug, @todos, respondé un mensaje o definí un coordinador."
         );
       } else {
         setRoutingHint(null);
       }
-      await loadMessages(activeProject.id, activeConv.id);
-      await loadProjectData(activeProject.id);
+      void refreshAgentsAndActivity(activeProject.id);
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
       setDraftMsg(content);
+      setReplyToMsg(replyTarget);
       setError(err instanceof Error ? err.message : "No se pudo enviar el mensaje");
     }
   }
@@ -790,22 +1228,48 @@ export default function WorkspacePage() {
     }
   }
 
-  function handleReplyToAgent(agent: AgentProfile) {
-    const mention = `@${agent.slug}`;
-    setDraftMsg((prev) => {
-      const trimmed = prev.trimStart();
-      if (
-        trimmed.toLowerCase().startsWith(`${mention.toLowerCase()} `) ||
-        trimmed.toLowerCase() === mention.toLowerCase()
-      ) {
-        return prev;
-      }
-      return trimmed ? `${mention} ${trimmed}` : `${mention} `;
-    });
+  function handleReplyToMessage(msg: ChatMessage) {
+    setReplyToMsg(msg);
     setTimeout(() => {
       chatInputRef.current?.focus();
     }, 0);
   }
+
+  const messagesById = useMemo(
+    () => Object.fromEntries(messages.map((m) => [m.id, m])),
+    [messages]
+  );
+
+  const visibleMessagesWithSteps = useMemo(() => {
+    const completedRunIds = new Set<string>();
+    const stepsByRunId = new Map<string, ChatMessage[]>();
+
+    for (const m of messages) {
+      const runId =
+        typeof m.metadata_json?.run_id === "string" ? m.metadata_json.run_id : null;
+      if (!runId) continue;
+      if (m.message_type === "result") {
+        completedRunIds.add(runId);
+      } else if (m.message_type === "progress_ack") {
+        const list = stepsByRunId.get(runId) ?? [];
+        list.push(m);
+        stepsByRunId.set(runId, list);
+      }
+    }
+
+    const items: Array<{ message: ChatMessage; steps: ChatMessage[] }> = [];
+    for (const m of messages) {
+      const runId =
+        typeof m.metadata_json?.run_id === "string" ? m.metadata_json.run_id : null;
+      if (m.message_type === "progress_ack" && runId && completedRunIds.has(runId)) {
+        continue;
+      }
+      const attachedSteps =
+        m.message_type === "result" && runId ? stepsByRunId.get(runId) ?? [] : [];
+      items.push({ message: m, steps: attachedSteps });
+    }
+    return items;
+  }, [messages]);
 
   const activeParticipants = (activeConv?.participant_agent_ids || [])
     .map((id) => agentsById[id])
@@ -1097,6 +1561,25 @@ export default function WorkspacePage() {
                   placeholder="Nombre de la sala grupal..."
                   className={`w-full ${inputBase}`}
                 />
+                <textarea
+                  aria-label="Instrucciones o propósito de la sala"
+                  value={groupInstructions}
+                  onChange={(e) => setGroupInstructions(e.target.value)}
+                  rows={2}
+                  placeholder="Propósito / instrucciones de la sala (opcional)..."
+                  className={`w-full ${inputBase}`}
+                />
+                <select
+                  aria-label="Modo de dinámica grupal"
+                  value={groupChatMode}
+                  onChange={(e) =>
+                    setGroupChatMode(e.target.value as "natural" | "guided_debate")
+                  }
+                  className={`w-full ${inputBase}`}
+                >
+                  <option value="natural">Modo: Equipo natural (rápido, sin eco)</option>
+                  <option value="guided_debate">Modo: Debate guiado (Turn Director)</option>
+                </select>
                 <div className="space-y-1.5">
                   <p className="text-xs text-muted">Participantes (mín. 2):</p>
                   {agents.map((a) => (
@@ -1121,7 +1604,7 @@ export default function WorkspacePage() {
                   onChange={(e) => setGroupCoordinatorId(e.target.value)}
                   className={`w-full ${inputBase}`}
                 >
-                  <option value="">Sin coordinador (solo @menciones)</option>
+                  <option value="">Sin coordinador (router rápido / @menciones)</option>
                   {groupAgentIds.map((id) => {
                     const a = agentsById[id];
                     return a ? (
@@ -1137,7 +1620,7 @@ export default function WorkspacePage() {
                     checked={groupAllowAgentToAgent}
                     onChange={(e) => setGroupAllowAgentToAgent(e.target.checked)}
                   />
-                  <span>Permitir diálogo fluido entre agentes</span>
+                  <span>Permitir diálogo entre agentes</span>
                 </label>
                 {groupAllowAgentToAgent && (
                   <select
@@ -1146,13 +1629,26 @@ export default function WorkspacePage() {
                     onChange={(e) => setGroupMaxAgentHops(Number(e.target.value))}
                     className={`w-full ${inputBase}`}
                   >
-                    {[8, 12, 16, 24, 30].map((n) => (
+                    {[4, 6, 8, 12, 16, 24].map((n) => (
                       <option key={n} value={n}>
                         Techo de charla: máx. {n} turnos
                       </option>
                     ))}
                   </select>
                 )}
+                <select
+                  aria-label="Traer contexto de otra sala (opcional)"
+                  value={groupSourceConvId}
+                  onChange={(e) => setGroupSourceConvId(e.target.value)}
+                  className={`w-full ${inputBase}`}
+                >
+                  <option value="">Sin contexto importado de otra sala</option>
+                  {conversations.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      Traer resumen de: {c.title}
+                    </option>
+                  ))}
+                </select>
                 <button
                   type="submit"
                   disabled={groupAgentIds.length < 2 || !groupTitle.trim()}
@@ -1419,9 +1915,38 @@ export default function WorkspacePage() {
               );
             })}
           </nav>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowGlobalSearch(true)}
+              title="Búsqueda global (Ctrl+K)"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border-subtle bg-elevated px-2.5 py-1.5 text-xs text-secondary hover:text-foreground hover:border-border-strong transition-colors cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Buscar</span>
+              <kbd className="hidden md:inline rounded border border-border-strong bg-surface px-1 font-mono text-[10px] text-muted">
+                Ctrl+K
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void loadActiveInbox();
+                setShowActiveInbox(true);
+              }}
+              aria-label="Abrir bandeja activa"
+              title="Bandeja activa global"
+              className="relative inline-flex items-center gap-1.5 rounded-xl border border-border-subtle bg-elevated px-2.5 py-1.5 text-xs font-medium text-secondary hover:text-foreground hover:border-border-strong transition-colors cursor-pointer"
+            >
+              <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+              {(activeInbox?.total_pending ?? 0) > 0 && (
+                <span className="rounded-full bg-amber-500 px-1.5 py-0.25 font-mono text-[10px] font-bold text-white">
+                  {activeInbox?.total_pending}
+                </span>
+              )}
+            </button>
             {activeProject && (
-              <span className="text-xs text-muted">
+              <span className="hidden xl:inline text-xs text-muted">
                 Proyecto: <strong className="text-foreground">{activeProject.name}</strong>
               </span>
             )}
@@ -1459,50 +1984,70 @@ export default function WorkspacePage() {
                         : `${activeConv.title} · Chat directo 1:1`
                       : "Seleccioná o creá una conversación"}
                   </span>
-                  {currentActiveConv?.type === "group" && (
+                  {currentActiveConv && (
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={updatingAgentChatSettings}
-                        onClick={() =>
-                          void handleUpdateGroupAgentChatSettings(
-                            !currentActiveConv.allow_agent_to_agent,
-                            currentActiveConv.max_agent_hops ?? 16
-                          )
-                        }
-                        title="Permite que los agentes conversen de forma fluida (vía @menciones directas y Director de turnos)"
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
-                          currentActiveConv.allow_agent_to_agent
-                            ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-emerald-500/15 dark:text-emerald-300"
-                            : "border-border-strong bg-surface text-secondary hover:bg-canvas"
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-1.5 w-1.5 rounded-full ${
-                            currentActiveConv.allow_agent_to_agent ? "bg-emerald-500" : "bg-muted"
-                          }`}
-                          aria-hidden="true"
-                        />
-                        <span>
-                          Diálogo: {currentActiveConv.allow_agent_to_agent ? "ON" : "OFF"}
-                        </span>
-                      </button>
-                      {currentActiveConv.allow_agent_to_agent && (
-                        <select
-                          aria-label="Límite de turnos entre agentes"
-                          disabled={updatingAgentChatSettings}
-                          value={currentActiveConv.max_agent_hops ?? 16}
-                          onChange={(e) =>
-                            void handleUpdateGroupAgentChatSettings(true, Number(e.target.value))
-                          }
-                          className="rounded-lg border border-border-strong bg-surface px-2 py-1 text-xs text-secondary focus:outline-none focus:ring-2 focus:ring-accent/30"
-                        >
-                          {[8, 12, 16, 24, 30].map((n) => (
-                            <option key={n} value={n}>
-                              Máx. {n} turnos
-                            </option>
-                          ))}
-                        </select>
+                      {currentActiveConv.type === "group" && (
+                        <>
+                          <select
+                            aria-label="Modo de conversación grupal"
+                            disabled={updatingAgentChatSettings}
+                            value={currentActiveConv.chat_mode || "natural"}
+                            onChange={(e) =>
+                              void handleUpdateGroupAgentChatSettings(
+                                Boolean(currentActiveConv.allow_agent_to_agent),
+                                currentActiveConv.max_agent_hops ?? 6,
+                                e.target.value as "natural" | "guided_debate"
+                              )
+                            }
+                            className="rounded-lg border border-border-strong bg-surface px-2 py-1 text-xs text-secondary focus:outline-none focus:ring-2 focus:ring-accent/30"
+                          >
+                            <option value="natural">Equipo natural</option>
+                            <option value="guided_debate">Debate guiado</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={updatingAgentChatSettings}
+                            onClick={() =>
+                              void handleUpdateGroupAgentChatSettings(
+                                !currentActiveConv.allow_agent_to_agent,
+                                currentActiveConv.max_agent_hops ?? 6
+                              )
+                            }
+                            title="Permite que los agentes se consulten entre sí en la sala"
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                              currentActiveConv.allow_agent_to_agent
+                                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                : "border-border-strong bg-surface text-secondary hover:bg-canvas"
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-1.5 w-1.5 rounded-full ${
+                                currentActiveConv.allow_agent_to_agent ? "bg-emerald-500" : "bg-muted"
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span>
+                              Diálogo: {currentActiveConv.allow_agent_to_agent ? "ON" : "OFF"}
+                            </span>
+                          </button>
+                          {currentActiveConv.allow_agent_to_agent && (
+                            <select
+                              aria-label="Límite de turnos entre agentes"
+                              disabled={updatingAgentChatSettings}
+                              value={currentActiveConv.max_agent_hops ?? 6}
+                              onChange={(e) =>
+                                void handleUpdateGroupAgentChatSettings(true, Number(e.target.value))
+                              }
+                              className="rounded-lg border border-border-strong bg-surface px-2 py-1 text-xs text-secondary focus:outline-none focus:ring-2 focus:ring-accent/30"
+                            >
+                              {[4, 6, 8, 12, 16, 24].map((n) => (
+                                <option key={n} value={n}>
+                                  Máx. {n} turnos
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </>
                       )}
                       {hasActiveConvChain && (
                         <button
@@ -1518,17 +2063,237 @@ export default function WorkspacePage() {
                       <button
                         type="button"
                         onClick={() => {
-                          setShowAddParticipants((v) => !v);
-                          setAddParticipantIds([]);
+                          setShowQuickModels((v) => !v);
+                          setShowRoomInstructions(false);
+                          setShowRoomMemories(false);
+                          setShowImportContext(false);
+                          setShowAddParticipants(false);
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-medium text-accent hover:bg-canvas transition-colors cursor-pointer shrink-0"
+                        title="Cambiar rápidamente el modelo o proveedor de cada agente en esta sala"
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                          showQuickModels
+                            ? "border-accent/50 bg-accent/10 text-accent"
+                            : "border-border-strong bg-surface text-secondary hover:bg-canvas"
+                        }`}
                       >
-                        <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{showAddParticipants ? "Cerrar" : "Añadir agente"}</span>
+                        <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Modelos</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftRoomInstructions(currentActiveConv.instructions ?? "");
+                          setShowRoomInstructions((v) => !v);
+                          setShowQuickModels(false);
+                          setShowRoomMemories(false);
+                          setShowAddParticipants(false);
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                          showRoomInstructions || currentActiveConv.instructions
+                            ? "border-accent/50 bg-accent/10 text-accent"
+                            : "border-border-strong bg-surface text-secondary hover:bg-canvas"
+                        }`}
+                      >
+                        <Pencil className="h-3 w-3" aria-hidden="true" />
+                        <span>Instrucciones</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowRoomMemories((v) => !v);
+                          setShowRoomInstructions(false);
+                          setShowAddParticipants(false);
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                          showRoomMemories || roomMemories.length > 0
+                            ? "border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-sky-500/45 dark:bg-sky-500/15 dark:text-sky-300"
+                            : "border-border-strong bg-surface text-secondary hover:bg-canvas"
+                        }`}
+                      >
+                        <Brain className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Memorias ({roomMemories.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowImportContext((v) => !v);
+                          setShowRoomMemories(false);
+                          setShowRoomInstructions(false);
+                          setShowAddParticipants(false);
+                        }}
+                        title="Importar resumen y memorias de otra sala"
+                        className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-medium text-secondary hover:bg-canvas transition-colors cursor-pointer shrink-0"
+                      >
+                        <Import className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Importar contexto</span>
+                      </button>
+                      {currentActiveConv.type === "group" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAddParticipants((v) => !v);
+                            setShowRoomMemories(false);
+                            setShowRoomInstructions(false);
+                            setAddParticipantIds([]);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-medium text-accent hover:bg-canvas transition-colors cursor-pointer shrink-0"
+                        >
+                          <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{showAddParticipants ? "Cerrar" : "Añadir agente"}</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
+
+                {currentActiveConv && activeProject && showQuickModels && (
+                  <QuickAgentModelsBar
+                    projectId={activeProject.id}
+                    participants={activeParticipants}
+                    providers={providers}
+                    onAgentUpdated={(updated) =>
+                      setAgents((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
+                    }
+                    onClose={() => setShowQuickModels(false)}
+                    onError={setError}
+                  />
+                )}
+
+                {currentActiveConv && showImportContext && (
+                  <form
+                    onSubmit={handleImportContextFromRoom}
+                    className="mt-2.5 pt-2.5 border-t border-border-subtle flex flex-wrap items-center gap-2"
+                  >
+                    <select
+                      aria-label="Sala origen para importar contexto"
+                      value={importSourceConvId}
+                      onChange={(e) => setImportSourceConvId(e.target.value)}
+                      className={`flex-1 min-w-[200px] ${inputBase}`}
+                    >
+                      <option value="">Elegí otra sala para traer su resumen y memorias...</option>
+                      {conversations
+                        .filter((c) => c.id !== currentActiveConv.id)
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.title} ({c.type === "group" ? "Grupal" : "1:1"})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={importingContext || !importSourceConvId}
+                      className="rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 cursor-pointer"
+                    >
+                      {importingContext ? "Importando..." : "Importar"}
+                    </button>
+                  </form>
+                )}
+
+                {currentActiveConv && showRoomInstructions && (
+                  <form
+                    onSubmit={handleSaveRoomInstructions}
+                    className="mt-2.5 pt-2.5 border-t border-border-subtle space-y-2"
+                  >
+                    <p className="text-xs font-medium text-secondary">
+                      Propósito e instrucciones compartidas de esta sala (se inyectan en el contexto dinámico):
+                    </p>
+                    <textarea
+                      aria-label="Editar instrucciones de la sala"
+                      value={draftRoomInstructions}
+                      onChange={(e) => setDraftRoomInstructions(e.target.value)}
+                      rows={3}
+                      placeholder="Ej: Estamos diseñando el módulo de pagos con FastAPI + Postgres 18..."
+                      className={`w-full ${inputBase}`}
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={savingRoomInstructions}
+                        className="rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
+                      >
+                        {savingRoomInstructions ? "Guardando..." : "Guardar instrucciones"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowRoomInstructions(false)}
+                        className="rounded-xl border border-border-strong bg-surface px-3 py-1.5 text-xs font-medium text-secondary hover:bg-canvas cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {currentActiveConv && showRoomMemories && (
+                  <div className="mt-2.5 pt-2.5 border-t border-border-subtle space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-secondary">
+                        Memorias compartidas de la sala (visibles para todos los participantes):
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowRoomMemories(false)}
+                        className="text-xs text-muted hover:text-foreground cursor-pointer"
+                      >
+                        Cerrar
+                      </button>
+                    </div>
+                    <form onSubmit={handleAddRoomMemory} className="flex gap-2">
+                      <input
+                        aria-label="Nueva memoria compartida de sala"
+                        value={newRoomMemory}
+                        onChange={(e) => setNewRoomMemory(e.target.value)}
+                        maxLength={500}
+                        placeholder="Agregar decisión o dato durable de esta sala (máx. 500 chars)..."
+                        className={`flex-1 ${inputBase}`}
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingRoomMemory || !newRoomMemory.trim()}
+                        className="rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
+                      >
+                        Guardar
+                      </button>
+                    </form>
+                    {roomMemories.length === 0 ? (
+                      <p className="text-xs text-muted">
+                        Aún no hay memorias en esta sala. Los agentes también pueden guardar decisiones con{" "}
+                        <code className="font-mono">conversation.remember</code>.
+                      </p>
+                    ) : (
+                      <ul className="space-y-1.5 max-h-44 overflow-y-auto">
+                        {roomMemories.map((mem) => {
+                          const authorAgent = mem.author_id ? agentsById[mem.author_id] : null;
+                          return (
+                            <li
+                              key={mem.id}
+                              className="flex items-start justify-between gap-2 rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <p className="text-foreground whitespace-pre-wrap">{mem.content}</p>
+                                <p className="font-mono text-[11px] text-muted">
+                                  {authorAgent
+                                    ? `por @${authorAgent.slug}`
+                                    : mem.author_type === "user"
+                                    ? "por usuario"
+                                    : "sistema"}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                aria-label="Eliminar memoria de sala"
+                                onClick={() => void handleDeleteRoomMemory(mem.id)}
+                                className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                )}
 
                 {activeConv?.type === "group" && showAddParticipants && (
                   <form
@@ -1594,7 +2359,7 @@ export default function WorkspacePage() {
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 bg-canvas/40">
-                {messages.map((m) => {
+                {visibleMessagesWithSteps.map(({ message: m, steps }) => {
                   if (m.sender_type === "system") {
                     return (
                       <div
@@ -1611,6 +2376,20 @@ export default function WorkspacePage() {
                     ? getAgentColor(senderAgent.slug || senderAgent.id)
                     : null;
                   const isCollapsed = Boolean(collapsedMsgIds[m.id]);
+                  const runId =
+                    typeof m.metadata_json?.run_id === "string"
+                      ? m.metadata_json.run_id
+                      : m.id;
+                  const stepsExpanded = Boolean(expandedStepRunIds[runId]);
+                  const quotedMsg = m.reply_to_message_id
+                    ? messagesById[m.reply_to_message_id]
+                    : null;
+                  const quotedAuthor = quotedMsg
+                    ? quotedMsg.sender_type === "user"
+                      ? "usuario"
+                      : `@${agentsById[quotedMsg.sender_id || ""]?.slug || "agente"}`
+                    : null;
+
                   return (
                     <div
                       key={m.id}
@@ -1626,15 +2405,36 @@ export default function WorkspacePage() {
                             } text-foreground shadow-xs`
                       }`}
                     >
+                      {quotedMsg && (
+                        <div className="mb-2 rounded-lg border-l-2 border-accent/60 bg-elevated/70 px-2.5 py-1 text-xs text-muted">
+                          <span className="font-mono font-semibold text-secondary">
+                            {quotedAuthor}
+                            {quotedMsg.sequence ? ` #${quotedMsg.sequence}` : ""}:
+                          </span>{" "}
+                          <span className="line-clamp-1">{quotedMsg.content}</span>
+                        </div>
+                      )}
                       {senderAgent && (
                         <div className="mb-1 flex items-center justify-between gap-2">
-                          <p
-                            className={`font-mono text-xs font-semibold truncate ${
-                              agentColor?.text || "text-accent"
-                            }`}
-                          >
-                            {senderAgent.name} (@{senderAgent.slug})
-                          </p>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <p
+                              className={`font-mono text-xs font-semibold truncate ${
+                                agentColor?.text || "text-accent"
+                              }`}
+                            >
+                              {senderAgent.name} (@{senderAgent.slug})
+                            </p>
+                            {m.sequence ? (
+                              <span className="font-mono text-[10px] text-muted">
+                                #{m.sequence}
+                              </span>
+                            ) : null}
+                            {m.isStreaming && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent animate-pulse">
+                                escribiendo...
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
@@ -1658,14 +2458,48 @@ export default function WorkspacePage() {
                             <button
                               type="button"
                               aria-label={`Responder a @${senderAgent.slug}`}
-                              title={`Responder a @${senderAgent.slug}`}
-                              onClick={() => handleReplyToAgent(senderAgent)}
+                              title={`Responder a este mensaje de @${senderAgent.slug}`}
+                              onClick={() => handleReplyToMessage(m)}
                               className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-medium text-muted hover:text-accent hover:bg-elevated transition-colors cursor-pointer"
                             >
                               <Reply className="h-3 w-3" aria-hidden="true" />
                               <span>Responder</span>
                             </button>
                           </div>
+                        </div>
+                      )}
+                      {steps.length > 0 && !isCollapsed && (
+                        <div className="mb-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedStepRunIds((prev) => ({
+                                ...prev,
+                                [runId]: !prev[runId],
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-elevated/80 px-2 py-0.5 text-[11px] font-medium text-muted hover:text-foreground transition-colors cursor-pointer"
+                          >
+                            {stepsExpanded ? (
+                              <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            <span>
+                              {stepsExpanded
+                                ? `Ocultar ${steps.length} paso(s) intermedio(s)`
+                                : `Ver ${steps.length} paso(s) intermedio(s)`}
+                            </span>
+                          </button>
+                          {stepsExpanded && (
+                            <div className="mt-1.5 space-y-1 rounded-xl border border-border-subtle bg-elevated/50 p-2 text-xs text-muted italic">
+                              {steps.map((st) => (
+                                <p key={st.id} className="whitespace-pre-wrap">
+                                  {st.content}
+                                </p>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                       {isCollapsed ? (
@@ -1841,6 +2675,16 @@ export default function WorkspacePage() {
                   {activeConv?.type === "group" && activeParticipants.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs text-muted">Mencionar:</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftMsg((prev) => `${prev}${prev ? " " : ""}@todos `);
+                          chatInputRef.current?.focus();
+                        }}
+                        className="rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 font-mono text-xs font-semibold text-accent hover:bg-accent/20 transition-colors cursor-pointer"
+                      >
+                        @todos
+                      </button>
                       {activeParticipants.map((a) => {
                         const agentColor = getAgentColor(a.slug || a.id);
                         return (
@@ -1872,6 +2716,28 @@ export default function WorkspacePage() {
                     <span>Comandos ({quickCommands.length})</span>
                   </button>
                 </div>
+                {replyToMsg && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-accent/35 bg-accent/5 px-3 py-1.5 text-xs">
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <Reply className="h-3.5 w-3.5 text-accent shrink-0" aria-hidden="true" />
+                      <span className="font-mono font-semibold text-accent shrink-0">
+                        {replyToMsg.sender_type === "user"
+                          ? "usuario"
+                          : `@${agentsById[replyToMsg.sender_id || ""]?.slug || "agente"}`}
+                        {replyToMsg.sequence ? ` #${replyToMsg.sequence}` : ""}:
+                      </span>
+                      <span className="truncate text-secondary">{replyToMsg.content}</span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Cancelar respuesta citada"
+                      onClick={() => setReplyToMsg(null)}
+                      className="rounded-lg p-1 text-muted hover:text-foreground hover:bg-elevated transition-colors cursor-pointer shrink-0"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
                 {routingHint && (
                   <p
                     role="status"
@@ -2231,6 +3097,27 @@ export default function WorkspacePage() {
         onCommandsChange={setQuickCommands}
         onSelectCommand={handleApplyQuickCommand}
         onClose={() => setShowQuickCommandsModal(false)}
+      />
+      <GlobalSearchModal
+        open={showGlobalSearch}
+        onClose={() => setShowGlobalSearch(false)}
+        onSelectResult={handleSelectGlobalSearchResult}
+      />
+      <ActiveInboxDrawer
+        open={showActiveInbox}
+        inbox={activeInbox}
+        notificationsEnabled={webNotificationsEnabled}
+        onToggleNotifications={handleToggleWebNotifications}
+        onClose={() => setShowActiveInbox(false)}
+        onRefresh={async () => {
+          await loadActiveInbox();
+          if (activeProjectId) await loadProjectData(activeProjectId);
+        }}
+        onJumpToProject={(pid, tab) => {
+          const proj = projects.find((p) => p.id === pid);
+          if (proj && proj.id !== activeProject?.id) setActiveProject(proj);
+          setActiveTab(tab);
+        }}
       />
     </div>
   );

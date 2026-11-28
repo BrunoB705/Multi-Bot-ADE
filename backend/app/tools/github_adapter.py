@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -15,6 +16,7 @@ class ToolExecutionContext:
     secret_value: str | None = None
     constraints: dict[str, Any] | None = None
     http_transport: httpx.AsyncBaseTransport | None = None
+    workspace_root: Path | None = None
 
 
 def _parse_repo(args: dict[str, Any], constraints: dict[str, Any] | None) -> tuple[str, str]:

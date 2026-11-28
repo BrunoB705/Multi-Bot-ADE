@@ -246,7 +246,7 @@ async def test_sandbox_write_file_and_edit_file_require_human_approval(
         for action in ("write_file", "edit_file"):
             client.put(
                 f"/api/v1/projects/{pid}/agents/{agent_id}/permissions",
-                json={"tool_name": "sandbox", "action_name": action, "policy": "allow_auto"},
+                json={"tool_name": "sandbox", "action_name": action, "policy": "require_approval"},
             )
         conv_id = client.post(
             f"/api/v1/projects/{pid}/conversations",
@@ -863,10 +863,12 @@ async def test_task_complete_assigned_filter_and_context_injection(tmp_path: Pat
         session_secret="test-session-secret",
     )
     app = create_app(settings_override=settings)
-    seen_system_prompts: list[str] = []
+    seen_context_blocks: list[str] = []
 
     def _script(model_id: str, messages: list[dict[str, Any]]) -> ModelResponse:
-        seen_system_prompts.append(str(messages[0].get("content", "")))
+        seen_context_blocks.append(
+            "\n".join(str(m.get("content", "")) for m in messages[:2])
+        )
         tool_msgs = [m for m in messages if m.get("role") == "tool"]
         if tool_msgs:
             return ModelResponse(
@@ -962,8 +964,8 @@ async def test_task_complete_assigned_filter_and_context_injection(tmp_path: Pat
             run_b = await session.get(AgentRun, r_b["enqueued_run_ids"][0])
             assert run_b is not None and "permission_denied" in (run_b.result_text or "")
 
-        # Alpha ve fecha UTC, @beta en agentes del proyecto, y su tarea asignada en system prompt
-        seen_system_prompts.clear()
+        # Alpha ve fecha UTC, @beta en agentes del proyecto, y su tarea asignada en el contexto
+        seen_context_blocks.clear()
         client.post(
             f"/api/v1/projects/{pid}/conversations/{conv_a}/messages",
             json={"content": f"completar {tid_alpha}"},
@@ -971,10 +973,10 @@ async def test_task_complete_assigned_filter_and_context_injection(tmp_path: Pat
         assert await run_worker_once(
             session_factory=app.state.session_factory, runtime=runtime, worker_id="w-tc2"
         )
-        assert "Fecha y hora actual (UTC):" in seen_system_prompts[0]
-        assert "beta (Beta)" in seen_system_prompts[0]
-        assert "Tarea propia de Alpha" in seen_system_prompts[0]
-        assert "Tarea ajena de Beta" not in seen_system_prompts[0]
+        assert "Fecha actual (UTC):" in seen_context_blocks[0]
+        assert "beta (Beta)" in seen_context_blocks[0]
+        assert "Tarea propia de Alpha" in seen_context_blocks[0]
+        assert "Tarea ajena de Beta" not in seen_context_blocks[0]
 
         async with app.state.session_factory() as session:
             done_task = await session.get(Task, tid_alpha)

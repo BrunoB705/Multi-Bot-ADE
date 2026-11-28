@@ -10,9 +10,13 @@ from app.api.auth import router as auth_router
 from app.api.automation import router as automation_router
 from app.api.conversations import router as conversations_router
 from app.api.deps import bootstrap_owner_user
+from app.api.git_workspace import router as git_workspace_router
+from app.api.handoff_rules import router as handoff_rules_router
+from app.api.inbox_and_push import router as inbox_and_push_router
 from app.api.integrations import router as integrations_router
 from app.api.projects import router as projects_router
 from app.api.runs_and_approvals import router as runs_and_approvals_router
+from app.api.search import router as search_router
 from app.api.voice import router as voice_router
 from app.api.workspace import router as workspace_router
 from app.core.config import Settings, get_settings
@@ -22,6 +26,7 @@ from app.infrastructure.db.session import (
     create_session_factory,
     init_db_schema,
 )
+from app.infrastructure.realtime.bus import get_realtime_bus
 
 
 def create_app(settings_override: Settings | None = None) -> FastAPI:
@@ -52,6 +57,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.state.session_factory = session_factory
     app.state.session_manager = session_manager
     app.state.secret_vault = secret_vault
+    app.state.realtime_bus = get_realtime_bus(settings.database_url)
 
     app.add_middleware(
         CORSMiddleware,
@@ -78,6 +84,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(integrations_router)
     app.include_router(voice_router)
     app.include_router(automation_router)
+    app.include_router(git_workspace_router)
+    app.include_router(handoff_rules_router)
+    app.include_router(inbox_and_push_router)
+    app.include_router(search_router)
     return app
 
 

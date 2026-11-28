@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db_session
 from app.api.projects import get_owned_project
-from app.domain.enums import ApprovalStatus, PermissionPolicy, RunStatus
+from app.core.security import generate_uuidv7
+from app.domain.enums import ApprovalStatus, PermissionPolicy, RunStatus, RunTriggerType
 from app.infrastructure.db.base import utcnow
 from app.infrastructure.db.models import (
     AgentProfile,
@@ -397,7 +398,46 @@ async def decide_approval(
     appr.decided_at = utcnow()
 
     run = await session.get(AgentRun, appr.run_id)
-    if run and run.status == RunStatus.AWAITING_APPROVAL.value:
+    if appr.tool_name == "handoff_rule" and payload.decision == ApprovalStatus.APPROVED:
+        args = appr.redacted_args_json or {}
+        target_agent_id = args.get("target_agent_id")
+        conv_id = args.get("conversation_id")
+        if isinstance(target_agent_id, str) and isinstance(conv_id, str):
+            child_run = AgentRun(
+                id=generate_uuidv7(),
+                project_id=project_id,
+                agent_id=target_agent_id,
+                conversation_id=conv_id,
+                parent_run_id=appr.run_id,
+                correlation_id=str(args.get("correlation_id") or appr.run_id),
+                status=RunStatus.QUEUED.value,
+                trigger_type=RunTriggerType.AGENT_MENTION.value,
+                depth=int(args.get("next_depth") or 1),
+                input_json={
+                    "message_id": args.get("message_id"),
+                    "from_agent_slug": args.get("source_agent_slug"),
+                    "handoff_rule_id": args.get("rule_id"),
+                    "handoff_rule_name": args.get("rule_name"),
+                    "handoff_instruction": args.get("prompt_template") or "",
+                    "routing_reason": f"handoff_rule_approved:{args.get('rule_name', '')}",
+                },
+            )
+            session.add(child_run)
+            await session.flush()
+            session.add(
+                ExecutionEvent(
+                    project_id=project_id,
+                    run_id=appr.run_id,
+                    event_type="approval_decided",
+                    payload_json={
+                        "approval_id": appr.id,
+                        "decision": appr.status,
+                        "child_run_id": child_run.id,
+                    },
+                )
+            )
+            await enqueue_job(session, job_type="execute_run", payload={"run_id": child_run.id})
+    elif run and run.status == RunStatus.AWAITING_APPROVAL.value:
         run.status = RunStatus.QUEUED.value
         session.add(
             ExecutionEvent(
@@ -423,39 +463,85 @@ async def stream_project_events(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> StreamingResponse:
-    """Stream SSE con replay desde PostgreSQL usando Last-Event-ID."""
+    """Stream SSE en tiempo real vía PG LISTEN/NOTIFY con replay desde BD por Last-Event-ID."""
     await get_owned_project(project_id, current_user, session)
     session_factory = request.app.state.session_factory
+    bus = getattr(request.app.state, "realtime_bus", None)
+
+    async def _fetch_persisted_events(after_id: str | None) -> list[ExecutionEvent]:
+        async with session_factory() as poll_session:
+            stmt = select(ExecutionEvent).where(ExecutionEvent.project_id == project_id)
+            if after_id:
+                stmt = stmt.where(ExecutionEvent.id > after_id)
+            stmt = stmt.order_by(ExecutionEvent.id.asc()).limit(100)
+            return list((await poll_session.execute(stmt)).scalars().all())
+
+    def _format_persisted(ev: ExecutionEvent) -> str:
+        data = json.dumps(
+            {
+                "id": ev.id,
+                "run_id": ev.run_id,
+                "event_type": ev.event_type,
+                "payload": ev.payload_json,
+                "created_at": ev.created_at.isoformat(),
+            },
+            ensure_ascii=False,
+        )
+        return f"id: {ev.id}\nevent: {ev.event_type}\ndata: {data}\n\n"
 
     async def event_generator() -> AsyncIterator[str]:
         cursor = last_event_id
-        while True:
-            async with session_factory() as poll_session:
-                stmt = select(ExecutionEvent).where(ExecutionEvent.project_id == project_id)
-                if cursor:
-                    stmt = stmt.where(ExecutionEvent.id > cursor)
-                stmt = stmt.order_by(ExecutionEvent.id.asc()).limit(50)
-                events = (await poll_session.execute(stmt)).scalars().all()
 
-            for ev in events:
-                cursor = ev.id
-                data = json.dumps(
-                    {
-                        "id": ev.id,
-                        "run_id": ev.run_id,
-                        "event_type": ev.event_type,
-                        "payload": ev.payload_json,
-                        "created_at": ev.created_at.isoformat(),
-                    },
-                    ensure_ascii=False,
-                )
-                yield f"id: {ev.id}\nevent: {ev.event_type}\ndata: {data}\n\n"
+        # 1. Replay inicial de eventos persistidos pendientes
+        initial_events = await _fetch_persisted_events(cursor)
+        for ev in initial_events:
+            cursor = ev.id
+            yield _format_persisted(ev)
 
-            if once or await request.is_disconnected():
+        if once or await request.is_disconnected():
+            return
+
+        # 2. Suscripción reactiva (PG LISTEN/NOTIFY en Postgres, pub/sub local en SQLite)
+        if bus is None:
+            while True:
+                if await request.is_disconnected():
+                    break
+                events = await _fetch_persisted_events(cursor)
+                for ev in events:
+                    cursor = ev.id
+                    yield _format_persisted(ev)
+                yield ": ping\n\n"
+                await asyncio.sleep(0.25)
+            return
+
+        keepalive_timeout = 15.0 if bus.is_postgres else 0.5
+        async for notification in bus.subscribe("ade_events", timeout_seconds=keepalive_timeout):
+            if await request.is_disconnected():
                 break
 
-            yield ": ping\n\n"
-            await asyncio.sleep(1.0)
+            if notification is None:
+                # Reconciliación periódica + keepalive
+                events = await _fetch_persisted_events(cursor)
+                for ev in events:
+                    cursor = ev.id
+                    yield _format_persisted(ev)
+                yield ": ping\n\n"
+                continue
+
+            if notification.get("project_id") != project_id:
+                continue
+
+            ev_type = str(notification.get("event_type", ""))
+            if ev_type == "message_delta":
+                data = json.dumps(notification, ensure_ascii=False)
+                yield f"event: message_delta\ndata: {data}\n\n"
+                continue
+
+            # Para eventos persistidos (o cualquier otro aviso), leemos el batch desde `cursor`
+            events = await _fetch_persisted_events(cursor)
+            for ev in events:
+                cursor = ev.id
+                yield _format_persisted(ev)
 
     return StreamingResponse(
         event_generator(),

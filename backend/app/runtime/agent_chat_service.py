@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.security import SecretVault
 from app.domain.enums import (
+    ConversationChatMode,
     ConversationType,
     MessageSenderType,
     MessageType,
@@ -57,6 +58,61 @@ def _format_stop_notice(reason: str, *, max_hops: int) -> str:
     return "Diálogo entre agentes detenido por política de seguridad. Escribí para continuar."
 
 
+async def count_agent_replies_in_correlation(
+    session: AsyncSession,
+    *,
+    correlation_id: str,
+) -> int:
+    """Cuenta cuántos intercambios agente→agente ya ocurrieron para un mismo turno del usuario."""
+    rows = (
+        await session.execute(
+            select(AgentRun.id).where(
+                AgentRun.correlation_id == correlation_id,
+                AgentRun.trigger_type.in_(
+                    (
+                        RunTriggerType.AGENT_REPLY.value,
+                        RunTriggerType.AGENT_MENTION.value,
+                    )
+                ),
+            )
+        )
+    ).scalars().all()
+    return len(rows)
+
+
+async def _build_provider_gateway(
+    session: AsyncSession,
+    *,
+    project_id: str,
+    provider_connection_id: str | None,
+    secret_vault: SecretVault | None,
+    title: str = "Multi-Bot ADE Router",
+) -> tuple[ModelGateway | None, dict[str, str] | None]:
+    if not provider_connection_id:
+        return None, None
+    provider = await session.get(ProviderConnection, provider_connection_id)
+    if provider is None or provider.project_id != project_id or not provider.is_enabled:
+        return None, None
+    api_key: str | None = None
+    if provider.credential_id and secret_vault is not None:
+        cred = await session.get(SecretCredential, provider.credential_id)
+        if cred is not None and cred.project_id == project_id:
+            api_key = secret_vault.decrypt(cred.encrypted_value)
+    extra_headers: dict[str, str] = {}
+    if provider.provider_type == "openrouter":
+        extra_headers["X-Title"] = title
+    if provider.provider_type == "opencode" or "opencode" in provider.name.lower():
+        extra_headers["x-opencode-session"] = f"ade-router-{project_id}"
+    return (
+        OpenAICompatibleAdapter(
+            base_url=provider.base_url,
+            api_key=api_key,
+            provider_name=provider.provider_type,
+        ),
+        extra_headers or None,
+    )
+
+
 async def resolve_director_gateway(
     session: AsyncSession,
     *,
@@ -65,8 +121,9 @@ async def resolve_director_gateway(
     fallback_gateway: ModelGateway | None,
     fallback_model_id: str | None,
     fallback_headers: dict[str, str] | None,
+    preferred_agent: AgentProfile | None = None,
 ) -> tuple[ModelGateway | None, str | None, dict[str, str] | None]:
-    """Resuelve el gateway y modelo rápido del Turn Director (o usa fallback)."""
+    """Resuelve el gateway y modelo rápido (prioriza director del proyecto -> talker -> agente)."""
     if (
         project is not None
         and project.turn_director_model_id
@@ -74,33 +131,51 @@ async def resolve_director_gateway(
     ):
         director_model = project.turn_director_model_id.strip()
         if project.turn_director_provider_connection_id:
-            provider = await session.get(
-                ProviderConnection, project.turn_director_provider_connection_id
+            gw, headers = await _build_provider_gateway(
+                session,
+                project_id=project.id,
+                provider_connection_id=project.turn_director_provider_connection_id,
+                secret_vault=secret_vault,
+                title="Multi-Bot ADE Turn Director",
             )
-            if (
-                provider is not None
-                and provider.project_id == project.id
-                and provider.is_enabled
-            ):
-                api_key: str | None = None
-                if provider.credential_id and secret_vault is not None:
-                    cred = await session.get(SecretCredential, provider.credential_id)
-                    if cred is not None and cred.project_id == project.id:
-                        api_key = secret_vault.decrypt(cred.encrypted_value)
-                extra_headers: dict[str, str] | None = None
-                if provider.provider_type == "openrouter":
-                    extra_headers = {"X-Title": "Multi-Bot ADE Turn Director"}
-                return (
-                    OpenAICompatibleAdapter(
-                        base_url=provider.base_url,
-                        api_key=api_key,
-                        provider_name=provider.provider_type,
-                    ),
-                    director_model,
-                    extra_headers,
-                )
-        # Si hay model_id pero no provider dedicado, reutilizar el gateway actual con ese modelo
-        return fallback_gateway, director_model, fallback_headers
+            if gw is not None:
+                return gw, director_model, headers
+        if fallback_gateway is not None:
+            return fallback_gateway, director_model, fallback_headers
+        if preferred_agent is not None and preferred_agent.provider_connection_id:
+            gw, headers = await _build_provider_gateway(
+                session,
+                project_id=project.id,
+                provider_connection_id=preferred_agent.provider_connection_id,
+                secret_vault=secret_vault,
+                title="Multi-Bot ADE Router",
+            )
+            if gw is not None:
+                return gw, director_model, headers
+
+    # Fallback inteligente: usar el provider del `preferred_agent` con su `talker_model_id`
+    if (
+        fallback_gateway is None
+        and preferred_agent is not None
+        and preferred_agent.provider_connection_id
+    ):
+        gw, headers = await _build_provider_gateway(
+            session,
+            project_id=preferred_agent.project_id,
+            provider_connection_id=preferred_agent.provider_connection_id,
+            secret_vault=secret_vault,
+            title="Multi-Bot ADE Fast Helper",
+        )
+        if gw is not None:
+            model = preferred_agent.talker_model_id or fallback_model_id or preferred_agent.model_id
+            return gw, model, headers
+
+    if (
+        preferred_agent is not None
+        and preferred_agent.talker_model_id
+        and preferred_agent.talker_model_id.strip()
+    ):
+        return fallback_gateway, preferred_agent.talker_model_id.strip(), fallback_headers
 
     return fallback_gateway, fallback_model_id, fallback_headers
 
@@ -124,7 +199,24 @@ async def process_agent_message_handoff(
         return []
 
     conv = await session.get(Conversation, source_run.conversation_id)
-    if conv is None or conv.type != ConversationType.GROUP.value or not conv.allow_agent_to_agent:
+    if conv is None:
+        return []
+
+    # 0. Reglas declarativas de handoff (si el usuario definió flujos explícitos)
+    from app.runtime.handoff_rules_engine import evaluate_declarative_handoff_rules
+
+    rule_enqueued = await evaluate_declarative_handoff_rules(
+        session,
+        source_run=source_run,
+        source_agent=source_agent,
+        message=message,
+        conv=conv,
+        settings=settings,
+    )
+    if rule_enqueued:
+        return rule_enqueued
+
+    if conv.type != ConversationType.GROUP.value or not conv.allow_agent_to_agent:
         return []
 
     participant_ids = list(
@@ -251,8 +343,20 @@ async def process_agent_message_handoff(
     routing_reason = decision.reason
 
     if decision.route == "direct_mention":
+        # En modo `natural` (estilo OpenBot), las @menciones entre agentes respetan
+        # el techo acotado por turno (`default_max_agent_replies_per_turn`).
+        if conv.chat_mode == ConversationChatMode.NATURAL.value:
+            used_replies = await count_agent_replies_in_correlation(
+                session, correlation_id=source_run.correlation_id
+            )
+            if used_replies >= settings.default_max_agent_replies_per_turn:
+                return []
         target_agent_ids = list(decision.target_agent_ids)
     elif decision.route == "consult_director":
+        # En modo `natural` (estilo OpenBot), las respuestas ordinarias NO disparan
+        # al Turn Director: silencio salvo `conversation.reply_to_agent` o @mención.
+        if conv.chat_mode != ConversationChatMode.GUIDED_DEBATE.value:
+            return []
         project = await session.get(Project, source_run.project_id)
         director_gw, director_model, director_headers = await resolve_director_gateway(
             session,
@@ -261,6 +365,7 @@ async def process_agent_message_handoff(
             fallback_gateway=fallback_gateway,
             fallback_model_id=fallback_model_id or source_agent.model_id,
             fallback_headers=fallback_headers,
+            preferred_agent=source_agent,
         )
         if director_gw is None or not director_model:
             return []

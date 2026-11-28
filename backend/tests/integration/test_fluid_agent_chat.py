@@ -192,6 +192,7 @@ async def test_hybrid_fluid_conversation_mentions_and_director(tmp_path: Path) -
             json={
                 "type": "group",
                 "title": "Diseño Perfil",
+                "chat_mode": "guided_debate",
                 "agent_ids": [coder_id, fe_id, qa_id],
                 "allow_agent_to_agent": True,
                 "max_agent_hops": 16,

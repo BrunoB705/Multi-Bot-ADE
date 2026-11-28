@@ -47,21 +47,31 @@ class Settings(BaseSettings):
     default_llm_timeout_seconds: float = 60.0
     default_tool_timeout_seconds: float = 30.0
     worker_lease_seconds: int = 45
-    worker_poll_interval_seconds: float = 0.5
+    worker_poll_interval_seconds: float = 0.25
+    worker_max_concurrency: int = 6
+    worker_routine_tick_seconds: float = 10.0
+    delta_flush_interval_ms: int = 120
+    delta_persist_interval_ms: int = 800
     max_delegation_depth: int = 2
     max_mentions_per_message: int = 3
     max_runs_per_turn: int = 5
-    # Diálogo fluido entre agentes (Enfoque híbrido: @mención directa + Turn Director liviano)
-    default_max_agent_hops: int = 16
+    # Dinámica conversacional natural (estilo OpenBot) + modo guided_debate opcional
+    default_max_agent_replies_per_turn: int = 2
+    default_max_agent_hops: int = 6
     max_agent_hops_hard_limit: int = 30
     max_agent_mentions_per_agent_message: int = 1
     agent_chat_similarity_threshold: float = 0.85
+    router_timeout_seconds: float = 12.0
+    router_max_output_tokens: int = 400
     turn_director_timeout_seconds: float = 12.0
     turn_director_history_window: int = 10
-    turn_director_max_output_tokens: int = 800
-    # Techos de tokens de salida (incluyen tokens de razonamiento en modelos thinking)
-    default_max_output_tokens: int = 4096
-    agent_chat_max_output_tokens: int = 2500
+    turn_director_max_output_tokens: int = 400
+    # Techos de tokens de salida equilibrados
+    default_max_output_tokens: int = 3072
+    agent_chat_max_output_tokens: int = 2048
+    agent_reply_max_output_tokens: int = 1200
+    # Lazy tool catalog para reducir tokens de input en turnos conversacionales
+    enable_lazy_tool_catalog: bool = True
     # Techo de tools de riesgo medio (board.post_note, task.request_human_input,
     # orchestrator.delegate_task) por corrida; el contrato exige cuota para ese nivel.
     max_medium_tool_calls_per_run: int = 10
@@ -69,12 +79,21 @@ class Settings(BaseSettings):
     approval_ttl_seconds: int = 3600
 
     # Continuidad de conversación y memoria controlada por agente
-    conversation_recent_messages_limit: int = 12
+    conversation_recent_messages_limit: int = 30
     conversation_summary_batch_size: int = 6
-    conversation_summary_max_chars: int = 2500
-    conversation_history_max_chars: int = 12000
+    conversation_summary_max_chars: int = 4000
+    conversation_history_max_chars: int = 16000
+    conversation_summary_ahead_ratio: float = 0.75
+    conversation_memory_max_entries: int = 30
+    conversation_memory_max_chars: int = 500
     agent_memory_max_chars: int = 4000
     agent_memory_max_pending_proposals: int = 20
+
+    # Ahorro de contexto y velocidad para sesiones OpenCode CLI
+    opencode_cli_max_chat_chars: int = 8000
+    opencode_cli_max_diff_block_chars: int = 2500
+    opencode_cli_max_tool_output_chars: int = 800
+    opencode_cli_max_delta_prompt_chars: int = 6000
 
     @field_validator("master_key")
     @classmethod

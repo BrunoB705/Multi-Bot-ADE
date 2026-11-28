@@ -20,6 +20,7 @@ from app.core.security import generate_uuidv7
 from app.domain.enums import (
     ApprovalStatus,
     BoardNoteKind,
+    ConversationChatMode,
     ConversationType,
     JobStatus,
     MemoryEntrySource,
@@ -64,6 +65,15 @@ class Project(Base, TimestampMixin):
         String(36), nullable=True
     )
     turn_director_model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    response_style: Mapped[str] = mapped_column(
+        String(32), default="warm", server_default="warm", nullable=False
+    )
+    git_repo_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    git_default_branch: Mapped[str] = mapped_column(
+        String(120), default="main", server_default="main", nullable=False
+    )
+    git_local_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    git_credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class SecretCredential(Base, TimestampMixin):
@@ -117,7 +127,7 @@ class AgentProfile(Base, TimestampMixin):
     model_id: Mapped[str] = mapped_column(String(160), default="mock-default", nullable=False)
     talker_model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     daily_token_budget: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    max_steps: Mapped[int] = mapped_column(Integer, default=8, nullable=False)
+    max_steps: Mapped[int] = mapped_column(Integer, default=16, nullable=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     config_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
@@ -154,13 +164,49 @@ class Conversation(Base, TimestampMixin):
         String(16), default=ConversationType.DIRECT.value, nullable=False
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
+    instructions: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    chat_mode: Mapped[str] = mapped_column(
+        String(24), default=ConversationChatMode.NATURAL.value, nullable=False
+    )
     coordinator_agent_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("agent_profiles.id", ondelete="SET NULL"), nullable=True
     )
     allow_agent_to_agent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    max_agent_hops: Mapped[int] = mapped_column(Integer, default=16, nullable=False)
+    max_agent_hops: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
     summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary_through_message_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    summary_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    summary_through_sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class ConversationMemory(Base, TimestampMixin):
+    __tablename__ = "conversation_memories"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    author_type: Mapped[str] = mapped_column(String(16), default="agent", nullable=False)
+    author_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class ConversationAgentCursor(Base):
+    __tablename__ = "conversation_agent_cursors"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="CASCADE"), primary_key=True
+    )
+    delivered_through_sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    delivered_summary_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    delivered_facts_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    delivered_memories_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
 
 
 class ConversationParticipant(Base):
@@ -190,10 +236,15 @@ class ConversationParticipant(Base):
 
 class Message(Base):
     __tablename__ = "messages"
+    __table_args__ = (Index("ix_messages_conversation_seq", "conversation_id", "sequence"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
     conversation_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reply_to_message_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("messages.id", ondelete="SET NULL"), nullable=True
     )
     sender_type: Mapped[str] = mapped_column(
         String(16), default=MessageSenderType.USER.value, nullable=False
@@ -242,6 +293,9 @@ class AgentRun(Base, TimestampMixin):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cached_input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reasoning_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ttft_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     provider_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     cancel_requested_at: Mapped[datetime | None] = mapped_column(
@@ -545,3 +599,97 @@ class RoutineExecution(Base):
         DateTime(timezone=True), default=utcnow, nullable=False
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentWorktree(Base, TimestampMixin):
+    __tablename__ = "agent_worktrees"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    branch_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    worktree_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    base_branch: Mapped[str] = mapped_column(String(120), default="main", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False, index=True)
+    change_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    diff_stat: Mapped[str | None] = mapped_column(Text, nullable=True)
+    files_changed_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+
+
+class HandoffRule(Base, TimestampMixin):
+    __tablename__ = "handoff_rules"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    source_agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    target_agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="CASCADE"), nullable=False
+    )
+    condition_type: Mapped[str] = mapped_column(String(32), default="always", nullable=False)
+    condition_value: Mapped[str] = mapped_column(String(256), default="", nullable=False)
+    prompt_template: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    requires_approval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    priority: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+
+
+class PushDeviceToken(Base, TimestampMixin):
+    __tablename__ = "push_device_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token: Mapped[str] = mapped_column(String(256), unique=True, nullable=False)
+    platform: Mapped[str] = mapped_column(String(32), default="expo", nullable=False)
+    device_name: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class ProviderSession(Base, TimestampMixin):
+    """Sesión persistente nativa de un CLI (ej. opencode_cli) por (sala, agente)."""
+
+    __tablename__ = "provider_sessions"
+    __table_args__ = (
+        UniqueConstraint(
+            "conversation_id",
+            "agent_id",
+            "provider_type",
+            name="uq_provider_session_conv_agent_provider",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    provider_type: Mapped[str] = mapped_column(String(64), default="opencode_cli", nullable=False)
+    external_session_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    through_sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    workspace_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)

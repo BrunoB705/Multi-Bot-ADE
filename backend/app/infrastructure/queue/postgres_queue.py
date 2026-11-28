@@ -1,19 +1,48 @@
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.enums import JobStatus, RunStatus
 from app.infrastructure.db.base import utcnow
 from app.infrastructure.db.models import AgentRun, ExecutionEvent, JobQueueItem
+from app.infrastructure.realtime.bus import get_realtime_bus
 
 
 def _is_postgres(session: AsyncSession) -> bool:
     bind = session.get_bind()
     return bind is not None and bind.dialect.name == "postgresql"
+
+
+def _session_db_url(session: AsyncSession) -> str:
+    bind = session.get_bind()
+    if bind is None:
+        return ""
+    url = getattr(bind, "url", None)
+    return str(url) if url is not None else ""
+
+
+async def has_pending_compaction_job(
+    session: AsyncSession,
+    *,
+    conversation_id: str,
+) -> bool:
+    """Evita duplicar jobs de compactación en background para la misma conversación."""
+    rows = (
+        await session.execute(
+            select(JobQueueItem.payload_json).where(
+                JobQueueItem.job_type == "compact_conversation",
+                JobQueueItem.status.in_((JobStatus.PENDING.value, JobStatus.RUNNING.value)),
+            )
+        )
+    ).scalars().all()
+    return any(
+        isinstance(p, dict) and p.get("conversation_id") == conversation_id for p in rows
+    )
 
 
 async def enqueue_job(
@@ -24,7 +53,7 @@ async def enqueue_job(
     max_attempts: int = 3,
     delay_seconds: int = 0,
 ) -> JobQueueItem:
-    """Encola un trabajo dentro de la transacción activa del llamador."""
+    """Encola un trabajo dentro de la transacción activa y notifica al worker al instante."""
     job = JobQueueItem(
         job_type=job_type,
         payload_json=payload,
@@ -34,6 +63,17 @@ async def enqueue_job(
     )
     session.add(job)
     await session.flush()
+
+    notify_payload = {"job_id": job.id, "job_type": job_type}
+    if _is_postgres(session):
+        await session.execute(
+            text("SELECT pg_notify('ade_jobs', :payload)"),
+            {"payload": json.dumps(notify_payload, separators=(",", ":"))},
+        )
+    else:
+        db_url = _session_db_url(session)
+        if db_url:
+            get_realtime_bus(db_url)._publish_local("ade_jobs", notify_payload)
     return job
 
 

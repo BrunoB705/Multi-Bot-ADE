@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -24,12 +25,16 @@ from app.domain.enums import (
 )
 from app.infrastructure.db.base import utcnow
 from app.infrastructure.db.models import (
+    AgentWorktree,
     Approval,
     McpServerConfig,
+    Project,
     SecretCredential,
     ToolExecution,
     ToolPermission,
 )
+from app.infrastructure.git.repo_manager import run_git
+from app.infrastructure.notifications.push import notify_project_owner_push
 from app.tools.github_adapter import (
     ToolExecutionContext,
     github_add_issue_comment,
@@ -93,22 +98,114 @@ def _resolve_safe_sandbox_path(root: Path, relative_path: str) -> Path:
 
 _SANDBOX_SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".next"}
 
+_CRITICAL_SHELL_PATTERNS: tuple[str, ...] = (
+    "rm -rf /",
+    "rm -rf ~",
+    "rm -rf /*",
+    "sudo ",
+    "shutdown",
+    "reboot",
+    "mkfs",
+    "dd if=",
+    ":(){",
+    "git push --force",
+    "git push -f",
+    "git reset --hard",
+    "format ",
+    "del /s",
+    "rd /s",
+)
+
+_SAFE_SHELL_PREFIXES: tuple[str, ...] = (
+    "git status",
+    "git diff",
+    "git log",
+    "git branch",
+    "git show",
+    "pytest",
+    "uv run pytest",
+    "uv run ruff",
+    "uv run mypy",
+    "python -m pytest",
+    "ruff ",
+    "mypy ",
+    "pnpm typecheck",
+    "pnpm lint",
+    "pnpm test",
+    "npm test",
+    "ls",
+    "dir",
+    "pwd",
+    "echo ",
+    "rg ",
+    "cat ",
+    "head ",
+    "tail ",
+)
+
+
+def classify_shell_command_risk(command: str) -> RiskLevel:
+    """Clasifica el riesgo de un comando shell: bloquea destructivos, auto-permite safe checks."""
+    cmd = (command or "").strip().lower()
+    if not cmd:
+        return RiskLevel.CRITICAL
+    for bad in _CRITICAL_SHELL_PATTERNS:
+        if bad in cmd:
+            return RiskLevel.CRITICAL
+    # Pipes, redirecciones destructivas o encadenamiento con && / ; fuera de lectura segura -> HIGH
+    if any(ch in cmd for ch in ("|", ">", "`", "$(", ";")):
+        return RiskLevel.HIGH
+    for safe in _SAFE_SHELL_PREFIXES:
+        if cmd == safe.strip() or cmd.startswith(safe):
+            return RiskLevel.MEDIUM
+    return RiskLevel.HIGH
+
+
+def _effective_workspace_root(ctx: ToolExecutionContext) -> Path:
+    return (ctx.workspace_root or ctx.settings.sandbox_root).resolve()
+
 
 async def _sandbox_read_file(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
     rel = str(args.get("relative_path", "")).strip()
     if not rel:
         raise ValueError("relative_path es obligatorio")
-    target = _resolve_safe_sandbox_path(ctx.settings.sandbox_root, rel)
+    target = _resolve_safe_sandbox_path(_effective_workspace_root(ctx), rel)
     if not target.exists() or not target.is_file():
         raise FileNotFoundError(f"Archivo no encontrado en sandbox: {rel}")
-    content = target.read_text(encoding="utf-8")[:8000]
-    return {"path": rel, "content": content}
+
+    full_text = target.read_text(encoding="utf-8")
+    all_lines = full_text.splitlines()
+    total_lines = len(all_lines)
+
+    raw_start = args.get("start_line")
+    raw_end = args.get("end_line")
+    if raw_start is not None or raw_end is not None:
+        start_line = max(1, int(raw_start or 1))
+        end_line = min(total_lines, int(raw_end or total_lines)) if total_lines > 0 else 0
+        selected_lines = all_lines[start_line - 1 : end_line] if end_line >= start_line else []
+        slice_text = "\n".join(selected_lines)
+    else:
+        start_line = 1 if total_lines > 0 else 0
+        end_line = total_lines
+        slice_text = full_text
+
+    max_chars = 24_000
+    truncated = len(slice_text) > max_chars
+    content = slice_text[:max_chars]
+    return {
+        "path": rel,
+        "content": content,
+        "total_lines": total_lines,
+        "start_line": start_line,
+        "end_line": end_line,
+        "truncated": truncated,
+    }
 
 
 async def _sandbox_list_files(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
     rel_dir = str(args.get("relative_dir", "") or "").strip()
     max_results = min(max(int(args.get("max_results", 100) or 100), 1), 200)
-    root = ctx.settings.sandbox_root.resolve()
+    root = _effective_workspace_root(ctx)
     target_dir = _resolve_safe_sandbox_path(root, rel_dir)
     if not target_dir.exists() or not target_dir.is_dir():
         raise FileNotFoundError(f"Directorio no encontrado en sandbox: {rel_dir or '.'}")
@@ -130,7 +227,7 @@ async def _sandbox_search_text(args: dict[str, Any], ctx: ToolExecutionContext) 
         raise ValueError("query es obligatorio")
     rel_dir = str(args.get("relative_dir", "") or "").strip()
     max_matches = min(max(int(args.get("max_matches", 30) or 30), 1), 50)
-    root = ctx.settings.sandbox_root.resolve()
+    root = _effective_workspace_root(ctx)
     target_dir = _resolve_safe_sandbox_path(root, rel_dir)
     if not target_dir.exists() or not target_dir.is_dir():
         raise FileNotFoundError(f"Directorio no encontrado en sandbox: {rel_dir or '.'}")
@@ -173,7 +270,7 @@ async def _sandbox_write_file(args: dict[str, Any], ctx: ToolExecutionContext) -
     content = str(args.get("content", ""))
     if len(content) > 200_000:
         raise ValueError("content supera el máximo de 200000 caracteres")
-    root = ctx.settings.sandbox_root.resolve()
+    root = _effective_workspace_root(ctx)
     target = _resolve_safe_sandbox_path(root, rel)
     if target == root or target.is_dir():
         raise ValueError("relative_path debe apuntar a un archivo")
@@ -188,15 +285,43 @@ async def _sandbox_edit_file(args: dict[str, Any], ctx: ToolExecutionContext) ->
     new_text = str(args.get("new_text", ""))
     if not rel or not old_text:
         raise ValueError("relative_path y old_text son obligatorios")
-    target = _resolve_safe_sandbox_path(ctx.settings.sandbox_root, rel)
+    target = _resolve_safe_sandbox_path(_effective_workspace_root(ctx), rel)
     if not target.exists() or not target.is_file():
         raise FileNotFoundError(f"Archivo no encontrado en sandbox: {rel}")
-    current_text = target.read_text(encoding="utf-8")
-    if old_text not in current_text:
-        raise ValueError("old_text no encontrado en el archivo")
-    updated = current_text.replace(old_text, new_text, 1)
-    target.write_text(updated, encoding="utf-8")
-    return {"path": rel, "replaced": True, "bytes": len(updated.encode("utf-8"))}
+
+    raw_bytes = target.read_bytes()
+    has_crlf = b"\r\n" in raw_bytes
+    current_norm = raw_bytes.decode("utf-8").replace("\r\n", "\n")
+    old_norm = old_text.replace("\r\n", "\n")
+    new_norm = new_text.replace("\r\n", "\n")
+
+    if old_norm in current_norm:
+        updated_norm = current_norm.replace(old_norm, new_norm, 1)
+    else:
+        # Fallback tolerante: ignora solo espacios al final de línea si coincide bloque exacto
+        cur_lines = current_norm.split("\n")
+        old_lines = old_norm.split("\n")
+        match_idx: int | None = None
+        if old_lines and len(old_lines) <= len(cur_lines):
+            stripped_old = [ln.rstrip() for ln in old_lines]
+            for i in range(len(cur_lines) - len(old_lines) + 1):
+                if [cur_lines[i + j].rstrip() for j in range(len(old_lines))] == stripped_old:
+                    match_idx = i
+                    break
+        if match_idx is None:
+            raise ValueError(
+                "old_text no encontrado en el archivo. Leé el rango exacto con "
+                "`sandbox.read_file` (usando start_line/end_line si el archivo es largo) "
+                "o usá `sandbox.write_file` para reescribirlo completo."
+            )
+        replaced_lines = (
+            cur_lines[:match_idx] + new_norm.split("\n") + cur_lines[match_idx + len(old_lines) :]
+        )
+        updated_norm = "\n".join(replaced_lines)
+
+    final_text = updated_norm.replace("\n", "\r\n") if has_crlf else updated_norm
+    target.write_bytes(final_text.encode("utf-8"))
+    return {"path": rel, "replaced": True, "bytes": len(final_text.encode("utf-8"))}
 
 
 async def _sandbox_write_draft_report(
@@ -215,6 +340,99 @@ async def _sandbox_write_draft_report(
 
 async def _sandbox_delete_all(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
     raise PermissionError("Operación crítica bloqueada por política")
+
+
+async def _sandbox_run_command(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    command = str(args.get("command", "")).strip()
+    if not command:
+        raise ValueError("command es obligatorio")
+    if classify_shell_command_risk(command) == RiskLevel.CRITICAL:
+        raise PermissionError("Comando destructivo bloqueado por política de seguridad")
+    timeout_s = min(max(float(args.get("timeout_seconds", 30) or 30), 1.0), 90.0)
+    cwd = _effective_workspace_root(ctx)
+    cwd.mkdir(parents=True, exist_ok=True)
+
+    def _exec_shell() -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            command,
+            shell=True,
+            cwd=str(cwd),
+            capture_output=True,
+            timeout=timeout_s,
+            check=False,
+        )
+
+    try:
+        completed = await asyncio.to_thread(_exec_shell)
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"El comando superó el timeout de {timeout_s}s") from exc
+
+    return {
+        "command": command,
+        "cwd": str(cwd),
+        "returncode": completed.returncode,
+        "stdout": completed.stdout.decode("utf-8", errors="replace")[:12_000],
+        "stderr": completed.stderr.decode("utf-8", errors="replace")[:4_000],
+    }
+
+
+async def _git_status(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    cwd = _effective_workspace_root(ctx)
+    res = await run_git(["status", "--short", "--branch"], cwd=cwd)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or "No es un repositorio Git válido")
+    return {"cwd": str(cwd), "status": res.stdout.strip()}
+
+
+async def _git_diff(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    cwd = _effective_workspace_root(ctx)
+    cmd = ["diff"]
+    if args.get("stat_only"):
+        cmd.append("--stat")
+    rel_path = str(args.get("relative_path", "") or "").strip()
+    if rel_path:
+        _resolve_safe_sandbox_path(cwd, rel_path)
+        cmd.extend(["--", rel_path])
+    res = await run_git(cmd, cwd=cwd)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or "Error al ejecutar git diff")
+    return {"cwd": str(cwd), "diff": res.stdout[:16_000]}
+
+
+async def _git_log(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    cwd = _effective_workspace_root(ctx)
+    limit = min(max(int(args.get("limit", 10) or 10), 1), 30)
+    res = await run_git(["log", f"-n{limit}", "--oneline"], cwd=cwd)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or "Error al ejecutar git log")
+    return {"cwd": str(cwd), "commits": [ln for ln in res.stdout.splitlines() if ln.strip()]}
+
+
+async def _git_commit(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    cwd = _effective_workspace_root(ctx)
+    message = str(args.get("message", "")).strip()
+    if not message:
+        raise ValueError("message es obligatorio para git.commit")
+    add_res = await run_git(["add", "-A"], cwd=cwd)
+    if add_res.returncode != 0:
+        raise RuntimeError(add_res.stderr.strip() or "Error en git add")
+    commit_res = await run_git(
+        [
+            "-c",
+            "user.name=Multi-Bot ADE",
+            "-c",
+            "user.email=ade@local.dev",
+            "commit",
+            "-m",
+            message[:240],
+        ],
+        cwd=cwd,
+    )
+    if commit_res.returncode != 0:
+        raise RuntimeError(
+            commit_res.stderr.strip() or commit_res.stdout.strip() or "No se pudo crear el commit"
+        )
+    return {"cwd": str(cwd), "committed": True, "output": commit_res.stdout.strip()[:1000]}
 
 
 async def _runtime_internal_placeholder(
@@ -374,6 +592,88 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
         ),
         ToolSpec(
             tool_name="conversation",
+            action_name="reply_to_agent",
+            description=(
+                "Responde en el chat grupal a un mensaje de otro compañero cuando necesitás "
+                "hacerle una pregunta puntual, corregir un dato o acordar algo antes de cerrar. "
+                "Ese compañero recibe 1 turno breve para contestarte "
+                "(máximo 2 intercambios por pedido). "
+                "Nunca la uses solo para agradecer o coincidir."
+            ),
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "message_id": {
+                        "type": "string",
+                        "description": "ID del mensaje del compañero al que respondés.",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Pregunta o respuesta breve (máx. 1200 caracteres).",
+                    },
+                },
+                "required": ["message_id", "text"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="conversation",
+            action_name="history",
+            description=(
+                "Lee historial anterior de la conversación actual (paginado por `before_sequence`, "
+                "lectura de un mensaje largo por `message_id` + `offset`, o búsqueda por `query`). "
+                "Solo lectura; nunca activa a otros agentes."
+            ),
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "before_sequence": {"type": "integer"},
+                    "message_id": {"type": "string"},
+                    "offset": {"type": "integer"},
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="conversation",
+            action_name="remember",
+            description=(
+                "Guarda un hecho o decisión durable compartida para todos los miembros de la sala "
+                "(máximo 500 caracteres). Se guarda de inmediato."
+            ),
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "content": {
+                        "type": "string",
+                        "description": "Hecho o decisión breve a recordar en esta sala.",
+                    }
+                },
+                "required": ["content"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="conversation",
+            action_name="forget_memory",
+            description="Elimina una memoria compartida de esta sala usando su `memory_id`.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "memory_id": {"type": "string", "description": "ID de la memoria de sala."}
+                },
+                "required": ["memory_id"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="conversation",
             action_name="search_messages",
             description=(
                 "Busca por texto en mensajes anteriores de la conversación actual "
@@ -411,11 +711,17 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
         ToolSpec(
             tool_name="sandbox",
             action_name="read_file",
-            description="Lee un archivo de texto dentro del directorio sandbox autorizado.",
+            description=(
+                "Lee un archivo dentro del sandbox (hasta 24k chars; acepta start_line y end_line)."
+            ),
             risk_level=RiskLevel.LOW,
             parameters_schema={
                 "type": "object",
-                "properties": {"relative_path": {"type": "string"}},
+                "properties": {
+                    "relative_path": {"type": "string"},
+                    "start_line": {"type": "integer", "minimum": 1},
+                    "end_line": {"type": "integer", "minimum": 1},
+                },
                 "required": ["relative_path"],
             },
             handler=_sandbox_read_file,
@@ -453,10 +759,8 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
         ToolSpec(
             tool_name="sandbox",
             action_name="write_file",
-            description=(
-                "Crea o sobrescribe un archivo dentro del sandbox (requiere aprobación humana)."
-            ),
-            risk_level=RiskLevel.HIGH,
+            description="Crea o sobrescribe un archivo dentro del sandbox aislado.",
+            risk_level=RiskLevel.MEDIUM,
             parameters_schema={
                 "type": "object",
                 "properties": {
@@ -470,11 +774,8 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
         ToolSpec(
             tool_name="sandbox",
             action_name="edit_file",
-            description=(
-                "Reemplaza un bloque exacto de texto en un archivo del sandbox "
-                "(requiere aprobación humana)."
-            ),
-            risk_level=RiskLevel.HIGH,
+            description="Reemplaza un bloque exacto de texto en un archivo del sandbox aislado.",
+            risk_level=RiskLevel.MEDIUM,
             parameters_schema={
                 "type": "object",
                 "properties": {
@@ -505,6 +806,71 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
             risk_level=RiskLevel.CRITICAL,
             parameters_schema={"type": "object", "properties": {}},
             handler=_sandbox_delete_all,
+        ),
+        ToolSpec(
+            tool_name="sandbox",
+            action_name="run_command",
+            description=(
+                "Ejecuta un comando de terminal/shell dentro del workspace o worktree del agente. "
+                "Comandos de verificación (pytest, ruff, git status/diff, pnpm typecheck) corren "
+                "directo; comandos arbitrarios requieren aprobación humana y los destructivos "
+                "están bloqueados."
+            ),
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "timeout_seconds": {"type": "number", "minimum": 1, "maximum": 90},
+                },
+                "required": ["command"],
+            },
+            handler=_sandbox_run_command,
+        ),
+        ToolSpec(
+            tool_name="git",
+            action_name="status",
+            description="Muestra la rama y archivos modificados en el repo o worktree del agente.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={"type": "object", "properties": {}},
+            handler=_git_status,
+        ),
+        ToolSpec(
+            tool_name="git",
+            action_name="diff",
+            description="Muestra el diff de cambios en el repo o worktree del agente.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "stat_only": {"type": "boolean"},
+                    "relative_path": {"type": "string"},
+                },
+            },
+            handler=_git_diff,
+        ),
+        ToolSpec(
+            tool_name="git",
+            action_name="log",
+            description="Lista los últimos commits del repo o worktree actual.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 30}},
+            },
+            handler=_git_log,
+        ),
+        ToolSpec(
+            tool_name="git",
+            action_name="commit",
+            description="Guarda un commit en la rama/worktree actual del agente (sin push).",
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {"message": {"type": "string"}},
+                "required": ["message"],
+            },
+            handler=_git_commit,
         ),
         # --- GitHub Adapter (Fase 4) ---
         ToolSpec(
@@ -827,6 +1193,8 @@ class ToolGateway:
             tool_name = spec.tool_name
             action_name = spec.action_name
             risk_level = spec.risk_level
+            if full_tool_name == "sandbox.run_command":
+                risk_level = classify_shell_command_risk(str(arguments.get("command", "")))
 
         idempotency_key = f"{run_id}:{step_index}:{tool_call_id}"
         redacted_args = redact_structure(arguments)
@@ -981,6 +1349,13 @@ class ToolGateway:
                 if existing_appr is None:
                     session.add(appr)
                     await session.flush()
+                    await notify_project_owner_push(
+                        session,
+                        project_id=project_id,
+                        title="Aprobación pendiente en Multi-Bot ADE",
+                        body=f"Un agente solicitó aprobar `{tool_name}.{action_name}`.",
+                        data={"type": "approval", "project_id": project_id, "approval_id": appr.id},
+                    )
 
                 return ToolGatewayResult(
                     status=ToolExecutionStatus.PENDING_APPROVAL,
@@ -1042,11 +1417,36 @@ class ToolGateway:
                 )
             else:
                 assert spec is not None
+                workspace_root: Path | None = None
+                if tool_name in ("sandbox", "git"):
+                    active_wt = (
+                        await session.execute(
+                            select(AgentWorktree)
+                            .where(
+                                AgentWorktree.project_id == project_id,
+                                AgentWorktree.agent_id == agent_id,
+                                AgentWorktree.status == "active",
+                            )
+                            .order_by(AgentWorktree.created_at.desc())
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if active_wt and Path(active_wt.worktree_path).exists():
+                        workspace_root = Path(active_wt.worktree_path)
+                    else:
+                        proj_row = await session.get(Project, project_id)
+                        if (
+                            proj_row is not None
+                            and proj_row.git_local_path
+                            and Path(proj_row.git_local_path).exists()
+                        ):
+                            workspace_root = Path(proj_row.git_local_path)
                 ctx = ToolExecutionContext(
                     settings=self._settings,
                     secret_value=secret_value,
                     constraints=constraints,
                     http_transport=self._http_transport,
+                    workspace_root=workspace_root,
                 )
                 raw_result = await asyncio.wait_for(
                     spec.handler(arguments, ctx),

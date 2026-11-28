@@ -109,6 +109,9 @@ class ActivityRunSummary(BaseModel):
     step_count: int
     input_tokens: int
     output_tokens: int
+    cached_input_tokens: int = 0
+    reasoning_tokens: int = 0
+    ttft_ms: int | None = None
     error_message: str | None
     started_at: datetime | None
     finished_at: datetime | None
@@ -128,7 +131,11 @@ class ProjectMetricsOut(BaseModel):
     failed_tool_calls: int
     total_input_tokens: int
     total_output_tokens: int
+    total_cached_input_tokens: int = 0
+    total_reasoning_tokens: int = 0
+    cache_hit_ratio: float = 0.0
     avg_duration_ms: float | None
+    avg_ttft_ms: float | None = None
 
 
 # --- TASKS ---
@@ -372,6 +379,9 @@ async def get_project_activity(
             step_count=r.step_count,
             input_tokens=r.input_tokens,
             output_tokens=r.output_tokens,
+            cached_input_tokens=r.cached_input_tokens,
+            reasoning_tokens=r.reasoning_tokens,
+            ttft_ms=r.ttft_ms,
             error_message=r.error_message,
             started_at=r.started_at,
             finished_at=r.finished_at,
@@ -397,9 +407,16 @@ async def get_project_metrics(
     ).scalars().all()
 
     durations_ms: list[float] = []
+    ttfts_ms: list[int] = []
     for r in runs:
         if r.started_at and r.finished_at:
             durations_ms.append((r.finished_at - r.started_at).total_seconds() * 1000.0)
+        if r.ttft_ms is not None:
+            ttfts_ms.append(r.ttft_ms)
+
+    total_in = sum(r.input_tokens for r in runs)
+    total_cached = sum(r.cached_input_tokens for r in runs)
+    cache_ratio = round(total_cached / total_in, 4) if total_in > 0 else 0.0
 
     return ProjectMetricsOut(
         total_runs=len(runs),
@@ -419,9 +436,13 @@ async def get_project_metrics(
             1 for e in execs if e.status == ToolExecutionStatus.PERMISSION_DENIED.value
         ),
         failed_tool_calls=sum(1 for e in execs if e.status == ToolExecutionStatus.FAILED.value),
-        total_input_tokens=sum(r.input_tokens for r in runs),
+        total_input_tokens=total_in,
         total_output_tokens=sum(r.output_tokens for r in runs),
+        total_cached_input_tokens=total_cached,
+        total_reasoning_tokens=sum(r.reasoning_tokens for r in runs),
+        cache_hit_ratio=cache_ratio,
         avg_duration_ms=(
             round(sum(durations_ms) / len(durations_ms), 2) if durations_ms else None
         ),
+        avg_ttft_ms=(round(sum(ttfts_ms) / len(ttfts_ms), 2) if ttfts_ms else None),
     )

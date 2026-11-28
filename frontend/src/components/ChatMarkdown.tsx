@@ -71,6 +71,13 @@ export function ChatMarkdown({ content, agentSlugs }: ChatMarkdownProps) {
   const decorate = (children: ReactNode) =>
     highlightMentionsInChildren(children, knownSlugs);
 
+  const safeContent = useMemo(
+    () =>
+      // Evita que una respuesta numérica suelta como "4." se parsee como lista ordenada vacía (<ol start="4"><li></li></ol>)
+      content.replace(/^(\s*\d+)\.(\s*)$/gm, "$1\\.$2"),
+    [content]
+  );
+
   return (
     <div className="space-y-2 leading-relaxed break-words">
       <ReactMarkdown
@@ -84,8 +91,10 @@ export function ChatMarkdown({ content, agentSlugs }: ChatMarkdownProps) {
           ul: ({ children }) => (
             <ul className="list-disc pl-5 space-y-1">{children}</ul>
           ),
-          ol: ({ children }) => (
-            <ol className="list-decimal pl-5 space-y-1">{children}</ol>
+          ol: ({ children, start }) => (
+            <ol start={start} className="list-decimal pl-5 space-y-1">
+              {children}
+            </ol>
           ),
           li: ({ children }) => <li className="leading-relaxed">{decorate(children)}</li>,
           h1: ({ children }) => (
@@ -130,7 +139,7 @@ export function ChatMarkdown({ content, agentSlugs }: ChatMarkdownProps) {
           ),
         }}
       >
-        {content}
+        {safeContent}
       </ReactMarkdown>
     </div>
   );

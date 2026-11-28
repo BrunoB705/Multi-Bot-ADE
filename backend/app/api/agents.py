@@ -15,6 +15,7 @@ from app.domain.enums import (
     AgentObservableStatus,
     MemoryEntrySource,
     MemoryEntryStatus,
+    PermissionPolicy,
     RunStatus,
     derive_agent_status,
 )
@@ -23,6 +24,7 @@ from app.infrastructure.db.models import (
     AgentProfile,
     AgentRun,
     ProviderConnection,
+    ToolPermission,
     User,
     VoiceSession,
 )
@@ -31,6 +33,56 @@ from app.presets import list_agent_presets
 router = APIRouter(prefix="/api/v1/projects/{project_id}/agents", tags=["agents"])
 
 SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{1,62}$"
+
+DEFAULT_SAFE_TEAM_TOOLS: tuple[tuple[str, str, PermissionPolicy], ...] = (
+    ("task", "list", PermissionPolicy.ALLOW_AUTO),
+    ("task", "create", PermissionPolicy.ALLOW_AUTO),
+    ("task", "complete", PermissionPolicy.ALLOW_AUTO),
+    ("task", "request_human_input", PermissionPolicy.ALLOW_AUTO),
+    ("board", "list_notes", PermissionPolicy.ALLOW_AUTO),
+    ("board", "post_note", PermissionPolicy.ALLOW_AUTO),
+    ("memory", "propose_fact", PermissionPolicy.ALLOW_AUTO),
+    ("sandbox", "read_file", PermissionPolicy.ALLOW_AUTO),
+    ("sandbox", "list_files", PermissionPolicy.ALLOW_AUTO),
+    ("sandbox", "search_text", PermissionPolicy.ALLOW_AUTO),
+    ("git", "status", PermissionPolicy.ALLOW_AUTO),
+    ("git", "diff", PermissionPolicy.ALLOW_AUTO),
+    ("git", "log", PermissionPolicy.ALLOW_AUTO),
+)
+
+ROLE_EXTRA_DEFAULT_TOOLS: dict[str, tuple[tuple[str, str, PermissionPolicy], ...]] = {
+    "coder": (
+        ("sandbox", "write_file", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "edit_file", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "run_command", PermissionPolicy.ALLOW_AUTO),
+        ("git", "commit", PermissionPolicy.ALLOW_AUTO),
+    ),
+    "backend": (
+        ("sandbox", "write_file", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "edit_file", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "run_command", PermissionPolicy.ALLOW_AUTO),
+        ("git", "commit", PermissionPolicy.ALLOW_AUTO),
+    ),
+    "frontend": (
+        ("sandbox", "write_file", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "edit_file", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "run_command", PermissionPolicy.ALLOW_AUTO),
+        ("git", "commit", PermissionPolicy.ALLOW_AUTO),
+    ),
+    "qa": (
+        ("http", "probe", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "run_command", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "write_draft_report", PermissionPolicy.REQUIRE_APPROVAL),
+    ),
+    "researcher": (
+        ("http", "probe", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "write_draft_report", PermissionPolicy.REQUIRE_APPROVAL),
+    ),
+    "coordinator": (
+        ("orchestrator", "delegate_task", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "write_draft_report", PermissionPolicy.REQUIRE_APPROVAL),
+    ),
+}
 
 
 class AgentCreate(BaseModel):
@@ -43,8 +95,9 @@ class AgentCreate(BaseModel):
     model_id: str = Field(default="mock-default", min_length=1, max_length=160)
     talker_model_id: str | None = Field(default=None, max_length=160)
     daily_token_budget: int | None = Field(default=None, ge=100)
-    max_steps: int = Field(default=8, ge=1, le=30)
+    max_steps: int = Field(default=16, ge=1, le=30)
     config_json: dict[str, Any] = Field(default_factory=dict)
+    grant_default_tools: bool = False
 
 
 class AgentUpdate(BaseModel):
@@ -175,6 +228,46 @@ async def _serialize_agent(session: AsyncSession, agent: AgentProfile) -> AgentO
     )
 
 
+async def _grant_default_safe_tools(
+    session: AsyncSession,
+    *,
+    project_id: str,
+    agent_id: str,
+    agent_slug: str = "",
+) -> list[str]:
+    existing_rows = (
+        await session.execute(
+            select(ToolPermission).where(
+                ToolPermission.project_id == project_id,
+                ToolPermission.agent_id == agent_id,
+            )
+        )
+    ).scalars().all()
+    existing_by_key = {(r.tool_name, r.action_name): r for r in existing_rows}
+    candidates = list(DEFAULT_SAFE_TEAM_TOOLS)
+    candidates.extend(ROLE_EXTRA_DEFAULT_TOOLS.get(agent_slug.strip().lower(), ()))
+    granted: list[str] = []
+    for tool_name, action_name, policy in candidates:
+        current = existing_by_key.get((tool_name, action_name))
+        if current is not None:
+            if current.policy != policy.value:
+                current.policy = policy.value
+                granted.append(f"{tool_name}.{action_name}")
+            continue
+        perm = ToolPermission(
+            project_id=project_id,
+            agent_id=agent_id,
+            tool_name=tool_name,
+            action_name=action_name,
+            policy=policy.value,
+            constraints_json={},
+        )
+        session.add(perm)
+        existing_by_key[(tool_name, action_name)] = perm
+        granted.append(f"{tool_name}.{action_name}")
+    return granted
+
+
 @router.post("", response_model=AgentOut, status_code=status.HTTP_201_CREATED)
 async def create_agent(
     project_id: str,
@@ -206,6 +299,11 @@ async def create_agent(
     )
     session.add(agent)
     try:
+        await session.flush()
+        if payload.grant_default_tools:
+            await _grant_default_safe_tools(
+                session, project_id=project_id, agent_id=agent.id, agent_slug=agent.slug
+            )
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
@@ -215,6 +313,25 @@ async def create_agent(
         ) from exc
     await session.refresh(agent)
     return await _serialize_agent(session, agent)
+
+
+@router.post("/{agent_id}/enable-default-tools")
+async def enable_default_agent_tools(
+    project_id: str,
+    agent_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Habilita en 1 clic las herramientas base y las específicas del rol del agente."""
+    await get_owned_project(project_id, current_user, session)
+    agent = await session.get(AgentProfile, agent_id)
+    if not agent or agent.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agente no encontrado")
+    granted = await _grant_default_safe_tools(
+        session, project_id=project_id, agent_id=agent.id, agent_slug=agent.slug
+    )
+    await session.commit()
+    return {"granted_count": len(granted), "tools": granted}
 
 
 @router.get("", response_model=list[AgentOut])

@@ -11,6 +11,92 @@ export interface Project {
   status: string;
   turn_director_provider_connection_id?: string | null;
   turn_director_model_id?: string | null;
+  response_style?: "warm" | "direct" | "detailed" | string;
+  git_repo_url?: string | null;
+  git_default_branch?: string;
+  git_local_path?: string | null;
+}
+
+export interface WorktreeItem {
+  id: string;
+  project_id: string;
+  agent_id: string;
+  agent_slug?: string | null;
+  conversation_id?: string | null;
+  run_id?: string | null;
+  branch_name: string;
+  worktree_path: string;
+  base_branch: string;
+  status: string;
+  change_summary?: string | null;
+  diff_stat?: string | null;
+  files_changed: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HandoffRuleItem {
+  id: string;
+  project_id: string;
+  conversation_id: string | null;
+  name: string;
+  source_agent_id: string;
+  target_agent_id: string;
+  condition_type: "always" | "keyword_match" | "approved" | "on_changes" | string;
+  condition_value: string;
+  prompt_template: string;
+  requires_approval: boolean;
+  is_enabled: boolean;
+  priority: number;
+}
+
+export interface ActiveInboxData {
+  total_pending: number;
+  approvals: Array<{
+    id: string;
+    project_id: string;
+    project_name: string;
+    run_id: string;
+    agent_id: string;
+    agent_slug: string;
+    tool_name: string;
+    action_name: string;
+    risk_level: string;
+    args_sha256: string;
+    redacted_args_json: Record<string, unknown>;
+    created_at: string;
+  }>;
+  human_input_tasks: Array<{
+    id: string;
+    project_id: string;
+    project_name: string;
+    title: string;
+    question_prompt: string;
+    priority: string;
+    created_at: string;
+  }>;
+  ready_worktrees: Array<{
+    id: string;
+    project_id: string;
+    project_name: string;
+    agent_id: string;
+    agent_slug: string;
+    branch_name: string;
+    change_summary: string;
+    files_changed: string[];
+    updated_at: string;
+  }>;
+}
+
+export interface GlobalSearchResult {
+  kind: "conversation" | "message" | "room_memory" | "board_note" | "worktree" | string;
+  id: string;
+  project_id: string;
+  project_name: string;
+  conversation_id: string | null;
+  title: string;
+  snippet: string;
+  created_at: string;
 }
 
 export interface AgentProfile {
@@ -74,12 +160,26 @@ export interface Conversation {
   project_id: string;
   type: string;
   title: string;
+  instructions?: string;
+  chat_mode?: "natural" | "guided_debate" | string;
   coordinator_agent_id: string | null;
   allow_agent_to_agent?: boolean;
   max_agent_hops?: number;
   participant_agent_ids: string[];
   summary_text?: string | null;
   summary_through_message_id?: string | null;
+  summary_version?: number;
+  summary_through_sequence?: number;
+}
+
+export interface ConversationMemoryItem {
+  id: string;
+  conversation_id: string;
+  content: string;
+  author_type: string;
+  author_id: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AgentRunItem {
@@ -142,6 +242,9 @@ export interface ActivityRunSummary {
   step_count: number;
   input_tokens: number;
   output_tokens: number;
+  cached_input_tokens?: number;
+  reasoning_tokens?: number;
+  ttft_ms?: number | null;
   error_message: string | null;
   created_at: string;
   tool_executions: Array<{
@@ -166,7 +269,11 @@ export interface ProjectMetrics {
   failed_tool_calls: number;
   total_input_tokens: number;
   total_output_tokens: number;
+  total_cached_input_tokens?: number;
+  total_reasoning_tokens?: number;
+  cache_hit_ratio?: number;
   avg_duration_ms: number | null;
+  avg_ttft_ms?: number | null;
 }
 
 export interface SecretItem {
@@ -242,11 +349,15 @@ export interface RoutineItem {
 export interface ChatMessage {
   id: string;
   conversation_id: string;
+  sequence?: number;
+  reply_to_message_id?: string | null;
   sender_type: string;
   sender_id: string | null;
   message_type: string;
   content: string;
+  metadata_json?: Record<string, unknown>;
   created_at: string;
+  isStreaming?: boolean;
 }
 
 export interface ApprovalItem {

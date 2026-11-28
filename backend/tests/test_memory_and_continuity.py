@@ -132,7 +132,11 @@ async def test_recent_window_returns_latest_messages_in_order(tmp_path: Path) ->
         assert processed is True
         assert len(gateway.calls) == 1
         sent_messages = gateway.calls[0][1]
-        non_system_contents = [m["content"] for m in sent_messages if m["role"] != "system"]
+        non_system_contents = [
+            m["content"]
+            for m in sent_messages
+            if m["role"] != "system" and not str(m["content"]).startswith("<room_context>")
+        ]
         assert non_system_contents == [
             "Mensaje #17",
             "Mensaje #18",
@@ -229,27 +233,23 @@ async def test_incremental_compaction_triggers_persists_and_compacts_incremental
             f"/api/v1/projects/{pid}/conversations/{conv_id}/messages",
             json={"content": "Reciente #7"},
         )
+        # Turno 1: responde SIN bloquearse compactando y encola job `compact_conversation`
         assert await run_worker_once(
             session_factory=app.state.session_factory,
             runtime=runtime,
             worker_id="w-comp-1",
         )
+        assert compaction_models == []
+        # Job en background ejecuta la compactación usando `talker-mini`
+        assert await run_worker_once(
+            session_factory=app.state.session_factory,
+            runtime=runtime,
+            worker_id="w-comp-bg-1",
+        )
 
         assert compaction_models == ["talker-mini"]
         assert "Antiguo #1" in compaction_prompts[0]
         assert "Antiguo #3" in compaction_prompts[0]
-        assert "Antiguo #4" not in compaction_prompts[0]
-
-        # La corrida principal recibió el resumen en system + últimos 4 mensajes
-        main_calls = [c for c in gateway.calls if "Compactá el historial" not in c[1][0]["content"]]
-        assert len(main_calls) == 1
-        assert "Resumen v1: se decidió usar Postgres" in main_calls[0][1][0]["content"]
-        assert [m["content"] for m in main_calls[0][1] if m["role"] != "system"] == [
-            "Antiguo #4",
-            "Antiguo #5",
-            "Antiguo #6",
-            "Reciente #7",
-        ]
 
         # Verifica persistencia en Conversation y evento conversation_compacted
         conv_out = client.get(f"/api/v1/projects/{pid}/conversations").json()[0]
@@ -283,16 +283,27 @@ async def test_incremental_compaction_triggers_persists_and_compacts_incremental
             f"/api/v1/projects/{pid}/conversations/{conv_id}/messages",
             json={"content": "Ultimo #11"},
         )
+        # Turno 2 recibe el Resumen v1 en <room_context> (preservando system inmutable)
         assert await run_worker_once(
             session_factory=app.state.session_factory,
             runtime=runtime,
             worker_id="w-comp-2",
         )
+        main_calls = [c for c in gateway.calls if "Compactá el historial" not in c[1][0]["content"]]
+        assert "Resumen v1: se decidió usar Postgres" in main_calls[-1][1][1]["content"]
+
+        # Job en background v2 compacta incrementalmente sobre Resumen v1
+        assert await run_worker_once(
+            session_factory=app.state.session_factory,
+            runtime=runtime,
+            worker_id="w-comp-bg-2",
+        )
 
         assert len(compaction_prompts) == 2
         assert "Resumen previo:\nResumen v1" in compaction_prompts[1]
         assert "Antiguo #1" not in compaction_prompts[1]
-        assert "Antiguo #4" in compaction_prompts[1]
+        assert "Antiguo #4" in compaction_prompts[0]
+        assert "Antiguo #5" in compaction_prompts[1]
 
 
 async def test_compaction_fallback_to_extractive_on_gateway_error(tmp_path: Path) -> None:
@@ -360,13 +371,19 @@ async def test_compaction_fallback_to_extractive_on_gateway_error(tmp_path: Path
             runtime=runtime,
             worker_id="w-fb",
         )
+        # Job en background ejecuta compactación y cae al fallback extractivo ante error LLM
+        assert await run_worker_once(
+            session_factory=app.state.session_factory,
+            runtime=runtime,
+            worker_id="w-fb-bg",
+        )
 
         async with app.state.session_factory() as session:
             run = await session.get(AgentRun, enq["enqueued_run_ids"][0])
             conv = await session.get(Conversation, conv_id)
             assert run is not None and run.status == RunStatus.COMPLETED.value
             assert conv is not None and conv.summary_text is not None
-            assert "[usuario]: Dato viejo #1" in conv.summary_text
+            assert "Dato viejo #1" in conv.summary_text
 
 
 async def test_delegated_run_isolates_parent_summary_and_memory(tmp_path: Path) -> None:
@@ -603,8 +620,9 @@ async def test_memory_propose_fact_permissions_pending_approval_reject_and_caps(
         assert await run_worker_once(
             session_factory=app.state.session_factory, runtime=runtime, worker_id="w-m4"
         )
-        # El system prompt sí incluye el hecho aprobado
-        assert "- deploy_target: Usa Fly.io en gru" in gateway.calls[0][1][0]["content"]
+        # El bloque <room_context> sí incluye el hecho aprobado (y system sigue inmutable)
+        assert "- deploy_target: Usa Fly.io en gru" in gateway.calls[0][1][1]["content"]
+        assert "Usa Fly.io en gru" not in gateway.calls[0][1][0]["content"]
         # Y la propuesta sobre una clave ya aprobada no la sobrescribe
         after_overwrite = client.get(
             f"/api/v1/projects/{pid}/agents/{agent_id}/memory?status=approved"

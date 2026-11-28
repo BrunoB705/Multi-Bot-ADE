@@ -19,6 +19,30 @@ class ConversationType(StrEnum):
     GROUP = "group"
 
 
+class ConversationChatMode(StrEnum):
+    NATURAL = "natural"
+    GUIDED_DEBATE = "guided_debate"
+
+
+class ProjectResponseStyle(StrEnum):
+    WARM = "warm"
+    DIRECT = "direct"
+    DETAILED = "detailed"
+
+
+class WorktreeStatus(StrEnum):
+    ACTIVE = "active"
+    MERGED = "merged"
+    DISCARDED = "discarded"
+
+
+class HandoffConditionType(StrEnum):
+    ALWAYS = "always"
+    KEYWORD_MATCH = "keyword_match"
+    APPROVED = "approved"
+    ON_CHANGES = "on_changes"
+
+
 class ParticipantType(StrEnum):
     USER = "user"
     AGENT = "agent"
@@ -51,6 +75,8 @@ class RunStatus(StrEnum):
 class RunTriggerType(StrEnum):
     USER_MESSAGE = "user_message"
     MENTION = "mention"
+    ENTRY_ROUTER = "entry_router"
+    AGENT_REPLY = "agent_reply"
     AGENT_MENTION = "agent_mention"
     AGENT_DIRECTOR = "agent_director"
     DELEGATION = "delegation"

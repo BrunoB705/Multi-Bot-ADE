@@ -1,9 +1,10 @@
 "use client";
 
-import { Brain, Cpu, KeyRound, RefreshCw, Server, Shield, Trash2 } from "lucide-react";
+import { Brain, Cpu, KeyRound, Pencil, RefreshCw, Server, Shield, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useDialog } from "@/components/ThemedDialog";
 import { AgentToolsChecklist } from "@/features/settings/AgentToolsChecklist";
+import { GitAndHandoffsSection } from "@/features/settings/GitAndHandoffsSection";
 import {
   AgentMemoryItem,
   AgentPresetItem,
@@ -56,6 +57,7 @@ export function SettingsPanel({
   const [provType, setProvType] = useState("opencode");
   const [provUrl, setProvUrl] = useState("http://localhost:11434/v1");
   const [provCredId, setProvCredId] = useState("");
+  const [editingProvId, setEditingProvId] = useState<string | null>(null);
 
   const [mcpName, setMcpName] = useState("");
   const [mcpUrl, setMcpUrl] = useState("");
@@ -97,6 +99,12 @@ export function SettingsPanel({
   const [directorModelId, setDirectorModelId] = useState(
     project?.turn_director_model_id || ""
   );
+  const [responseStyle, setResponseStyle] = useState<"warm" | "direct" | "detailed">(
+    (project?.response_style as "warm" | "direct" | "detailed") || "warm"
+  );
+  const [savingStyle, setSavingStyle] = useState(false);
+  const [styleSavedMsg, setStyleSavedMsg] = useState<string | null>(null);
+  const [enablingDefaultTools, setEnablingDefaultTools] = useState(false);
   const [directorModels, setDirectorModels] = useState<ProviderModelItem[]>([]);
   const [loadingDirectorModels, setLoadingDirectorModels] = useState(false);
   const [savingDirector, setSavingDirector] = useState(false);
@@ -105,7 +113,13 @@ export function SettingsPanel({
   useEffect(() => {
     setDirectorProviderId(project?.turn_director_provider_connection_id || "");
     setDirectorModelId(project?.turn_director_model_id || "");
-  }, [project?.id, project?.turn_director_provider_connection_id, project?.turn_director_model_id]);
+    setResponseStyle((project?.response_style as "warm" | "direct" | "detailed") || "warm");
+  }, [
+    project?.id,
+    project?.turn_director_provider_connection_id,
+    project?.turn_director_model_id,
+    project?.response_style,
+  ]);
 
   const loadDirectorProviderModels = useCallback(
     async (providerId: string) => {
@@ -131,6 +145,54 @@ export function SettingsPanel({
   useEffect(() => {
     void loadDirectorProviderModels(directorProviderId);
   }, [directorProviderId, loadDirectorProviderModels]);
+
+  async function handleSaveResponseStyle(nextStyle: "warm" | "direct" | "detailed") {
+    setResponseStyle(nextStyle);
+    onError(null);
+    setStyleSavedMsg(null);
+    setSavingStyle(true);
+    try {
+      const updated = await apiFetch<Project>(`/api/v1/projects/${projectId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ response_style: nextStyle }),
+      });
+      onProjectUpdated?.(updated);
+      const label =
+        nextStyle === "warm"
+          ? "Cercano / Natural"
+          : nextStyle === "direct"
+          ? "Directo / Técnico"
+          : "Detallado";
+      setStyleSavedMsg(`Tono guardado: ${label}`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo guardar el tono del equipo");
+    } finally {
+      setSavingStyle(false);
+    }
+  }
+
+  async function handleEnableDefaultTools(agentId: string) {
+    if (!agentId) return;
+    onError(null);
+    setSavedMsg(null);
+    setEnablingDefaultTools(true);
+    try {
+      const res = await apiFetch<{ granted_count: number; tools: string[] }>(
+        `/api/v1/projects/${projectId}/agents/${agentId}/enable-default-tools`,
+        { method: "POST" }
+      );
+      await loadAgentPermissions(agentId);
+      setSavedMsg(
+        res.granted_count > 0
+          ? `Se habilitaron ${res.granted_count} herramientas base (tasks, board, lectura sandbox).`
+          : "Este agente ya tenía todas las herramientas base habilitadas."
+      );
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudieron habilitar las herramientas base");
+    } finally {
+      setEnablingDefaultTools(false);
+    }
+  }
 
   async function handleSaveTurnDirector(e: FormEvent) {
     e.preventDefault();
@@ -205,20 +267,41 @@ export function SettingsPanel({
     if (!provName.trim() || !provUrl.trim()) return;
     onError(null);
     try {
-      await apiFetch(`/api/v1/projects/${projectId}/providers`, {
-        method: "POST",
-        body: JSON.stringify({
-          name: provName.trim(),
-          provider_type: provType,
-          base_url: provUrl.trim(),
-          credential_id: provCredId || null,
-        }),
-      });
+      if (editingProvId) {
+        await apiFetch(`/api/v1/projects/${projectId}/providers/${editingProvId}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            name: provName.trim(),
+            provider_type: provType,
+            base_url: provUrl.trim(),
+            credential_id: provCredId || null,
+          }),
+        });
+        setEditingProvId(null);
+      } else {
+        await apiFetch(`/api/v1/projects/${projectId}/providers`, {
+          method: "POST",
+          body: JSON.stringify({
+            name: provName.trim(),
+            provider_type: provType,
+            base_url: provUrl.trim(),
+            credential_id: provCredId || null,
+          }),
+        });
+      }
       setProvName("");
       await loadSettings();
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo guardar el proveedor");
     }
+  }
+
+  function handleStartEditProvider(p: ProviderItem) {
+    setEditingProvId(p.id);
+    setProvName(p.name);
+    setProvType(p.provider_type);
+    setProvUrl(p.base_url);
+    setProvCredId(p.credential_id || "");
   }
 
   async function handleCreateMcp(e: FormEvent) {
@@ -624,7 +707,8 @@ export function SettingsPanel({
               onChange={(e) => setProvType(e.target.value)}
               className="rounded-xl border border-border-strong bg-input px-2.5 py-2 text-xs text-foreground focus:border-accent"
             >
-              <option value="opencode">opencode</option>
+              <option value="opencode">opencode (API HTTP)</option>
+              <option value="opencode_cli">opencode_cli (sesiones persistentes nativas)</option>
               <option value="openai_compatible">openai_compatible</option>
             </select>
           </div>
@@ -648,12 +732,29 @@ export function SettingsPanel({
               </option>
             ))}
           </select>
-          <button
-            type="submit"
-            className="rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
-          >
-            Agregar proveedor
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="submit"
+              className="rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+            >
+              {editingProvId ? "Guardar cambios del proveedor" : "Agregar proveedor"}
+            </button>
+            {editingProvId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProvId(null);
+                  setProvName("");
+                  setProvType("opencode");
+                  setProvUrl("http://localhost:11434/v1");
+                  setProvCredId("");
+                }}
+                className="rounded-xl border border-border-strong bg-surface px-3 py-2 text-xs font-medium text-secondary hover:bg-canvas cursor-pointer"
+              >
+                Cancelar edición
+              </button>
+            )}
+          </div>
         </form>
         <ul className="space-y-1.5 text-xs text-secondary">
           {providers.map((p) => (
@@ -664,15 +765,28 @@ export function SettingsPanel({
               <div className="min-w-0 truncate">
                 <span className="font-medium text-foreground">{p.name}</span>{" "}
                 <span className="font-mono text-muted">({p.provider_type})</span>
+                <span className="block text-[11px] font-mono text-muted truncate">
+                  {p.base_url}
+                </span>
               </div>
-              <button
-                type="button"
-                aria-label={`Eliminar proveedor ${p.name}`}
-                onClick={() => void handleDeleteProvider(p)}
-                className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer shrink-0"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  aria-label={`Editar proveedor ${p.name}`}
+                  onClick={() => handleStartEditProvider(p)}
+                  className="rounded-lg p-1 text-muted hover:text-accent hover:bg-indigo-50 dark:hover:bg-surface transition-colors cursor-pointer"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Eliminar proveedor ${p.name}`}
+                  onClick={() => void handleDeleteProvider(p)}
+                  className="rounded-lg p-1 text-muted hover:text-danger hover:bg-red-50 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </li>
           ))}
         </ul>
@@ -826,13 +940,25 @@ export function SettingsPanel({
               </option>
             ))}
           </select>
-          <button
-            type="submit"
-            disabled={!permAgentId}
-            className="rounded-xl bg-success px-3.5 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
-          >
-            Guardar permiso
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="submit"
+              disabled={!permAgentId}
+              className="rounded-xl bg-success px-3.5 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
+            >
+              Guardar permiso
+            </button>
+            <button
+              type="button"
+              disabled={!permAgentId || enablingDefaultTools}
+              onClick={() => void handleEnableDefaultTools(permAgentId)}
+              className="rounded-xl border border-accent/40 bg-accent/10 px-3.5 py-2 text-xs font-semibold text-accent hover:bg-accent/20 disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              {enablingDefaultTools
+                ? "Habilitando..."
+                : "Habilitar pack base (Tasks, Board, Sandbox)"}
+            </button>
+          </div>
           {savedMsg && (
             <p role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
               {savedMsg}
@@ -1163,6 +1289,70 @@ export function SettingsPanel({
               )}
             </ul>
           </div>
+        )}
+      </section>
+
+      <GitAndHandoffsSection
+        projectId={projectId}
+        agents={agents}
+        secrets={secrets}
+        onError={onError}
+      />
+
+      <section className="rounded-2xl border border-border-subtle bg-surface p-5 space-y-3 shadow-xs">
+        <div className="flex items-center gap-2">
+          <Brain className="h-4 w-4 text-accent" aria-hidden="true" />
+          <h3 className="text-sm font-semibold text-foreground">
+            Tono y Personalidad del Equipo
+          </h3>
+        </div>
+        <p className="text-xs text-muted">
+          Define cómo hablan los agentes del proyecto en el chat (se mantiene estable para
+          preservar el Prompt Cache).
+        </p>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {(
+            [
+              {
+                id: "warm",
+                title: "Cercano / Natural",
+                desc: "Compañero de equipo real: cálido, claro y buena onda sin sonar robótico.",
+              },
+              {
+                id: "direct",
+                title: "Directo / Técnico",
+                desc: "Al grano y conciso: decisiones y respuestas cortas sin rodeos.",
+              },
+              {
+                id: "detailed",
+                title: "Detallado",
+                desc: "Cercano pero completo: incluye tradeoffs, contexto y paso a paso.",
+              },
+            ] as const
+          ).map((opt) => {
+            const active = responseStyle === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={savingStyle}
+                onClick={() => void handleSaveResponseStyle(opt.id)}
+                className={`text-left rounded-xl border p-3 transition-colors cursor-pointer disabled:opacity-50 ${
+                  active
+                    ? "border-accent bg-accent/10 text-foreground"
+                    : "border-border-subtle bg-elevated/60 text-secondary hover:border-border-strong"
+                }`}
+              >
+                <p className="text-xs font-semibold">{opt.title}</p>
+                <p className="mt-0.5 text-[11px] text-muted leading-snug">{opt.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+        {styleSavedMsg && (
+          <p role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+            {styleSavedMsg}
+          </p>
         )}
       </section>
 

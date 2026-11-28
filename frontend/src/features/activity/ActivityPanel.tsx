@@ -145,7 +145,7 @@ export function ActivityPanel({
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
       {metrics && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           {[
             { label: "Total Corridas", value: metrics.total_runs },
             { label: "Completadas", value: metrics.completed_runs },
@@ -158,8 +158,22 @@ export function ActivityPanel({
               value: `${metrics.total_input_tokens} / ${metrics.total_output_tokens}`,
             },
             {
+              label: "Prompt Cache Hit",
+              value:
+                metrics.cache_hit_ratio !== undefined
+                  ? `${Math.round(metrics.cache_hit_ratio * 100)}% (${metrics.total_cached_input_tokens ?? 0}t)`
+                  : "—",
+            },
+            {
+              label: "TTFT Promedio",
+              value:
+                metrics.avg_ttft_ms !== undefined && metrics.avg_ttft_ms !== null
+                  ? `${Math.round(metrics.avg_ttft_ms)} ms`
+                  : "—",
+            },
+            {
               label: "Duración Promedio",
-              value: metrics.avg_duration_ms ? `${metrics.avg_duration_ms} ms` : "—",
+              value: metrics.avg_duration_ms ? `${Math.round(metrics.avg_duration_ms)} ms` : "—",
             },
           ].map((card) => (
             <div
@@ -318,6 +332,16 @@ export function ActivityPanel({
                     {r.parent_run_id && (
                       <span className="rounded-md bg-indigo-50 dark:bg-indigo-500/20 px-2 py-0.5 font-mono text-xs text-indigo-700 dark:text-indigo-300">
                         Delegada · depth {r.depth}
+                      </span>
+                    )}
+                    {r.ttft_ms !== undefined && r.ttft_ms !== null && (
+                      <span className="rounded-md bg-emerald-50 dark:bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+                        TTFT {r.ttft_ms}ms
+                      </span>
+                    )}
+                    {(r.cached_input_tokens ?? 0) > 0 && (
+                      <span className="rounded-md bg-sky-50 dark:bg-sky-500/15 px-1.5 py-0.5 font-mono text-[11px] text-sky-700 dark:text-sky-300">
+                        Cache {r.cached_input_tokens}t
                       </span>
                     )}
                     {createdLabel && (
