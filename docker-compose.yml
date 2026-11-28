@@ -57,6 +57,8 @@ services:
         condition: service_healthy
     volumes:
       - ./sandbox_workspace:/app/sandbox_workspace
+      - ade_opencode_data:/root/.local/share/opencode
+      - ade_pnpm_store:/root/.pnpm-store
 
   web:
     build:
@@ -78,5 +80,14 @@ services:
       api:
         condition: service_healthy
 
+  playwright-mcp:
+    image: mcr.microsoft.com/playwright/mcp:latest
+    restart: unless-stopped
+    command: ["--headless", "--browser", "chromium", "--port", "8931", "--host", "0.0.0.0", "--allowed-hosts", "*"]
+    ports:
+      - "${ADE_PLAYWRIGHT_MCP_PORT:-8931}:8931"
+
 volumes:
   ade_pgdata:
+  ade_opencode_data:
+  ade_pnpm_store:
