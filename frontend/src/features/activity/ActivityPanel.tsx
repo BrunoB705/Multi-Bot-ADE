@@ -2,6 +2,7 @@
 
 import { Filter, RotateCcw, Search, StopCircle } from "lucide-react";
 import { useMemo, useState } from "react";
+import { BotAvatar } from "@/components/BotAvatar";
 import { getAgentColor } from "@/lib/agentColors";
 import { ActivityRunSummary, AgentProfile, ProjectMetrics } from "@/lib/api";
 
@@ -9,13 +10,14 @@ interface ActivityPanelProps {
   metrics: ProjectMetrics | null;
   activity: ActivityRunSummary[];
   agents: AgentProfile[];
+  compact?: boolean;
   onCancelRun: (runId: string) => Promise<void>;
 }
 
 type DateRangeFilter = "all" | "1h" | "24h" | "7d" | "30d";
 
 const selectClass =
-  "rounded-xl border border-border-strong bg-input px-2.5 py-1.5 text-xs text-foreground focus:border-accent";
+  "w-full min-w-0 rounded-xl border border-border-strong bg-input px-2.5 py-1.5 text-xs text-foreground focus:border-accent";
 
 const CANCELLABLE_STATUSES = new Set([
   "queued",
@@ -51,6 +53,7 @@ export function ActivityPanel({
   metrics,
   activity,
   agents,
+  compact = false,
   onCancelRun,
 }: ActivityPanelProps) {
   const [agentFilter, setAgentFilter] = useState<string>("all");
@@ -143,9 +146,13 @@ export function ActivityPanel({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+    <div
+      className={`flex-1 overflow-y-auto scrollbar-thin ${
+        compact ? "p-3.5 space-y-4" : "p-4 sm:p-6 space-y-6"
+      }`}
+    >
       {metrics && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div className="grid gap-2.5 grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))]">
           {[
             { label: "Total Corridas", value: metrics.total_runs },
             { label: "Completadas", value: metrics.completed_runs },
@@ -178,10 +185,10 @@ export function ActivityPanel({
           ].map((card) => (
             <div
               key={card.label}
-              className="rounded-2xl border border-border-subtle bg-surface p-3.5 shadow-xs"
+              className="min-w-0 rounded-2xl border border-border-subtle bg-surface p-3 shadow-xs"
             >
-              <p className="text-xs text-muted">{card.label}</p>
-              <p className="mt-1 font-mono text-lg font-semibold text-foreground">
+              <p className="text-[11px] text-muted leading-snug">{card.label}</p>
+              <p className="mt-1 font-mono text-base font-semibold text-foreground break-words">
                 {card.value}
               </p>
             </div>
@@ -214,7 +221,7 @@ export function ActivityPanel({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+        <div className="grid gap-2 grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))]">
           <select
             aria-label="Filtrar por agente"
             value={agentFilter}
@@ -321,10 +328,16 @@ export function ActivityPanel({
             return (
               <div
                 key={r.id}
-                className={`rounded-2xl border border-border-subtle border-l-4 ${agColor.borderLeft} bg-surface p-4 shadow-xs space-y-2 text-xs`}
+                className="rounded-2xl border border-border-subtle bg-surface p-3.5 shadow-xs space-y-2 text-xs"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
+                    <BotAvatar
+                      slug={ag?.slug || r.agent_id}
+                      name={ag?.name}
+                      color={ag?.avatar_color}
+                      size="xs"
+                    />
                     <span className={`font-mono font-semibold ${agColor.text}`}>
                       @{ag?.slug || r.agent_id.slice(0, 6)}
                     </span>

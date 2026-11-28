@@ -7,18 +7,18 @@
   color-scheme: light;
 
   /* AI-Native UI Surface Hierarchy (Minimal Chrome) */
-  --bg-canvas: #f5f5f7;
+  --bg-canvas: #fafafa;
   --bg-surface: #ffffff;
-  --bg-elevated: #f9fafb;
+  --bg-elevated: #f4f4f5;
   --bg-input: #ffffff;
 
   /* Conversational Bubbles */
-  --user-bubble-bg: #e0e7ff;
+  --user-bubble-bg: #eef2ff;
   --ai-bubble-bg: #ffffff;
 
   /* Borders */
-  --border-subtle: #e2e8f0;
-  --border-strong: #cbd5e1;
+  --border-subtle: #e4e4e7;
+  --border-strong: #d4d4d8;
 
   /* Text (WCAG AA >= 4.5:1 on light surfaces) */
   --text-primary: #0f172a;
@@ -40,29 +40,29 @@
 [data-theme="swiss-dark"] {
   color-scheme: dark;
 
-  /* Minimalism & Swiss Style (Dark) — zero blur, zero neon, eye-friendly */
-  --bg-canvas: #111111;
-  --bg-surface: #161616;
-  --bg-elevated: #1c1c1c;
-  --bg-input: #111111;
+  /* Minimalism & Swiss Style (Dark) — deep calm obsidian hierarchy */
+  --bg-canvas: #09090b;
+  --bg-surface: #0e0e11;
+  --bg-elevated: #151518;
+  --bg-input: #111114;
 
   /* Conversational Bubbles */
-  --user-bubble-bg: #1f1f1f;
-  --ai-bubble-bg: #161616;
+  --user-bubble-bg: #1c1c21;
+  --ai-bubble-bg: #121216;
 
   /* Borders */
-  --border-subtle: #2c2c2c;
-  --border-strong: #3a3a3a;
+  --border-subtle: #1f1f24;
+  --border-strong: #2e2e36;
 
   /* Text (soft off-white, WCAG AA >= 4.5:1) */
-  --text-primary: #ebebeb;
-  --text-secondary: #b5b5b5;
-  --text-muted: #8a8a8a;
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
 
-  /* Single monochrome accent */
-  --accent: #d4d4d8;
-  --accent-hover: #f4f4f5;
-  --accent-foreground: #111111;
+  /* Single crisp accent */
+  --accent: #e4e4e7;
+  --accent-hover: #ffffff;
+  --accent-foreground: #09090b;
 
   --success: #22c55e;
   --warning: #f59e0b;
@@ -159,6 +159,10 @@
   --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
+html {
+  font-size: 121%;
+}
+
 body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
@@ -196,6 +200,41 @@ body {
 
 .ai-typing-dot:nth-child(3) {
   animation-delay: 0.4s;
+}
+
+@keyframes bot-eye-blink {
+  0%, 42%, 48%, 100% {
+    transform: scaleY(1);
+    opacity: 0.96;
+  }
+  45% {
+    transform: scaleY(0.25);
+    opacity: 0.7;
+  }
+}
+
+.bot-avatar-working {
+  transform-origin: center;
+  animation: bot-eye-blink 2.2s infinite ease-in-out;
+}
+
+.scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 9999px;
 }
 
 @media (prefers-reduced-motion: reduce) {

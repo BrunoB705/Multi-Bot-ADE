@@ -2,6 +2,7 @@
 
 import { Clock, Mic, Pause, Phone, PhoneOff, Play, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { BotAvatar } from "@/components/BotAvatar";
 import { useDialog } from "@/components/ThemedDialog";
 import { getAgentColor } from "@/lib/agentColors";
 import {
@@ -16,6 +17,7 @@ interface VoicePanelProps {
   projectId: string;
   conversations: Conversation[];
   agents: AgentProfile[];
+  compact?: boolean;
   onRefresh: () => Promise<void>;
   onError: (msg: string | null) => void;
 }
@@ -24,6 +26,7 @@ export function VoiceCallPanel({
   projectId,
   conversations,
   agents,
+  compact = false,
   onRefresh,
   onError,
 }: VoicePanelProps) {
@@ -106,14 +109,25 @@ export function VoiceCallPanel({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
-      <section className="rounded-2xl border border-border-subtle border-l-4 border-l-voice bg-surface p-5 shadow-xs space-y-3">
+    <div
+      className={`flex-1 overflow-y-auto scrollbar-thin ${
+        compact ? "p-3.5 space-y-4" : "p-4 sm:p-6 space-y-6"
+      }`}
+    >
+      <section
+        className={`rounded-2xl border border-border-subtle bg-surface shadow-xs space-y-3 ${
+          compact ? "p-3.5" : "p-5"
+        }`}
+      >
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Mic className="h-4 w-4 text-voice" aria-hidden="true" />
           <span>Sala de Voz en Tiempo Real (LiveKit-ready)</span>
         </h2>
         {!activeSession ? (
-          <form onSubmit={handleStartCall} className="flex flex-col sm:flex-row gap-2">
+          <form
+            onSubmit={handleStartCall}
+            className={`flex gap-2 ${compact ? "flex-col" : "flex-col sm:flex-row"}`}
+          >
             <select
               aria-label="Conversación para llamada de voz"
               value={selectedConvId || conversations[0]?.id || ""}
@@ -160,7 +174,7 @@ export function VoiceCallPanel({
             </div>
 
             <form onSubmit={handleUtterance} className="space-y-2">
-              <div className="flex flex-col sm:flex-row gap-2">
+              <div className={`flex gap-2 ${compact ? "flex-col" : "flex-col sm:flex-row"}`}>
                 <input
                   aria-label="Transcripción o turno hablado"
                   value={transcript}
@@ -199,6 +213,7 @@ export function VoiceCallPanel({
 interface RoutinesPanelProps {
   projectId: string;
   agents: AgentProfile[];
+  compact?: boolean;
   onRefresh: () => Promise<void>;
   onError: (msg: string | null) => void;
 }
@@ -206,6 +221,7 @@ interface RoutinesPanelProps {
 export function RoutinesPanel({
   projectId,
   agents,
+  compact = false,
   onRefresh,
   onError,
 }: RoutinesPanelProps) {
@@ -301,16 +317,20 @@ export function RoutinesPanel({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+    <div
+      className={`flex-1 overflow-y-auto scrollbar-thin ${
+        compact ? "p-3.5 space-y-4" : "p-4 sm:p-6 space-y-6"
+      }`}
+    >
       <form
         onSubmit={handleCreate}
-        className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3"
+        className="rounded-2xl border border-border-subtle bg-surface p-4 shadow-xs space-y-3"
       >
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Clock className="h-4 w-4 text-accent" aria-hidden="true" />
           <span>Nueva Rutina Programada</span>
         </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div className={`grid gap-2 ${compact ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-3"}`}>
           <input
             aria-label="Nombre de la rutina"
             value={name}
@@ -359,17 +379,26 @@ export function RoutinesPanel({
 
       <div className="space-y-2.5">
         {routines.map((r) => {
-          const agColor = getAgentColor(agentsById[r.agent_id]?.slug || r.agent_id);
+          const ag = agentsById[r.agent_id];
+          const agColor = getAgentColor(ag?.slug || r.agent_id);
           return (
             <div
               key={r.id}
-              className={`rounded-2xl border border-border-subtle border-l-4 ${agColor.borderLeft} bg-surface p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs`}
+              className={`rounded-2xl border border-border-subtle bg-surface p-4 shadow-xs flex justify-between gap-3 text-xs ${
+                compact ? "flex-col" : "flex-col sm:flex-row sm:items-center"
+              }`}
             >
               <div className="space-y-1">
-                <p className="font-semibold text-foreground">
-                  {r.name}{" "}
+                <p className="flex items-center gap-1.5 font-semibold text-foreground">
+                  <BotAvatar
+                    slug={ag?.slug || r.agent_id}
+                    name={ag?.name}
+                    color={ag?.avatar_color}
+                    size="xs"
+                  />
+                  <span>{r.name}</span>
                   <span className={`font-mono ${agColor.text}`}>
-                    (@{agentsById[r.agent_id]?.slug || r.agent_id.slice(0, 6)})
+                    (@{ag?.slug || r.agent_id.slice(0, 6)})
                   </span>
                 </p>
                 <p className="text-muted">

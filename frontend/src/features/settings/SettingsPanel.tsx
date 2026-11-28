@@ -2,9 +2,11 @@
 
 import { Brain, Cpu, KeyRound, Pencil, RefreshCw, Server, Shield, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { BotAvatar } from "@/components/BotAvatar";
 import { useDialog } from "@/components/ThemedDialog";
 import { AgentToolsChecklist } from "@/features/settings/AgentToolsChecklist";
 import { GitAndHandoffsSection } from "@/features/settings/GitAndHandoffsSection";
+import { AVATAR_SWATCHES, resolveAgentAvatarColor } from "@/lib/agentColors";
 import {
   AgentMemoryItem,
   AgentPresetItem,
@@ -146,6 +148,7 @@ export function SettingsPanel({
   const [editMaxSteps, setEditMaxSteps] = useState(8);
   const [editDailyBudget, setEditDailyBudget] = useState("");
   const [editIsEnabled, setEditIsEnabled] = useState(true);
+  const [editAvatarColor, setEditAvatarColor] = useState("");
   const [agentSavedMsg, setAgentSavedMsg] = useState<string | null>(null);
   const [providerModels, setProviderModels] = useState<ProviderModelItem[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -681,6 +684,7 @@ export function SettingsPanel({
       setEditMaxSteps(ag.max_steps || 8);
       setEditDailyBudget(ag.daily_token_budget != null ? String(ag.daily_token_budget) : "");
       setEditIsEnabled(ag.is_enabled);
+      setEditAvatarColor(ag.avatar_color || "");
       void loadProviderModels(pid);
       void loadAgentMemory(ag.id);
       void loadEditAgentPermissions(ag.id);
@@ -712,6 +716,7 @@ export function SettingsPanel({
           max_steps: Number(editMaxSteps) || 8,
           daily_token_budget: parsedBudget && parsedBudget >= 100 ? parsedBudget : null,
           is_enabled: editIsEnabled,
+          ...(editAvatarColor ? { avatar_color: editAvatarColor } : {}),
           config_json: nextConfig,
         }),
       });
@@ -1390,6 +1395,48 @@ export function SettingsPanel({
               className={inputClass}
             />
           </div>
+
+          {editAgentId && (() => {
+            const editingAg = agents.find((a) => a.id === editAgentId);
+            const activeHex = resolveAgentAvatarColor(
+              editAvatarColor || editingAg?.avatar_color,
+              editingAg?.slug || "bot"
+            );
+            return (
+              <div className="md:col-span-2 flex flex-wrap items-center gap-3 rounded-xl border border-border-subtle bg-elevated/60 px-3 py-2.5">
+                <BotAvatar
+                  slug={editingAg?.slug}
+                  name={editingAg?.name}
+                  color={activeHex}
+                  size="md"
+                />
+                <div className="space-y-1">
+                  <p className="text-[11px] font-medium text-secondary">Color del avatar</p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {AVATAR_SWATCHES.map((swatch) => {
+                      const selected = activeHex.toLowerCase() === swatch.hex.toLowerCase();
+                      return (
+                        <button
+                          key={swatch.hex}
+                          type="button"
+                          aria-label={`Color ${swatch.name}`}
+                          aria-pressed={selected}
+                          title={swatch.name}
+                          onClick={() => setEditAvatarColor(swatch.hex)}
+                          style={{ backgroundColor: swatch.hex }}
+                          className={`h-5 w-5 rounded-full transition-transform cursor-pointer ${
+                            selected
+                              ? "scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-surface"
+                              : "opacity-80 hover:opacity-100 hover:scale-105"
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           <label className="md:col-span-2 flex items-center gap-2 text-xs text-secondary cursor-pointer">
             <input

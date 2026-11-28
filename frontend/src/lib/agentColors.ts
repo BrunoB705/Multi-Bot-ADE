@@ -63,3 +63,34 @@ export function getAgentColor(key: string): AgentColorStyle {
   }
   return AGENT_PALETTE[hash % AGENT_PALETTE.length];
 }
+
+export interface AvatarSwatch {
+  name: string;
+  hex: string;
+}
+
+export const AVATAR_SWATCHES: readonly AvatarSwatch[] = [
+  { name: "Violeta", hex: "#8b5cf6" },
+  { name: "Esmeralda", hex: "#22c55e" },
+  { name: "Naranja", hex: "#f97316" },
+  { name: "Azul", hex: "#3b82f6" },
+  { name: "Rosa", hex: "#ec4899" },
+  { name: "Cian", hex: "#06b6d4" },
+  { name: "Ámbar", hex: "#f59e0b" },
+  { name: "Índigo", hex: "#6366f1" },
+];
+
+export function resolveAgentAvatarColor(
+  avatarColor?: string | null,
+  fallbackKey = "bot"
+): string {
+  const trimmed = (avatarColor || "").trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed) && trimmed.toLowerCase() !== "#38bdf8") {
+    return trimmed;
+  }
+  let hash = 0;
+  for (let i = 0; i < fallbackKey.length; i += 1) {
+    hash = (hash * 31 + fallbackKey.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_SWATCHES[hash % AVATAR_SWATCHES.length].hex;
+}

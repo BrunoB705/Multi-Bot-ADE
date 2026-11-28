@@ -2,7 +2,7 @@
 
 import { Check, Cpu, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { getAgentColor } from "@/lib/agentColors";
+import { BotAvatar } from "@/components/BotAvatar";
 import { AgentProfile, apiFetch, ProviderItem, ProviderModelItem } from "@/lib/api";
 
 interface QuickAgentModelsBarProps {
@@ -91,7 +91,7 @@ export function QuickAgentModelsBar({
   }
 
   return (
-    <div className="mt-2.5 pt-2.5 border-t border-border-subtle space-y-2">
+    <div className="rounded-2xl border border-border-strong bg-elevated p-3 shadow-lg space-y-2.5 max-h-64 overflow-y-auto scrollbar-thin">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-medium text-secondary">
           <Cpu className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
@@ -115,7 +115,6 @@ export function QuickAgentModelsBar({
       ) : (
         <div className="grid gap-2">
           {participants.map((agent) => {
-            const color = getAgentColor(agent.slug);
             const currentProvId = agent.provider_connection_id ?? "";
             const currentProv = providers.find((p) => p.id === currentProvId);
             const isCli = currentProv?.provider_type === "opencode_cli";
@@ -131,10 +130,13 @@ export function QuickAgentModelsBar({
                 key={agent.id}
                 className="flex flex-wrap items-center gap-2 rounded-xl border border-border-subtle bg-elevated/50 px-2.5 py-2"
               >
-                <div className="flex items-center gap-1.5 min-w-[110px]">
-                  <span
-                    className={`h-2.5 w-2.5 rounded-full shrink-0 ${color.dot}`}
-                    aria-hidden="true"
+                <div className="flex items-center gap-1.5 min-w-[120px]">
+                  <BotAvatar
+                    slug={agent.slug}
+                    name={agent.name}
+                    color={agent.avatar_color}
+                    status={agent.observable_status}
+                    size="xs"
                   />
                   <span className="text-xs font-semibold text-foreground">@{agent.slug}</span>
                   {isCli && (

@@ -10,6 +10,7 @@ interface AgentMemoryPanelProps {
   defaultAgentId?: string | null;
   pendingMemory: AgentMemoryItem[];
   activeConversation?: Conversation | null;
+  compact?: boolean;
   onRefresh: () => Promise<void> | void;
   onError: (msg: string | null) => void;
 }
@@ -25,6 +26,7 @@ export function AgentMemoryPanel({
   defaultAgentId,
   pendingMemory,
   activeConversation,
+  compact = false,
   onRefresh,
   onError,
 }: AgentMemoryPanelProps) {
@@ -213,8 +215,16 @@ export function AgentMemoryPanel({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 space-y-6 max-w-4xl">
-      <section className="rounded-2xl border border-border-subtle bg-surface p-5 space-y-4 shadow-sm">
+    <div
+      className={`flex-1 overflow-y-auto scrollbar-thin ${
+        compact ? "p-3.5 space-y-4" : "p-6 space-y-6 max-w-4xl"
+      }`}
+    >
+      <section
+        className={`rounded-2xl border border-border-subtle bg-surface space-y-4 shadow-sm ${
+          compact ? "p-3.5" : "p-5"
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Brain className="h-5 w-5 text-accent" aria-hidden="true" />
@@ -366,7 +376,10 @@ export function AgentMemoryPanel({
             Memoria aprobada activa ({approvedEntries.length})
           </h3>
 
-          <form onSubmit={handleAddFact} className="grid grid-cols-1 md:grid-cols-4 gap-2">
+          <form
+            onSubmit={handleAddFact}
+            className={`grid gap-2 ${compact ? "grid-cols-1" : "grid-cols-1 md:grid-cols-4"}`}
+          >
             <input
               aria-label="Nueva clave de memoria"
               value={newKey}
@@ -379,7 +392,7 @@ export function AgentMemoryPanel({
               value={newContent}
               onChange={(e) => setNewContent(e.target.value)}
               placeholder="Hecho durable (ej: El deploy usa Fly.io)"
-              className={`${inputClass} md:col-span-2`}
+              className={compact ? inputClass : `${inputClass} md:col-span-2`}
             />
             <button
               type="submit"

@@ -1,0 +1,395 @@
+"use client";
+
+import { ChevronDown, ChevronUp, Reply, StopCircle, UserPlus, Users } from "lucide-react";
+import { RefObject } from "react";
+import { BotAvatar } from "@/components/BotAvatar";
+import { ChatMarkdown } from "@/components/ChatMarkdown";
+import {
+  AgentProfile,
+  ApprovalItem,
+  ChatMessage,
+  Conversation,
+} from "@/lib/api";
+
+interface EditorialChatThreadProps {
+  activeConv: Conversation | null;
+  visibleMessagesWithSteps: Array<{ message: ChatMessage; steps: ChatMessage[] }>;
+  messagesById: Record<string, ChatMessage>;
+  agentsById: Record<string, AgentProfile>;
+  activeParticipants: AgentProfile[];
+  agentSlugs: string[];
+  activeConvInviteApprovals: ApprovalItem[];
+  thinkingParticipants: AgentProfile[];
+  collapsedMsgIds: Record<string, boolean>;
+  expandedStepRunIds: Record<string, boolean>;
+  hasActiveConv: boolean;
+  onToggleCollapse: (msgId: string) => void;
+  onToggleSteps: (runId: string) => void;
+  onReplyToMessage: (msg: ChatMessage) => void;
+  onDecideApproval: (appr: ApprovalItem, decision: "approved" | "rejected") => Promise<void>;
+  onStopChain: () => Promise<void>;
+  messagesEndRef: RefObject<HTMLDivElement | null>;
+}
+
+export function EditorialChatThread({
+  activeConv,
+  visibleMessagesWithSteps,
+  messagesById,
+  agentsById,
+  activeParticipants,
+  agentSlugs,
+  activeConvInviteApprovals,
+  thinkingParticipants,
+  collapsedMsgIds,
+  expandedStepRunIds,
+  hasActiveConv,
+  onToggleCollapse,
+  onToggleSteps,
+  onReplyToMessage,
+  onDecideApproval,
+  onStopChain,
+  messagesEndRef,
+}: EditorialChatThreadProps) {
+  const isEmpty =
+    visibleMessagesWithSteps.length === 0 &&
+    activeConvInviteApprovals.length === 0 &&
+    thinkingParticipants.length === 0;
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
+      <div className="max-w-3xl mx-auto w-full px-4 sm:px-6 py-6 space-y-6">
+        {isEmpty && (
+          <div className="py-12 flex flex-col items-center text-center space-y-3">
+            {activeConv && activeParticipants.length > 0 ? (
+              <>
+                <div className="flex items-center -space-x-2">
+                  {activeParticipants.slice(0, 4).map((ag) => (
+                    <BotAvatar
+                      key={ag.id}
+                      slug={ag.slug}
+                      name={ag.name}
+                      color={ag.avatar_color}
+                      size="lg"
+                      className="ring-2 ring-canvas"
+                    />
+                  ))}
+                </div>
+                <div className="space-y-1 max-w-md">
+                  <h2 className="text-base font-semibold text-foreground">{activeConv.title}</h2>
+                  <p className="text-xs text-muted leading-relaxed">
+                    {activeConv.type === "group"
+                      ? `Sala grupal con ${activeParticipants
+                          .map((a) => `@${a.slug}`)
+                          .join(", ")}. Escribí una consigna o usá @slug para dirigir turnos.`
+                      : `Conversación directa con ${activeParticipants[0].name} (@${activeParticipants[0].slug}). Escribí abajo para empezar.`}
+                  </p>
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-border-subtle bg-surface text-muted">
+                  <Users className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div className="space-y-1 max-w-md">
+                  <h2 className="text-base font-semibold text-foreground">
+                    {hasActiveConv ? activeConv?.title : "Seleccioná un bot o hilo"}
+                  </h2>
+                  <p className="text-xs text-muted leading-relaxed">
+                    Elegí un bot desde la barra lateral o creá una nueva conversación para empezar.
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {visibleMessagesWithSteps.map(({ message: m, steps }) => {
+          if (m.sender_type === "system") {
+            return (
+              <div
+                key={m.id}
+                role="status"
+                className="mx-auto max-w-xl rounded-xl border border-border-subtle bg-surface/80 px-3.5 py-2 text-center text-xs text-secondary"
+              >
+                {m.content}
+              </div>
+            );
+          }
+
+          const senderAgent = m.sender_id ? agentsById[m.sender_id] : null;
+          const isCollapsed = Boolean(collapsedMsgIds[m.id]);
+          const runId =
+            typeof m.metadata_json?.run_id === "string" ? m.metadata_json.run_id : m.id;
+          const stepsExpanded = Boolean(expandedStepRunIds[runId]);
+          const quotedMsg = m.reply_to_message_id ? messagesById[m.reply_to_message_id] : null;
+          const quotedAuthor = quotedMsg
+            ? quotedMsg.sender_type === "user"
+              ? "vos"
+              : `@${agentsById[quotedMsg.sender_id || ""]?.slug || "agente"}`
+            : null;
+
+          if (m.sender_type === "user") {
+            return (
+              <div key={m.id} className="flex flex-col items-end">
+                <div className="max-w-[85%] sm:max-w-[76%] rounded-2xl bg-user-bubble border border-border-subtle/70 px-4 py-2.5 text-sm text-foreground space-y-1.5">
+                  {quotedMsg && (
+                    <div className="border-l-2 border-border-strong pl-2.5 text-xs text-muted">
+                      <span className="font-mono font-medium text-secondary">
+                        {quotedAuthor}
+                        {quotedMsg.sequence ? ` #${quotedMsg.sequence}` : ""}:
+                      </span>{" "}
+                      <span className="line-clamp-1">{quotedMsg.content}</span>
+                    </div>
+                  )}
+                  <ChatMarkdown content={m.content} agentSlugs={agentSlugs} />
+                </div>
+              </div>
+            );
+          }
+
+          if (m.message_type === "progress_ack" && senderAgent) {
+            return (
+              <div
+                key={m.id}
+                className="flex items-start gap-2.5 pl-1 text-xs text-muted italic"
+              >
+                <BotAvatar
+                  slug={senderAgent.slug}
+                  name={senderAgent.name}
+                  color={senderAgent.avatar_color}
+                  size="xs"
+                  className="mt-0.5"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <span className="font-mono text-[11px] not-italic text-secondary">
+                    @{senderAgent.slug}
+                  </span>{" "}
+                  <span>{m.content}</span>
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <article key={m.id} className="group space-y-2">
+              {senderAgent && (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <BotAvatar
+                      slug={senderAgent.slug}
+                      name={senderAgent.name}
+                      color={senderAgent.avatar_color}
+                      status={m.isStreaming ? "working" : undefined}
+                      size="sm"
+                    />
+                    <span className="text-[13px] font-semibold text-foreground truncate">
+                      {senderAgent.name}
+                    </span>
+                    <span className="font-mono text-[11px] text-muted truncate">
+                      @{senderAgent.slug}
+                    </span>
+                    {m.sequence ? (
+                      <span className="font-mono text-[10px] text-muted">#{m.sequence}</span>
+                    ) : null}
+                    {m.isStreaming && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[10px] font-medium text-secondary animate-pulse">
+                        escribiendo...
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                    <button
+                      type="button"
+                      aria-expanded={!isCollapsed}
+                      aria-label={isCollapsed ? "Expandir mensaje" : "Minimizar mensaje"}
+                      title={isCollapsed ? "Expandir mensaje" : "Minimizar mensaje"}
+                      onClick={() => onToggleCollapse(m.id)}
+                      className="inline-flex items-center justify-center rounded-lg p-1 text-muted hover:text-foreground hover:bg-surface transition-colors cursor-pointer"
+                    >
+                      {isCollapsed ? (
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Responder a @${senderAgent.slug}`}
+                      title={`Responder a @${senderAgent.slug}`}
+                      onClick={() => onReplyToMessage(m)}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-muted hover:text-foreground hover:bg-surface transition-colors cursor-pointer"
+                    >
+                      <Reply className="h-3 w-3" aria-hidden="true" />
+                      <span>Responder</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="pl-8 space-y-2">
+                {quotedMsg && (
+                  <div className="border-l-2 border-border-strong pl-3 py-0.5 text-xs text-muted">
+                    <span className="font-mono font-medium text-secondary">
+                      {quotedAuthor}
+                      {quotedMsg.sequence ? ` #${quotedMsg.sequence}` : ""}:
+                    </span>{" "}
+                    <span className="line-clamp-1">{quotedMsg.content}</span>
+                  </div>
+                )}
+
+                {steps.length > 0 && !isCollapsed && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => onToggleSteps(runId)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-muted hover:text-foreground hover:border-border-strong transition-colors cursor-pointer"
+                    >
+                      {stepsExpanded ? (
+                        <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      <span>
+                        {stepsExpanded
+                          ? `Ocultar ${steps.length} paso(s) intermedio(s)`
+                          : `Ver ${steps.length} paso(s) intermedio(s)`}
+                      </span>
+                    </button>
+                    {stepsExpanded && (
+                      <div className="mt-2 space-y-1.5 rounded-xl border border-border-subtle bg-surface/70 p-3 text-xs text-muted italic">
+                        {steps.map((st) => (
+                          <p key={st.id} className="whitespace-pre-wrap">
+                            {st.content}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {isCollapsed ? (
+                  <p className="line-clamp-2 text-xs text-muted">{m.content}</p>
+                ) : (
+                  <div className="text-[14px] leading-relaxed text-foreground">
+                    <ChatMarkdown content={m.content} agentSlugs={agentSlugs} />
+                  </div>
+                )}
+              </div>
+            </article>
+          );
+        })}
+
+        {activeConvInviteApprovals.map((appr) => {
+          const args = appr.redacted_args_json || {};
+          const targetSlug = typeof args.agent_slug === "string" ? args.agent_slug : "agente";
+          const targetName = typeof args.agent_name === "string" ? args.agent_name : targetSlug;
+          const reason =
+            typeof args.reason === "string"
+              ? args.reason
+              : "Solicita sumarlo a esta conversación.";
+          const requester = agentsById[appr.agent_id];
+          return (
+            <div
+              key={appr.id}
+              role="region"
+              aria-label={`Solicitud para sumar a @${targetSlug}`}
+              className="rounded-2xl border border-border-strong bg-surface p-4 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-foreground">
+                {requester ? (
+                  <BotAvatar
+                    slug={requester.slug}
+                    name={requester.name}
+                    color={requester.avatar_color}
+                    size="xs"
+                  />
+                ) : (
+                  <UserPlus className="h-4 w-4 text-muted shrink-0" aria-hidden="true" />
+                )}
+                <span>
+                  {requester ? `@${requester.slug}` : "Un agente"} quiere sumar a{" "}
+                  <span className="font-mono">@{targetSlug}</span> ({targetName}) a esta
+                  conversación
+                </span>
+              </div>
+              <p className="text-xs text-secondary leading-relaxed">{reason}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onDecideApproval(appr, "approved")}
+                  className="rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+                >
+                  Aprobar y sumar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onDecideApproval(appr, "rejected")}
+                  className="rounded-xl border border-border-strong bg-elevated px-3.5 py-1.5 text-xs font-medium text-secondary hover:text-foreground transition-colors cursor-pointer"
+                >
+                  Rechazar
+                </button>
+              </div>
+            </div>
+          );
+        })}
+
+        {thinkingParticipants.length > 0 && (() => {
+          const primaryAgent = thinkingParticipants[0];
+          const isSingle = thinkingParticipants.length === 1;
+          const statusVerb =
+            isSingle && primaryAgent.observable_status === "working"
+              ? "trabajando"
+              : "escribiendo";
+
+          return (
+            <div
+              aria-live="polite"
+              className="flex flex-wrap items-center gap-2.5 py-1 text-xs text-muted"
+            >
+              <div className="flex items-center -space-x-1.5">
+                {thinkingParticipants.slice(0, 3).map((ag) => (
+                  <BotAvatar
+                    key={ag.id}
+                    slug={ag.slug}
+                    name={ag.name}
+                    color={ag.avatar_color}
+                    status={ag.observable_status}
+                    size="sm"
+                    className="ring-2 ring-canvas"
+                  />
+                ))}
+              </div>
+              {isSingle ? (
+                <span>
+                  <strong className="font-medium text-foreground">{primaryAgent.name}</strong>{" "}
+                  <span className="font-mono text-muted">@{primaryAgent.slug}</span> está{" "}
+                  {statusVerb}
+                </span>
+              ) : (
+                <span>
+                  {thinkingParticipants.map((ag) => `@${ag.slug}`).join(", ")} están escribiendo
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1" aria-hidden="true">
+                <span className="ai-typing-dot" />
+                <span className="ai-typing-dot" />
+                <span className="ai-typing-dot" />
+              </span>
+              <button
+                type="button"
+                onClick={() => void onStopChain()}
+                className="ml-auto inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
+              >
+                <StopCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Detener charla</span>
+              </button>
+            </div>
+          );
+        })()}
+
+        <div ref={messagesEndRef} />
+      </div>
+    </div>
+  );
+}
