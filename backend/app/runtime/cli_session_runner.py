@@ -177,6 +177,12 @@ async def _build_delta_cli_prompt(
     if handoff_inst:
         lines.append(f"\nInstrucción del flujo automático:\n{handoff_inst}")
 
+    if run.trigger_type == RunTriggerType.SCHEDULED_ROUTINE.value:
+        routine_name = str(input_json.get("routine_name") or "Rutina")
+        routine_inst = str(input_json.get("instruction") or "").strip()
+        if routine_inst:
+            lines.append(f"[Rutina programada: {routine_name}]\n{routine_inst}")
+
     if len(lines) == 1:
         lines.append("Respondé al último pedido del usuario en la sala.")
 

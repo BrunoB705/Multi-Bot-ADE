@@ -7,8 +7,65 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.enums import RunStatus, RunTriggerType
 from app.infrastructure.db.base import utcnow
-from app.infrastructure.db.models import AgentRun, ExecutionEvent, Routine, RoutineExecution
+from app.infrastructure.db.models import (
+    AgentProfile,
+    AgentRun,
+    Conversation,
+    ConversationParticipant,
+    ExecutionEvent,
+    Routine,
+    RoutineExecution,
+)
 from app.infrastructure.queue.postgres_queue import enqueue_job
+
+
+async def _resolve_routine_conversation_id(
+    session: AsyncSession, routine: Routine
+) -> str | None:
+    """Devuelve la conversación destino de la rutina; si no tiene, usa o crea el chat 1:1 del agente."""
+    if routine.conversation_id:
+        return routine.conversation_id
+
+    existing_conv_id = (
+        await session.execute(
+            select(Conversation.id)
+            .join(
+                ConversationParticipant,
+                ConversationParticipant.conversation_id == Conversation.id,
+            )
+            .where(
+                Conversation.project_id == routine.project_id,
+                Conversation.type == "direct",
+                ConversationParticipant.participant_type == "agent",
+                ConversationParticipant.participant_id == routine.agent_id,
+            )
+            .order_by(Conversation.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if existing_conv_id:
+        routine.conversation_id = existing_conv_id
+        return existing_conv_id
+
+    agent = await session.get(AgentProfile, routine.agent_id)
+    conv = Conversation(
+        project_id=routine.project_id,
+        type="direct",
+        title=f"Chat con {agent.name if agent else 'bot'}",
+    )
+    session.add(conv)
+    await session.flush()
+    session.add(
+        ConversationParticipant(
+            conversation_id=conv.id,
+            participant_type="agent",
+            participant_id=routine.agent_id,
+        )
+    )
+    await session.flush()
+    routine.conversation_id = conv.id
+    return conv.id
 
 
 async def trigger_routine(
@@ -16,10 +73,11 @@ async def trigger_routine(
 ) -> tuple[AgentRun, RoutineExecution]:
     """Crea el AgentRun y RoutineExecution de una rutina y programa la siguiente corrida."""
     now = utcnow()
+    target_conv_id = await _resolve_routine_conversation_id(session, routine)
     run = AgentRun(
         project_id=routine.project_id,
         agent_id=routine.agent_id,
-        conversation_id=routine.conversation_id,
+        conversation_id=target_conv_id,
         status=RunStatus.QUEUED.value,
         trigger_type=RunTriggerType.SCHEDULED_ROUTINE.value,
         input_json={
