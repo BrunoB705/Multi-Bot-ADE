@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -54,10 +56,17 @@ def _inject_token_in_https_url(repo_url: str, token: str | None) -> str:
     return urlunparse(parsed._replace(netloc=netloc))
 
 
+def _build_git_basic_auth_header(token: str) -> str:
+    encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+    return f"AUTHORIZATION: basic {encoded}"
+
+
 def _sanitize_git_output(text: str, token: str | None = None) -> str:
     out = text or ""
     if token:
         out = out.replace(token, "***")
+        encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+        out = out.replace(encoded, "***")
     return out
 
 
@@ -69,10 +78,14 @@ async def run_git(
     redact_token: str | None = None,
 ) -> GitCommandResult:
     """Ejecuta un subcomando git sin bloquear el event loop (compatible Linux/Windows)."""
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+
     def _exec() -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             ["git", *args],
             cwd=str(cwd),
+            env=env,
             capture_output=True,
             timeout=timeout_seconds,
             check=False,
@@ -174,9 +187,24 @@ async def get_repo_status(repo_path: Path) -> dict[str, Any]:
 async def sync_repo(repo_path: Path, *, token: str | None = None) -> dict[str, Any]:
     if not repo_path.exists() or not (repo_path / ".git").exists():
         raise GitWorkspaceError("El repositorio anclado no existe en disco")
-    res = await run_git(["pull", "--ff-only"], cwd=repo_path, timeout_seconds=60.0)
+    pull_args: list[str] = []
+    if token:
+        pull_args.extend(["-c", f"http.extraHeader={_build_git_basic_auth_header(token)}"])
+    pull_args.extend(["pull", "--ff-only"])
+    res = await run_git(
+        pull_args,
+        cwd=repo_path,
+        timeout_seconds=60.0,
+        redact_token=token,
+    )
     if res.returncode != 0:
-        raise GitWorkspaceError(f"Error al sincronizar repo: {res.stderr.strip()}")
+        err = res.stderr.strip() or res.stdout.strip()
+        if not token and ("could not read Username" in err or "Authentication failed" in err):
+            raise GitWorkspaceError(
+                "Error al sincronizar repo: el repositorio remoto requiere autenticación. "
+                "Desvinculá y volvé a anclarlo seleccionando una credencial Git (PAT)."
+            )
+        raise GitWorkspaceError(f"Error al sincronizar repo: {err}")
     status = await get_repo_status(repo_path)
     status["sync_output"] = res.stdout.strip()[:1000]
     return status
@@ -237,8 +265,10 @@ async def inspect_worktree_diff(
             has_changes=False,
         )
 
-    status_res = await run_git(["status", "--short"], cwd=worktree_path)
-    status_short = status_res.stdout.strip()
+    status_res = await run_git(
+        ["-c", "core.quotepath=false", "status", "--short"], cwd=worktree_path
+    )
+    status_short = status_res.stdout.strip("\r\n")
 
     # Cambios sin commitear + commits en la rama respecto a base_branch
     stat_wt = await run_git(["diff", "--stat", base_branch], cwd=worktree_path)
@@ -249,11 +279,21 @@ async def inspect_worktree_diff(
 
     files_set: list[str] = []
     seen: set[str] = set()
+    untracked_files: list[str] = []
     for ln in status_short.splitlines():
-        parts = ln.strip().split(maxsplit=1)
-        if len(parts) == 2 and parts[1] not in seen:
-            seen.add(parts[1])
-            files_set.append(parts[1])
+        raw_line = ln.rstrip()
+        if not raw_line.strip():
+            continue
+        code = raw_line[:2]
+        rel_name = raw_line[3:].strip() if len(raw_line) > 3 else raw_line.strip()
+        if " -> " in rel_name:
+            rel_name = rel_name.split(" -> ", 1)[1].strip()
+        rel_name = rel_name.strip('"')
+        if rel_name and rel_name not in seen:
+            seen.add(rel_name)
+            files_set.append(rel_name)
+        if code == "??" and rel_name:
+            untracked_files.append(rel_name)
 
     names_res = await run_git(["diff", "--name-only", base_branch], cwd=worktree_path)
     if names_res.returncode == 0:
@@ -263,8 +303,46 @@ async def inspect_worktree_diff(
                 seen.add(clean)
                 files_set.append(clean)
 
-    diff_text = diff_wt.stdout[:20_000]
+    diff_chunks: list[str] = []
+    if diff_wt.stdout.strip():
+        diff_chunks.append(diff_wt.stdout.rstrip())
+
+    # Incluir archivos nuevos sin trackear (`??`) en el diff textual para revisarlos en UI
+    remaining_budget = 20_000 - sum(len(c) for c in diff_chunks)
+    for rel_path in untracked_files[:20]:
+        if remaining_budget <= 200:
+            break
+        candidate = (worktree_path / rel_path).resolve()
+        if not candidate.exists() or not candidate.is_file():
+            continue
+        try:
+            raw_bytes = candidate.read_bytes()[:4096]
+        except OSError:
+            continue
+        if b"\x00" in raw_bytes:
+            snippet = (
+                f"diff --git a/{rel_path} b/{rel_path}\n"
+                "new file mode 100644\n"
+                f"Binary file {rel_path} added"
+            )
+        else:
+            text_lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+            added_body = "\n".join(f"+{line}" for line in text_lines[:120])
+            snippet = (
+                f"diff --git a/{rel_path} b/{rel_path}\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                f"+++ b/{rel_path}\n"
+                f"@@ -0,0 +1,{max(1, len(text_lines))} @@\n"
+                f"{added_body}"
+            )
+        diff_chunks.append(snippet[:remaining_budget])
+        remaining_budget -= len(snippet) + 2
+
+    diff_text = "\n\n".join(diff_chunks)[:20_000]
     diff_stat = stat_wt.stdout.strip()
+    if not diff_stat and untracked_files:
+        diff_stat = "\n".join(f" {fn} (nuevo archivo)" for fn in untracked_files[:20])
     has_changes = bool(files_set or status_short or diff_text.strip())
     return WorktreeDiffInfo(
         branch_name=branch_name,
@@ -322,21 +400,28 @@ async def summarize_worktree_changes(
                 model_id=model_id,
                 messages=messages,
                 tools=None,
-                timeout_seconds=15.0,
+                timeout_seconds=30.0,
                 extra_headers=extra_headers,
-                max_tokens=400,
+                max_tokens=1400,
+                reasoning_effort="low",
             )
         else:
             resp = await gateway.complete(
                 model_id=model_id,
                 messages=messages,
                 tools=None,
-                timeout_seconds=15.0,
+                timeout_seconds=30.0,
                 extra_headers=extra_headers,
             )
         cleaned = (resp.content or "").strip()
         if cleaned:
             return cleaned[:2000]
+        logger.warning(
+            "Resumen LLM del worktree devolvió contenido vacío (model=%s, out=%s, reasoning=%s)",
+            model_id,
+            resp.output_tokens,
+            resp.reasoning_tokens,
+        )
     except (ModelGatewayError, TimeoutError, Exception) as exc:
         logger.warning("No se pudo generar resumen LLM del worktree: %s", exc)
     return fallback

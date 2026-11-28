@@ -17,6 +17,7 @@ from app.domain.enums import WorktreeStatus
 from app.infrastructure.db.models import (
     AgentProfile,
     AgentWorktree,
+    ProviderConnection,
     SecretCredential,
     User,
 )
@@ -31,6 +32,7 @@ from app.infrastructure.git.repo_manager import (
     summarize_worktree_changes,
     sync_repo,
 )
+from app.infrastructure.git.worktree_service import ensure_active_agent_worktree
 from app.runtime.agent_chat_service import resolve_director_gateway
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/git", tags=["git-workspace"])
@@ -97,7 +99,7 @@ async def _resolve_token(
     if not cred_id:
         return None
     cred = await session.get(SecretCredential, cred_id)
-    if cred is None or cred.project_id != project_id:
+    if cred is None:
         return None
     return vault.decrypt(cred.encrypted_value)
 
@@ -131,6 +133,28 @@ async def attach_git_repo(
     project.git_local_path = str(repo_path)
     project.git_default_branch = detected_branch or payload.default_branch
     project.git_credential_id = payload.credential_id
+    await session.flush()
+
+    # Asegurar worktrees activos para agentes de código (coder/frontend/backend) con opencode_cli
+    cli_coding_agents = (
+        await session.execute(
+            select(AgentProfile)
+            .join(ProviderConnection, AgentProfile.provider_connection_id == ProviderConnection.id)
+            .where(
+                AgentProfile.project_id == project.id,
+                ProviderConnection.provider_type == "opencode_cli",
+            )
+        )
+    ).scalars().all()
+    for ag in cli_coding_agents:
+        await ensure_active_agent_worktree(
+            session,
+            project=project,
+            agent=ag,
+            sandbox_root=settings.sandbox_root,
+            only_for_coding_roles=True,
+        )
+
     await session.commit()
     return {
         "attached": True,
@@ -184,6 +208,7 @@ async def sync_git_repo(
     project_id: str,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
+    vault: SecretVault = Depends(get_secret_vault),
 ) -> dict[str, Any]:
     project = await get_owned_project(project_id, current_user, session)
     if not project.git_local_path:
@@ -191,8 +216,9 @@ async def sync_git_repo(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="El proyecto no tiene un repositorio Git anclado",
         )
+    token = await _resolve_token(session, project_id, project.git_credential_id, vault)
     try:
-        return await sync_repo(Path(project.git_local_path))
+        return await sync_repo(Path(project.git_local_path), token=token)
     except GitWorkspaceError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

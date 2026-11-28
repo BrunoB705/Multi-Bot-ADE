@@ -2276,7 +2276,7 @@ class AgentRuntime:
                 cli_api_key: str | None = None
                 if prov_conn.credential_id:
                     cred = await session.get(SecretCredential, prov_conn.credential_id)
-                    if cred is not None and cred.project_id == run.project_id:
+                    if cred is not None:
                         cli_api_key = self._vault.decrypt(cred.encrypted_value)
                 from app.runtime.cli_session_runner import execute_opencode_cli_run
 
@@ -2291,6 +2291,7 @@ class AgentRuntime:
                     cli_adapter=self._opencode_cli_adapter,
                     emit_event=self._emit_event,
                     next_sequence_fn=self._next_conversation_sequence,
+                    notify_parent_fn=self._notify_parent_if_delegated,
                 )
 
         perms = (
@@ -2771,6 +2772,13 @@ class AgentRuntime:
                 if _buf is not None:
                     await _buf.push(chunk)
 
+            raw_reasoning_effort = (agent.config_json or {}).get("reasoning_effort")
+            effective_reasoning_effort = (
+                raw_reasoning_effort.strip().lower()
+                if isinstance(raw_reasoning_effort, str) and raw_reasoning_effort.strip()
+                else None
+            )
+
             try:
                 response = await invoke_gateway(
                     gateway,
@@ -2780,6 +2788,7 @@ class AgentRuntime:
                     timeout_seconds=self._settings.default_llm_timeout_seconds,
                     extra_headers=extra_headers,
                     max_tokens=effective_max_tokens,
+                    reasoning_effort=effective_reasoning_effort,
                     on_text_delta=_on_text_delta if delta_buffer is not None else None,
                 )
             except ModelGatewayError as exc:

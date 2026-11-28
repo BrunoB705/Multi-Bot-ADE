@@ -9,8 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db_session
+from app.api.deps import get_app_settings, get_current_user, get_db_session
 from app.api.projects import get_owned_project
+from app.core.config import Settings
 from app.domain.enums import (
     AgentObservableStatus,
     MemoryEntrySource,
@@ -28,6 +29,7 @@ from app.infrastructure.db.models import (
     User,
     VoiceSession,
 )
+from app.infrastructure.git.worktree_service import ensure_active_agent_worktree
 from app.presets import list_agent_presets
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/agents", tags=["agents"])
@@ -95,7 +97,7 @@ class AgentCreate(BaseModel):
     model_id: str = Field(default="mock-default", min_length=1, max_length=160)
     talker_model_id: str | None = Field(default=None, max_length=160)
     daily_token_budget: int | None = Field(default=None, ge=100)
-    max_steps: int = Field(default=16, ge=1, le=30)
+    max_steps: int = Field(default=20, ge=1, le=50)
     config_json: dict[str, Any] = Field(default_factory=dict)
     grant_default_tools: bool = False
 
@@ -109,7 +111,7 @@ class AgentUpdate(BaseModel):
     model_id: str | None = Field(default=None, min_length=1, max_length=160)
     talker_model_id: str | None = Field(default=None, max_length=160)
     daily_token_budget: int | None = Field(default=None, ge=100)
-    max_steps: int | None = Field(default=None, ge=1, le=30)
+    max_steps: int | None = Field(default=None, ge=1, le=50)
     is_enabled: bool | None = None
     config_json: dict[str, Any] | None = None
 
@@ -274,8 +276,10 @@ async def create_agent(
     payload: AgentCreate,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
 ) -> AgentOut:
-    await get_owned_project(project_id, current_user, session)
+    project = await get_owned_project(project_id, current_user, session)
+    provider: ProviderConnection | None = None
     if payload.provider_connection_id:
         provider = await session.get(ProviderConnection, payload.provider_connection_id)
         if not provider or provider.project_id != project_id:
@@ -303,6 +307,14 @@ async def create_agent(
         if payload.grant_default_tools:
             await _grant_default_safe_tools(
                 session, project_id=project_id, agent_id=agent.id, agent_slug=agent.slug
+            )
+        if provider is not None and provider.provider_type == "opencode_cli":
+            await ensure_active_agent_worktree(
+                session,
+                project=project,
+                agent=agent,
+                sandbox_root=settings.sandbox_root,
+                only_for_coding_roles=True,
             )
         await session.commit()
     except IntegrityError as exc:
@@ -411,13 +423,32 @@ async def update_agent(
     payload: AgentUpdate,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
 ) -> AgentOut:
-    await get_owned_project(project_id, current_user, session)
+    project = await get_owned_project(project_id, current_user, session)
     agent = await session.get(AgentProfile, agent_id)
     if not agent or agent.project_id != project_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agente no encontrado")
-    for field_name, value in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    if "provider_connection_id" in updates and updates["provider_connection_id"]:
+        prov_check = await session.get(ProviderConnection, updates["provider_connection_id"])
+        if not prov_check or prov_check.project_id != project_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Proveedor inválido para este proyecto",
+            )
+    for field_name, value in updates.items():
         setattr(agent, field_name, value)
+    if agent.provider_connection_id:
+        assigned_provider = await session.get(ProviderConnection, agent.provider_connection_id)
+        if assigned_provider is not None and assigned_provider.provider_type == "opencode_cli":
+            await ensure_active_agent_worktree(
+                session,
+                project=project,
+                agent=agent,
+                sandbox_root=settings.sandbox_root,
+                only_for_coding_roles=True,
+            )
     await session.commit()
     await session.refresh(agent)
     return await _serialize_agent(session, agent)

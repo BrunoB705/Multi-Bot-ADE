@@ -108,6 +108,13 @@ def _parse_tool_args(raw_args: str) -> dict[str, Any]:
         return {"_parse_error": raw}
 
 
+def _normalize_reasoning_effort(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lower()
+    return cleaned or None
+
+
 class OpenAICompatibleAdapter:
     """Adaptador único para OpenAI, OpenRouter, Groq, Ollama, LM Studio y vLLM."""
 
@@ -131,6 +138,7 @@ class OpenAICompatibleAdapter:
         timeout_seconds: float = 60.0,
         extra_headers: dict[str, str] | None = None,
         max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse:
         kwargs: dict[str, Any] = {
             "model": model_id,
@@ -143,12 +151,28 @@ class OpenAICompatibleAdapter:
             kwargs["extra_headers"] = extra_headers
         if max_tokens is not None and max_tokens > 0:
             kwargs["max_tokens"] = max_tokens
+        effort = _normalize_reasoning_effort(reasoning_effort)
+        if effort:
+            kwargs["reasoning_effort"] = effort
 
         started = time.monotonic()
         try:
             completion = await self._client.chat.completions.create(**kwargs)
         except Exception as exc:
-            raise ModelGatewayError(f"Error de proveedor ({self._provider_name}): {exc}") from exc
+            if effort and "reasoning_effort" in kwargs:
+                # Algunos proveedores OpenAI-compatible no aceptan `reasoning_effort`
+                retry_kwargs = dict(kwargs)
+                retry_kwargs.pop("reasoning_effort", None)
+                try:
+                    completion = await self._client.chat.completions.create(**retry_kwargs)
+                except Exception as retry_exc:
+                    raise ModelGatewayError(
+                        f"Error de proveedor ({self._provider_name}): {retry_exc}"
+                    ) from retry_exc
+            else:
+                raise ModelGatewayError(
+                    f"Error de proveedor ({self._provider_name}): {exc}"
+                ) from exc
 
         ttft_ms = int((time.monotonic() - started) * 1000)
         choice = completion.choices[0].message
@@ -188,6 +212,7 @@ class OpenAICompatibleAdapter:
         timeout_seconds: float = 60.0,
         extra_headers: dict[str, str] | None = None,
         max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
         on_text_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> ModelResponse:
         """Completa con streaming real emitiendo deltas de texto conforme llegan del LLM."""
@@ -203,6 +228,9 @@ class OpenAICompatibleAdapter:
             base_kwargs["extra_headers"] = extra_headers
         if max_tokens is not None and max_tokens > 0:
             base_kwargs["max_tokens"] = max_tokens
+        effort = _normalize_reasoning_effort(reasoning_effort)
+        if effort:
+            base_kwargs["reasoning_effort"] = effort
 
         started = time.monotonic()
         stream: Any = None
@@ -212,22 +240,31 @@ class OpenAICompatibleAdapter:
                 stream_options={"include_usage": True},
             )
         except Exception:
-            # Algunos endpoints OpenAI-compatible no aceptan `stream_options`
+            # Algunos endpoints OpenAI-compatible no aceptan `stream_options` o `reasoning_effort`
             try:
                 stream = await self._client.chat.completions.create(**base_kwargs)
             except Exception:
-                # Degradación limpia a llamada no-streaming si el proveedor falla con stream=True
-                resp = await self.complete(
-                    model_id=model_id,
-                    messages=messages,
-                    tools=tools,
-                    timeout_seconds=timeout_seconds,
-                    extra_headers=extra_headers,
-                    max_tokens=max_tokens,
-                )
-                if resp.content and on_text_delta is not None:
-                    await on_text_delta(resp.content)
-                return resp
+                if effort and "reasoning_effort" in base_kwargs:
+                    retry_kwargs = dict(base_kwargs)
+                    retry_kwargs.pop("reasoning_effort", None)
+                    try:
+                        stream = await self._client.chat.completions.create(**retry_kwargs)
+                    except Exception:
+                        stream = None
+                if stream is None:
+                    # Degradación a llamada no-streaming si el proveedor falla con stream=True
+                    resp = await self.complete(
+                        model_id=model_id,
+                        messages=messages,
+                        tools=tools,
+                        timeout_seconds=timeout_seconds,
+                        extra_headers=extra_headers,
+                        max_tokens=max_tokens,
+                        reasoning_effort=effort,
+                    )
+                    if resp.content and on_text_delta is not None:
+                        await on_text_delta(resp.content)
+                    return resp
 
         content_parts: list[str] = []
         tool_acc: dict[int, dict[str, str]] = {}
@@ -308,6 +345,7 @@ async def invoke_gateway(
     timeout_seconds: float = 60.0,
     extra_headers: dict[str, str] | None = None,
     max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
     on_text_delta: Callable[[str], Awaitable[None]] | None = None,
 ) -> ModelResponse:
     """Ejecuta `stream_complete` si está disponible, o hace fallback seguro a `complete`."""
@@ -321,6 +359,7 @@ async def invoke_gateway(
                 timeout_seconds=timeout_seconds,
                 extra_headers=extra_headers,
                 max_tokens=max_tokens,
+                reasoning_effort=reasoning_effort,
                 on_text_delta=on_text_delta,
             )
         return await stream_fn(
@@ -340,6 +379,7 @@ async def invoke_gateway(
             timeout_seconds=timeout_seconds,
             extra_headers=extra_headers,
             max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
         )
     else:
         resp = await gateway.complete(

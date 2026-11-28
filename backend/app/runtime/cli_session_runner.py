@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.security import generate_uuidv7
+from app.core.security import generate_uuidv7, redact_structure, redact_text
 from app.domain.enums import (
     MessageSenderType,
     MessageType,
@@ -22,7 +22,6 @@ from app.infrastructure.db.models import (
     AgentProfile,
     AgentRun,
     AgentWorktree,
-    ExecutionEvent,
     Message,
     Project,
     ProviderConnection,
@@ -30,15 +29,22 @@ from app.infrastructure.db.models import (
     ToolExecution,
 )
 from app.infrastructure.git.repo_manager import inspect_worktree_diff, summarize_worktree_changes
+from app.infrastructure.git.worktree_service import (
+    ensure_active_agent_worktree,
+    get_active_agent_worktree,
+)
 from app.infrastructure.llm.opencode_cli import (
     OpenCodeCliAdapter,
+    OpenCodeCliCancelledError,
     OpenCodeCliError,
+    OpenCodeToolEvent,
     compact_cli_output,
 )
 from app.infrastructure.notifications.push import notify_project_owner_push
 from app.infrastructure.realtime.bus import RealtimeBus
 from app.runtime.context_builder import build_agent_context
 from app.runtime.delta_buffer import DeltaBuffer
+from app.runtime.scheduler import finalize_routine_execution
 
 logger = logging.getLogger(__name__)
 
@@ -47,29 +53,26 @@ async def _resolve_cli_workspace(
     session: AsyncSession,
     *,
     project_id: str,
-    agent_id: str,
+    agent: AgentProfile,
+    conversation_id: str | None,
     default_sandbox_root: Path,
-) -> Path:
-    active_wt = (
-        await session.execute(
-            select(AgentWorktree)
-            .where(
-                AgentWorktree.project_id == project_id,
-                AgentWorktree.agent_id == agent_id,
-                AgentWorktree.status == "active",
-            )
-            .order_by(AgentWorktree.created_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if active_wt is not None and Path(active_wt.worktree_path).exists():
-        return Path(active_wt.worktree_path)
-
+) -> tuple[Path, AgentWorktree | None]:
     project = await session.get(Project, project_id)
-    if project is not None and project.git_local_path and Path(project.git_local_path).exists():
-        return Path(project.git_local_path)
+    active_wt = await ensure_active_agent_worktree(
+        session,
+        project=project,
+        agent=agent,
+        sandbox_root=default_sandbox_root,
+        conversation_id=conversation_id,
+        only_for_coding_roles=True,
+    )
+    if active_wt is not None and Path(active_wt.worktree_path).exists():
+        return Path(active_wt.worktree_path), active_wt
 
-    return default_sandbox_root.resolve()
+    if project is not None and project.git_local_path and Path(project.git_local_path).exists():
+        return Path(project.git_local_path), None
+
+    return default_sandbox_root.resolve(), None
 
 
 async def _build_initial_cli_prompt(
@@ -183,6 +186,23 @@ async def _build_delta_cli_prompt(
     return joined, max_seq
 
 
+async def _is_run_cancel_requested(session: AsyncSession, run_id: str) -> bool:
+    """Consulta en BD si el usuario solicitó cancelar o detener esta corrida."""
+    # En SQLite una transacción abierta mantiene un snapshot de lectura; si no hay
+    # cambios pendientes en la sesión, commit() refresca la vista sin efectos secundarios.
+    if not session.new and not session.dirty and not session.deleted:
+        await session.commit()
+    row = (
+        await session.execute(
+            select(AgentRun.cancel_requested_at, AgentRun.status).where(AgentRun.id == run_id)
+        )
+    ).one_or_none()
+    if row is None:
+        return False
+    cancel_at, run_status = row
+    return cancel_at is not None or run_status == RunStatus.CANCELLED.value
+
+
 async def execute_opencode_cli_run(
     session: AsyncSession,
     *,
@@ -195,16 +215,39 @@ async def execute_opencode_cli_run(
     cli_adapter: OpenCodeCliAdapter | None = None,
     emit_event: Any,
     next_sequence_fn: Any,
+    notify_parent_fn: Any | None = None,
 ) -> AgentRun:
     """Ejecuta un `AgentRun` completo usando una sesión persistente de OpenCode CLI."""
     adapter = cli_adapter or OpenCodeCliAdapter()
-    workspace_path = await _resolve_cli_workspace(
+    workspace_path, active_wt = await _resolve_cli_workspace(
         session,
         project_id=run.project_id,
-        agent_id=agent.id,
+        agent=agent,
+        conversation_id=run.conversation_id,
         default_sandbox_root=settings.sandbox_root,
     )
     selected_model = agent.model_id or "default"
+    raw_effort = (agent.config_json or {}).get("reasoning_effort")
+    reasoning_effort = (
+        raw_effort.strip().lower()
+        if isinstance(raw_effort, str) and raw_effort.strip()
+        else None
+    )
+
+    if await _is_run_cancel_requested(session, run.id):
+        run.status = RunStatus.CANCELLED.value
+        run.finished_at = utcnow()
+        await emit_event(
+            session,
+            run,
+            "run_cancelled",
+            {"provider_name": "opencode_cli", "stage": "before_cli_start"},
+        )
+        await finalize_routine_execution(session, run)
+        if notify_parent_fn is not None:
+            await notify_parent_fn(session, run, agent.slug)
+        await session.commit()
+        return run
 
     prov_session: ProviderSession | None = None
     if run.conversation_id:
@@ -241,9 +284,16 @@ async def execute_opencode_cli_run(
         )
         ext_sid = None
 
+    # Confirmar worktree recién creado (si corresponde) y cerrar lectura antes de lanzar el CLI
+    await session.commit()
+
     stream_msg_id = generate_uuidv7()
     delta_buffer: DeltaBuffer | None = None
-    if realtime_bus is not None and run.conversation_id:
+    if (
+        realtime_bus is not None
+        and run.conversation_id
+        and run.trigger_type != RunTriggerType.DELEGATION.value
+    ):
         delta_buffer = DeltaBuffer(
             bus=realtime_bus,
             project_id=run.project_id,
@@ -252,56 +302,136 @@ async def execute_opencode_cli_run(
             message_id=stream_msg_id,
             agent_id=agent.id,
             flush_interval_ms=settings.delta_flush_interval_ms,
+            persist_interval_ms=settings.delta_persist_interval_ms,
         )
 
     async def _on_delta(chunk: str) -> None:
         if delta_buffer is not None:
             await delta_buffer.push(chunk)
 
+    persisted_tool_count = 0
+
+    async def _persist_tool_event(tev: OpenCodeToolEvent) -> None:
+        nonlocal persisted_tool_count
+        persisted_tool_count += 1
+        idx = persisted_tool_count
+        tool_status = (
+            ToolExecutionStatus.SUCCEEDED.value
+            if tev.status in ("completed", "succeeded", "ok")
+            else ToolExecutionStatus.FAILED.value
+        )
+        safe_args = redact_structure(tev.arguments)
+        safe_out = redact_text(tev.output[: settings.opencode_cli_max_tool_output_chars])
+        te = ToolExecution(
+            project_id=run.project_id,
+            run_id=run.id,
+            agent_id=agent.id,
+            tool_name="opencode_cli",
+            action_name=tev.tool_name[:120],
+            idempotency_key=f"{run.id}:cli:{idx}:{tev.tool_name[:40]}",
+            risk_level=RiskLevel.MEDIUM.value,
+            status=tool_status,
+            redacted_args_json=safe_args if isinstance(safe_args, dict) else {},
+            result_json={"output": safe_out},
+            duration_ms=tev.duration_ms,
+        )
+        session.add(te)
+        await session.flush()
+        await emit_event(
+            session,
+            run,
+            "tool_call_completed",
+            {
+                "tool_execution_id": te.id,
+                "tool": f"opencode_cli.{tev.tool_name[:120]}",
+                "status": tool_status,
+                "duration_ms": tev.duration_ms,
+            },
+        )
+        await session.commit()
+
+    async def _should_cancel() -> bool:
+        return await _is_run_cancel_requested(session, run.id)
+
+    async def _invoke_cli_turn(
+        *,
+        turn_prompt: str,
+        turn_ext_sid: str | None,
+    ) -> Any:
+        return await adapter.run_turn(
+            prompt=turn_prompt,
+            cwd=workspace_path,
+            provider_name=provider.name,
+            base_url=provider.base_url,
+            api_key=api_key,
+            model_id=selected_model,
+            external_session_id=turn_ext_sid,
+            conversation_id=run.conversation_id,
+            reasoning_effort=reasoning_effort,
+            should_cancel=_should_cancel,
+            on_text_delta=_on_delta if delta_buffer is not None else None,
+            on_tool_event=_persist_tool_event,
+        )
+
     try:
         try:
-            cli_result = await adapter.run_turn(
-                prompt=prompt,
-                cwd=workspace_path,
-                provider_name=provider.name,
-                base_url=provider.base_url,
-                api_key=api_key,
-                model_id=selected_model,
-                external_session_id=ext_sid,
-                conversation_id=run.conversation_id,
-                on_text_delta=_on_delta if delta_buffer is not None else None,
-            )
+            cli_result = await _invoke_cli_turn(turn_prompt=prompt, turn_ext_sid=ext_sid)
+        except OpenCodeCliCancelledError:
+            raise
         except OpenCodeCliError:
-            if not ext_sid:
+            if not ext_sid or await _should_cancel():
                 raise
             # Si falló el resume de sesión previa, reintentar limpio con contexto completo
             logger.warning("Fallo al reanudar sesión CLI %s; reiniciando sesión nueva", ext_sid)
             prompt, latest_seq = await _build_initial_cli_prompt(
                 session, agent=agent, run=run, settings=settings
             )
-            cli_result = await adapter.run_turn(
-                prompt=prompt,
-                cwd=workspace_path,
-                provider_name=provider.name,
-                base_url=provider.base_url,
-                api_key=api_key,
-                model_id=selected_model,
-                external_session_id=None,
-                conversation_id=run.conversation_id,
-                on_text_delta=_on_delta if delta_buffer is not None else None,
-            )
+            cli_result = await _invoke_cli_turn(turn_prompt=prompt, turn_ext_sid=None)
+    except OpenCodeCliCancelledError:
+        if delta_buffer is not None:
+            await delta_buffer.close()
+        run.status = RunStatus.CANCELLED.value
+        run.error_message = None
+        run.finished_at = utcnow()
+        run.step_count = max(run.step_count, persisted_tool_count)
+        run.provider_name = "opencode_cli"
+        await emit_event(
+            session,
+            run,
+            "run_cancelled",
+            {
+                "provider_name": "opencode_cli",
+                "reason": "user_cancelled",
+                "tool_events_recorded": persisted_tool_count,
+            },
+        )
+        await finalize_routine_execution(session, run)
+        if notify_parent_fn is not None:
+            await notify_parent_fn(session, run, agent.slug)
+        await session.commit()
+        return run
     except Exception as exc:
         if delta_buffer is not None:
             await delta_buffer.close()
         run.status = RunStatus.FAILED.value
-        run.error_message = str(exc)[:1000]
+        run.error_message = redact_text(str(exc))[:1000]
         run.finished_at = utcnow()
+        run.provider_name = "opencode_cli"
         await emit_event(session, run, "run_failed", {"error": run.error_message})
+        await finalize_routine_execution(session, run)
+        if notify_parent_fn is not None:
+            await notify_parent_fn(session, run, agent.slug)
         await session.commit()
         return run
 
     if delta_buffer is not None:
         await delta_buffer.close()
+
+    # Si un adaptador fake/custom devolvió tool_events sin invocar `on_tool_event`,
+    # persistimos los eventos faltantes aquí para mantener paridad en Activity.
+    if persisted_tool_count < len(cli_result.tool_events):
+        for tev in cli_result.tool_events[persisted_tool_count:]:
+            await _persist_tool_event(tev)
 
     run.step_count = max(1, len(cli_result.tool_events) + 1)
     run.input_tokens += cli_result.input_tokens
@@ -312,27 +442,6 @@ async def execute_opencode_cli_run(
         run.ttft_ms = cli_result.ttft_ms
     run.model_id = cli_result.model_id or selected_model
     run.provider_name = "opencode_cli"
-
-    for idx, tev in enumerate(cli_result.tool_events, start=1):
-        session.add(
-            ToolExecution(
-                project_id=run.project_id,
-                run_id=run.id,
-                agent_id=agent.id,
-                tool_name="opencode_cli",
-                action_name=tev.tool_name[:120],
-                idempotency_key=f"{run.id}:cli:{idx}:{tev.tool_name[:40]}",
-                risk_level=RiskLevel.MEDIUM.value,
-                status=(
-                    ToolExecutionStatus.SUCCEEDED.value
-                    if tev.status in ("completed", "succeeded", "ok")
-                    else ToolExecutionStatus.FAILED.value
-                ),
-                redacted_args_json=tev.arguments,
-                result_json={"output": tev.output[: settings.opencode_cli_max_tool_output_chars]},
-                duration_ms=tev.duration_ms,
-            )
-        )
 
     final_text = compact_cli_output(
         cli_result.content,
@@ -364,6 +473,7 @@ async def execute_opencode_cli_run(
                 "model_id": run.model_id,
                 "provider_name": "opencode_cli",
                 "external_session_id": cli_result.external_session_id,
+                "reasoning_effort": reasoning_effort,
                 "streaming": False,
             },
         )
@@ -403,56 +513,53 @@ async def execute_opencode_cli_run(
             "conversation_id": run.conversation_id,
             "provider_name": "opencode_cli",
             "external_session_id": cli_result.external_session_id,
+            "reasoning_effort": reasoning_effort,
         },
     )
+    await finalize_routine_execution(session, run)
+    if notify_parent_fn is not None:
+        await notify_parent_fn(session, run, agent.slug)
     await session.commit()
 
     # Resumen automático del worktree si el CLI modificó archivos
-    active_wt = (
-        await session.execute(
-            select(AgentWorktree)
-            .where(
-                AgentWorktree.project_id == run.project_id,
-                AgentWorktree.agent_id == agent.id,
-                AgentWorktree.status == "active",
-            )
-            .order_by(AgentWorktree.created_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if active_wt is not None and Path(active_wt.worktree_path).exists():
+    wt_to_inspect = active_wt or await get_active_agent_worktree(
+        session, project_id=run.project_id, agent_id=agent.id
+    )
+    if wt_to_inspect is not None and Path(wt_to_inspect.worktree_path).exists():
         diff_info = await inspect_worktree_diff(
-            worktree_path=Path(active_wt.worktree_path),
-            branch_name=active_wt.branch_name,
-            base_branch=active_wt.base_branch,
+            worktree_path=Path(wt_to_inspect.worktree_path),
+            branch_name=wt_to_inspect.branch_name,
+            base_branch=wt_to_inspect.base_branch,
         )
         if diff_info.has_changes:
             summary_txt = await summarize_worktree_changes(
                 diff_info=diff_info,
                 agent_slug=agent.slug,
             )
-            active_wt.change_summary = summary_txt
-            active_wt.diff_stat = diff_info.diff_stat
-            active_wt.files_changed_json = diff_info.files_changed
-            active_wt.run_id = run.id
-            session.add(
-                ExecutionEvent(
-                    project_id=run.project_id,
-                    run_id=run.id,
-                    event_type="worktree_summary_ready",
-                    payload_json={
-                        "worktree_id": active_wt.id,
-                        "branch_name": active_wt.branch_name,
-                        "files_changed": diff_info.files_changed[:20],
-                    },
-                )
+            wt_to_inspect.change_summary = summary_txt
+            wt_to_inspect.diff_stat = diff_info.diff_stat
+            wt_to_inspect.files_changed_json = diff_info.files_changed
+            wt_to_inspect.run_id = run.id
+            await emit_event(
+                session,
+                run,
+                "worktree_summary_ready",
+                {
+                    "worktree_id": wt_to_inspect.id,
+                    "branch_name": wt_to_inspect.branch_name,
+                    "files_changed": diff_info.files_changed[:20],
+                },
             )
             await notify_project_owner_push(
                 session,
                 project_id=run.project_id,
                 title=f"Cambios listos de @{agent.slug} (OpenCode CLI)",
                 body=summary_txt[:200],
-                data={"type": "worktree_summary", "project_id": run.project_id},
+                data={
+                    "type": "worktree_summary",
+                    "project_id": run.project_id,
+                    "worktree_id": wt_to_inspect.id,
+                },
             )
             await session.commit()
 

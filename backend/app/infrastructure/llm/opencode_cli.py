@@ -6,7 +6,9 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -64,6 +66,65 @@ class OpenCodeCliError(RuntimeError):
     """Error controlado al ejecutar una sesión de OpenCode CLI."""
 
 
+class OpenCodeCliCancelledError(RuntimeError):
+    """La ejecución de OpenCode CLI fue cancelada explícitamente por el usuario."""
+
+
+def _normalize_reasoning_effort(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lower()
+    return cleaned or None
+
+
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Detiene limpiamente el proceso CLI y sus subprocesos hijos (Linux/Windows)."""
+    if proc.poll() is not None:
+        return
+    killpg = getattr(os, "killpg", None)
+    getpgid = getattr(os, "getpgid", None)
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5.0,
+                check=False,
+            )
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            return
+        if callable(killpg) and callable(getpgid):
+            try:
+                killpg(getpgid(proc.pid), signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            except Exception:
+                proc.terminate()
+        else:
+            proc.terminate()
+        try:
+            proc.wait(timeout=2.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        if callable(killpg) and callable(getpgid):
+            try:
+                killpg(getpgid(proc.pid), sigkill)
+            except ProcessLookupError:
+                return
+            except Exception:
+                proc.kill()
+        else:
+            proc.kill()
+        proc.wait(timeout=2.0)
+    except Exception:
+        pass
+
+
 @dataclass(slots=True)
 class OpenCodeToolEvent:
     tool_name: str
@@ -93,6 +154,7 @@ def build_opencode_config_content(
     api_key: str | None,
     model_id: str,
     conversation_id: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, str]:
     """Construye `OPENCODE_CONFIG_CONTENT` inline y devuelve `(config_json, cli_model_ref)`.
 
@@ -101,6 +163,7 @@ def build_opencode_config_content(
     """
     clean_url = (base_url or "").strip()
     clean_model = (model_id or "default").strip()
+    clean_effort = _normalize_reasoning_effort(reasoning_effort)
     headers: dict[str, str] = {}
     if conversation_id:
         headers["x-opencode-session"] = f"ade-{conversation_id}"
@@ -111,9 +174,20 @@ def build_opencode_config_content(
             "agent": {"title": {"disable": True}},
             "permission": {"*": "allow"},
         }
+        prov_key, raw_model_id = clean_model.split("/", 1)
+        prov_entry: dict[str, Any] = {}
         if api_key:
-            prov_key = clean_model.split("/", 1)[0]
-            cfg["provider"] = {prov_key: {"options": {"apiKey": api_key}}}
+            prov_entry["options"] = {"apiKey": api_key}
+        if clean_effort and raw_model_id:
+            prov_entry["models"] = {
+                raw_model_id: {
+                    "reasoning": True,
+                    "options": {"reasoningEffort": clean_effort},
+                    "variants": {clean_effort: {"reasoningEffort": clean_effort}},
+                }
+            }
+        if prov_entry:
+            cfg["provider"] = {prov_key: prov_entry}
         return json.dumps(cfg, ensure_ascii=False), clean_model
 
     provider_options: dict[str, Any] = {}
@@ -124,6 +198,12 @@ def build_opencode_config_content(
     if headers:
         provider_options["headers"] = headers
 
+    model_cfg: dict[str, Any] = {"name": clean_model}
+    if clean_effort:
+        model_cfg["reasoning"] = True
+        model_cfg["options"] = {"reasoningEffort": clean_effort}
+        model_cfg["variants"] = {clean_effort: {"reasoningEffort": clean_effort}}
+
     config: dict[str, Any] = {
         "agent": {"title": {"disable": True}},
         "permission": {"*": "allow"},
@@ -133,7 +213,7 @@ def build_opencode_config_content(
                 "name": provider_name or "ADE Provider",
                 "options": provider_options,
                 "models": {
-                    clean_model: {"name": clean_model},
+                    clean_model: model_cfg,
                 },
             }
         },
@@ -169,7 +249,8 @@ def extract_session_id(ev: dict[str, Any]) -> str | None:
 
 def extract_text_delta(ev: dict[str, Any]) -> str | None:
     ev_type = str(ev.get("type", "")).lower()
-    part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+    raw_part = ev.get("part")
+    part: dict[str, Any] = raw_part if isinstance(raw_part, dict) else {}
     if ev_type == "text":
         for candidate in (part.get("text"), ev.get("text"), ev.get("delta"), part.get("delta")):
             if isinstance(candidate, str) and candidate:
@@ -186,22 +267,26 @@ def extract_tool_event(
 ) -> OpenCodeToolEvent | None:
     if str(ev.get("type", "")).lower() != "tool_use":
         return None
-    part = ev.get("part") if isinstance(ev.get("part"), dict) else ev
-    state = part.get("state") if isinstance(part.get("state"), dict) else {}
+    raw_part = ev.get("part")
+    part: dict[str, Any] = raw_part if isinstance(raw_part, dict) else ev
+    raw_state = part.get("state")
+    state: dict[str, Any] = raw_state if isinstance(raw_state, dict) else {}
     tool_name = str(part.get("tool") or part.get("name") or "opencode_tool")
     status = str(state.get("status") or part.get("status") or "completed")
-    args = state.get("input") if isinstance(state.get("input"), dict) else {}
+    raw_input = state.get("input")
+    args: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
     raw_out = str(state.get("output") or "")
     if len(raw_out) > max_output_chars:
         output = f"{raw_out[:max_output_chars]}… [+{len(raw_out) - max_output_chars} chars]"
     else:
         output = raw_out
-    time_info = state.get("time") if isinstance(state.get("time"), dict) else {}
+    raw_time = state.get("time")
+    time_info: dict[str, Any] = raw_time if isinstance(raw_time, dict) else {}
     duration_ms: int | None = None
-    if isinstance(time_info.get("start"), (int, float)) and isinstance(
-        time_info.get("end"), (int, float)
-    ):
-        duration_ms = max(0, int(time_info["end"] - time_info["start"]))
+    start_ts = time_info.get("start")
+    end_ts = time_info.get("end")
+    if isinstance(start_ts, (int, float)) and isinstance(end_ts, (int, float)):
+        duration_ms = max(0, int(end_ts - start_ts))
     return OpenCodeToolEvent(
         tool_name=tool_name,
         status=status,
@@ -213,14 +298,16 @@ def extract_tool_event(
 
 def extract_usage(ev: dict[str, Any]) -> tuple[int, int, int, int]:
     """Retorna `(input_tokens, output_tokens, cached_input_tokens, reasoning_tokens)`."""
-    part = ev.get("part") if isinstance(ev.get("part"), dict) else ev
-    tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else None
-    if not tokens:
+    raw_part = ev.get("part")
+    part: dict[str, Any] = raw_part if isinstance(raw_part, dict) else ev
+    raw_tokens = part.get("tokens")
+    if not isinstance(raw_tokens, dict):
         return 0, 0, 0, 0
-    in_tok = int(tokens.get("input", 0) or 0)
-    out_tok = int(tokens.get("output", 0) or 0)
-    reasoning_tok = int(tokens.get("reasoning", 0) or 0)
-    cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+    in_tok = int(raw_tokens.get("input", 0) or 0)
+    out_tok = int(raw_tokens.get("output", 0) or 0)
+    reasoning_tok = int(raw_tokens.get("reasoning", 0) or 0)
+    raw_cache = raw_tokens.get("cache")
+    cache: dict[str, Any] = raw_cache if isinstance(raw_cache, dict) else {}
     cached_tok = int(cache.get("read", 0) or 0)
     return in_tok, out_tok, cached_tok, reasoning_tok
 
@@ -242,10 +329,17 @@ class OpenCodeCliAdapter:
         model_id: str,
         external_session_id: str | None = None,
         conversation_id: str | None = None,
+        reasoning_effort: str | None = None,
         timeout_seconds: float = 240.0,
+        cancel_poll_interval_seconds: float = 0.4,
+        should_cancel: Callable[[], Awaitable[bool]] | None = None,
         on_text_delta: Callable[[str], Awaitable[None]] | None = None,
+        on_tool_event: Callable[[OpenCodeToolEvent], Awaitable[None]] | None = None,
     ) -> OpenCodeCliResult:
         """Ejecuta `opencode run --format json` (nuevo o `--session <id>`) con streaming."""
+        if should_cancel is not None and await should_cancel():
+            raise OpenCodeCliCancelledError("Ejecución cancelada antes de iniciar OpenCode CLI.")
+
         if not shutil.which(self._binary) and not Path(self._binary).exists():
             raise OpenCodeCliError(
                 f"No se encontró el binario '{self._binary}'. "
@@ -253,15 +347,19 @@ class OpenCodeCliAdapter:
             )
 
         cwd.mkdir(parents=True, exist_ok=True)
+        clean_effort = _normalize_reasoning_effort(reasoning_effort)
         config_json, cli_model = build_opencode_config_content(
             provider_name=provider_name,
             base_url=base_url,
             api_key=api_key,
             model_id=model_id,
             conversation_id=conversation_id,
+            reasoning_effort=clean_effort,
         )
 
         cmd = [self._binary, "run", "--format", "json", "--model", cli_model]
+        if clean_effort:
+            cmd.extend(["--variant", clean_effort])
         if external_session_id:
             cmd.extend(["--session", external_session_id])
         cmd.append(prompt)
@@ -285,81 +383,172 @@ class OpenCodeCliAdapter:
 
         loop = asyncio.get_running_loop()
         line_queue: asyncio.Queue[str | None] = asyncio.Queue()
+        proc_lock = threading.Lock()
+        proc_holder: dict[str, subprocess.Popen[str] | None] = {"proc": None}
+        cancel_event = threading.Event()
+        timed_out_event = threading.Event()
+
+        def _kill_active_proc() -> None:
+            with proc_lock:
+                proc = proc_holder["proc"]
+            if proc is not None:
+                _terminate_process_tree(proc)
 
         def _spawn_and_stream() -> tuple[int, str]:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(cwd),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-            )
+            popen_kwargs: dict[str, Any] = {
+                "cwd": str(cwd),
+                "env": env,
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "bufsize": 1,
+            }
+            if os.name != "nt":
+                popen_kwargs["start_new_session"] = True
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+            with proc_lock:
+                proc_holder["proc"] = proc
+                if cancel_event.is_set():
+                    _terminate_process_tree(proc)
             assert proc.stdout is not None
             assert proc.stderr is not None
             try:
                 for line in proc.stdout:
+                    if cancel_event.is_set():
+                        break
                     loop.call_soon_threadsafe(line_queue.put_nowait, line)
+                if cancel_event.is_set():
+                    _terminate_process_tree(proc)
+                    return -15, "Ejecución cancelada por el usuario"
                 stderr_text = proc.stderr.read()
-                returncode = proc.wait(timeout=timeout_seconds)
+                remaining_timeout = max(1.0, timeout_seconds - (time.perf_counter() - started))
+                returncode = proc.wait(timeout=remaining_timeout)
                 return returncode, stderr_text
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+                timed_out_event.set()
+                _terminate_process_tree(proc)
                 return -9, f"OpenCode CLI superó el timeout de {timeout_seconds}s"
             finally:
+                with proc_lock:
+                    proc_holder["proc"] = None
                 loop.call_soon_threadsafe(line_queue.put_nowait, None)
 
         reader_task = asyncio.create_task(asyncio.to_thread(_spawn_and_stream))
+        poll_interval = max(0.05, float(cancel_poll_interval_seconds))
+        last_cancel_check = time.perf_counter()
 
-        while True:
-            raw_line = await line_queue.get()
-            if raw_line is None:
-                break
-            ev = parse_opencode_json_event(raw_line)
-            if ev is None:
-                clean = raw_line.strip()
-                if clean:
-                    fallback_plain_lines.append(clean)
-                continue
+        try:
+            while True:
+                elapsed = time.perf_counter() - started
+                if elapsed >= timeout_seconds:
+                    timed_out_event.set()
+                    cancel_event.set()
+                    await asyncio.to_thread(_kill_active_proc)
+                    await reader_task
+                    raise OpenCodeCliError(f"OpenCode CLI superó el timeout de {timeout_seconds}s")
 
-            sid = extract_session_id(ev)
-            if sid:
-                captured_session_id = sid
+                try:
+                    raw_line = await asyncio.wait_for(line_queue.get(), timeout=poll_interval)
+                except TimeoutError:
+                    if should_cancel is not None and await should_cancel():
+                        cancel_event.set()
+                        await asyncio.to_thread(_kill_active_proc)
+                        await reader_task
+                        raise OpenCodeCliCancelledError(
+                            "Ejecución de OpenCode CLI detenida por el usuario."
+                        ) from None
+                    last_cancel_check = time.perf_counter()
+                    continue
 
-            if str(ev.get("type", "")).lower() == "error":
-                err_obj = ev.get("error")
-                if isinstance(err_obj, dict):
-                    data_obj = err_obj.get("data") if isinstance(err_obj.get("data"), dict) else {}
-                    msg = data_obj.get("message") or err_obj.get("message") or err_obj.get("name")
-                    if msg:
-                        cli_errors.append(str(msg))
-                elif isinstance(err_obj, str):
-                    cli_errors.append(err_obj)
+                if raw_line is None:
+                    break
 
-            delta = extract_text_delta(ev)
-            if delta:
-                if ttft_ms is None:
-                    ttft_ms = max(1, int((time.perf_counter() - started) * 1000))
-                text_parts.append(delta)
-                if on_text_delta is not None:
-                    await on_text_delta(delta)
+                if (
+                    should_cancel is not None
+                    and (time.perf_counter() - last_cancel_check) >= poll_interval
+                ):
+                    last_cancel_check = time.perf_counter()
+                    if await should_cancel():
+                        cancel_event.set()
+                        await asyncio.to_thread(_kill_active_proc)
+                        await reader_task
+                        raise OpenCodeCliCancelledError(
+                            "Ejecución de OpenCode CLI detenida por el usuario."
+                        )
 
-            tool_ev = extract_tool_event(ev)
-            if tool_ev is not None:
-                tool_events.append(tool_ev)
+                ev = parse_opencode_json_event(raw_line)
+                if ev is None:
+                    clean = raw_line.strip()
+                    if clean:
+                        fallback_plain_lines.append(clean)
+                    continue
 
-            ev_in, ev_out, ev_cached, ev_reason = extract_usage(ev)
-            in_tokens += ev_in
-            out_tokens += ev_out
-            cached_tokens += ev_cached
-            reasoning_tokens += ev_reason
+                sid = extract_session_id(ev)
+                if sid:
+                    captured_session_id = sid
+
+                ev_type = str(ev.get("type", "")).lower()
+                if ev_type == "error":
+                    err_obj = ev.get("error")
+                    if isinstance(err_obj, dict):
+                        raw_data = err_obj.get("data")
+                        data_obj: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+                        msg = (
+                            data_obj.get("message")
+                            or err_obj.get("message")
+                            or err_obj.get("name")
+                        )
+                        if msg:
+                            cli_errors.append(str(msg))
+                    elif isinstance(err_obj, str):
+                        cli_errors.append(err_obj)
+
+                delta = extract_text_delta(ev)
+                if delta:
+                    if ttft_ms is None:
+                        ttft_ms = max(1, int((time.perf_counter() - started) * 1000))
+                    # Eventos `type == "text"` corresponden a partes completas entre pasos;
+                    # agregamos separación limpia para no pegar párrafos entre tool calls.
+                    if (
+                        ev_type == "text"
+                        and text_parts
+                        and not text_parts[-1].endswith(("\n", " "))
+                        and not delta.startswith(("\n", " "))
+                    ):
+                        chunk_to_emit = f"\n\n{delta}"
+                    else:
+                        chunk_to_emit = delta
+                    text_parts.append(chunk_to_emit)
+                    if on_text_delta is not None:
+                        await on_text_delta(chunk_to_emit)
+
+                tool_ev = extract_tool_event(ev)
+                if tool_ev is not None:
+                    tool_events.append(tool_ev)
+                    if on_tool_event is not None:
+                        await on_tool_event(tool_ev)
+
+                ev_in, ev_out, ev_cached, ev_reason = extract_usage(ev)
+                in_tokens += ev_in
+                out_tokens += ev_out
+                cached_tokens += ev_cached
+                reasoning_tokens += ev_reason
+        except asyncio.CancelledError:
+            cancel_event.set()
+            await asyncio.to_thread(_kill_active_proc)
+            await asyncio.gather(reader_task, return_exceptions=True)
+            raise
 
         returncode, stderr_text = await reader_task
+        if timed_out_event.is_set():
+            raise OpenCodeCliError(f"OpenCode CLI superó el timeout de {timeout_seconds}s")
+
+        if should_cancel is not None and await should_cancel():
+            raise OpenCodeCliCancelledError("Ejecución de OpenCode CLI detenida por el usuario.")
+
         final_content = "".join(text_parts).strip() or "\n".join(fallback_plain_lines).strip()
 
         if returncode != 0 and not final_content:
