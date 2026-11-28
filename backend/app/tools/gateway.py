@@ -1143,7 +1143,7 @@ class ToolGateway:
         if not credential_id:
             return None
         cred = await session.get(SecretCredential, credential_id)
-        if not cred or cred.project_id != project_id:
+        if not cred:
             return None
         return self._vault.decrypt(cred.encrypted_value)
 
@@ -1391,15 +1391,20 @@ class ToolGateway:
         try:
             if is_mcp:
                 server_name = tool_name.removeprefix("mcp:")
-                mcp_cfg = (
+                mcp_candidates = (
                     await session.execute(
-                        select(McpServerConfig).where(
-                            McpServerConfig.project_id == project_id,
+                        select(McpServerConfig)
+                        .where(
                             McpServerConfig.name == server_name,
                             McpServerConfig.is_enabled.is_(True),
                         )
+                        .order_by(McpServerConfig.created_at.desc())
                     )
-                ).scalar_one_or_none()
+                ).scalars().all()
+                mcp_cfg = next(
+                    (c for c in mcp_candidates if c.project_id == project_id),
+                    mcp_candidates[0] if mcp_candidates else None,
+                )
                 if mcp_cfg is None:
                     raise PermissionError(f"Servidor MCP '{server_name}' no habilitado")
                 mcp_token = await self._resolve_secret(session, project_id, mcp_cfg.credential_id)

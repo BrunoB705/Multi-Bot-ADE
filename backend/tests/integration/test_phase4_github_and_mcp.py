@@ -331,3 +331,12 @@ async def test_github_adapter_constraints_approval_and_mcp_bridge(tmp_path: Path
         execs5 = client.get(f"/api/v1/projects/{pid}/runs/{run5_id}/tool-executions").json()
         assert execs5[0]["status"] == "succeeded"
         assert "circuit breakers v2" in json.dumps(execs5[0]["result_json"])
+
+        # 6. Persistencia global de Servidores MCP entre proyectos
+        pid2 = client.post("/api/v1/projects", json={"name": "Segundo Proyecto"}).json()["id"]
+        mcp_list_p2 = client.get(f"/api/v1/projects/{pid2}/mcp-servers").json()
+        assert any(s["id"] == server_id and s["name"] == "docs" for s in mcp_list_p2)
+        discovered_p2 = client.get(
+            f"/api/v1/projects/{pid2}/mcp-servers/{server_id}/tools"
+        ).json()
+        assert discovered_p2[0]["full_name"] == "mcp:docs.search_docs"

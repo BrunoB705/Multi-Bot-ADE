@@ -28,7 +28,7 @@ class McpHttpBridge:
     def _headers(self) -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": "application/json, text/event-stream",
         }
         if self._bearer_token:
             headers["Authorization"] = f"Bearer {self._bearer_token}"

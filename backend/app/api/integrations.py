@@ -42,7 +42,7 @@ class McpServerCreate(BaseModel):
 
 class McpServerOut(BaseModel):
     id: str
-    project_id: str
+    project_id: str | None = None
     name: str
     transport: str
     url: str
@@ -75,16 +75,27 @@ async def create_mcp_server(
     session: AsyncSession = Depends(get_db_session),
 ) -> McpServerOut:
     await get_owned_project(project_id, current_user, session)
+    clean_name = payload.name.lower().strip()
+    existing = (
+        await session.execute(
+            select(McpServerConfig).where(McpServerConfig.name == clean_name)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ya existe un servidor MCP global llamado '{clean_name}'",
+        )
     if payload.credential_id:
         cred = await session.get(SecretCredential, payload.credential_id)
-        if not cred or cred.project_id != project_id:
+        if not cred:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Credencial inválida para este proyecto",
+                detail="Credencial inválida",
             )
     server = McpServerConfig(
-        project_id=project_id,
-        name=payload.name.lower(),
+        project_id=None,
+        name=clean_name,
         transport=payload.transport,
         url=payload.url.strip(),
         credential_id=payload.credential_id,
@@ -96,7 +107,7 @@ async def create_mcp_server(
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Ya existe un servidor MCP llamado '{payload.name}'",
+            detail=f"Ya existe un servidor MCP global llamado '{clean_name}'",
         ) from exc
     await session.refresh(server)
     return McpServerOut.model_validate(server, from_attributes=True)
@@ -109,11 +120,7 @@ async def list_mcp_servers(
     session: AsyncSession = Depends(get_db_session),
 ) -> list[McpServerOut]:
     await get_owned_project(project_id, current_user, session)
-    stmt = (
-        select(McpServerConfig)
-        .where(McpServerConfig.project_id == project_id)
-        .order_by(McpServerConfig.created_at.desc())
-    )
+    stmt = select(McpServerConfig).order_by(McpServerConfig.created_at.desc())
     rows = (await session.execute(stmt)).scalars().all()
     return [McpServerOut.model_validate(r, from_attributes=True) for r in rows]
 
@@ -127,7 +134,7 @@ async def delete_mcp_server(
 ) -> None:
     await get_owned_project(project_id, current_user, session)
     server = await session.get(McpServerConfig, server_id)
-    if not server or server.project_id != project_id:
+    if not server:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Servidor MCP no encontrado"
         )
@@ -147,14 +154,14 @@ async def discover_mcp_server_tools(
 ) -> list[dict[str, Any]]:
     await get_owned_project(project_id, current_user, session)
     server = await session.get(McpServerConfig, server_id)
-    if not server or server.project_id != project_id:
+    if not server:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Servidor MCP no encontrado"
         )
     token: str | None = None
     if server.credential_id:
         cred = await session.get(SecretCredential, server.credential_id)
-        if cred and cred.project_id == project_id:
+        if cred:
             token = vault.decrypt(cred.encrypted_value)
 
     http_transport = getattr(request.app.state, "mcp_http_transport", None)

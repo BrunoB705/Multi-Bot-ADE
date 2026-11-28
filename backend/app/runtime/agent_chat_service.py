@@ -96,7 +96,7 @@ async def _build_provider_gateway(
     api_key: str | None = None
     if provider.credential_id and secret_vault is not None:
         cred = await session.get(SecretCredential, provider.credential_id)
-        if cred is not None and cred.project_id == project_id:
+        if cred is not None:
             api_key = secret_vault.decrypt(cred.encrypted_value)
     extra_headers: dict[str, str] = {}
     if provider.provider_type == "openrouter":

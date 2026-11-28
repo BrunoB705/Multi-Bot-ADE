@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -55,7 +56,7 @@ class SecretCreate(BaseModel):
 
 class SecretOut(BaseModel):
     id: str
-    project_id: str
+    project_id: str | None = None
     name: str
     kind: str
     created_at: datetime
@@ -202,21 +203,25 @@ async def create_secret(
     vault: SecretVault = Depends(get_secret_vault),
 ) -> SecretOut:
     await get_owned_project(project_id, current_user, session)
+    clean_name = payload.name.strip()
+    existing = (
+        await session.execute(
+            select(SecretCredential).where(SecretCredential.name == clean_name)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ya existe una credencial global con ese nombre",
+        )
     secret = SecretCredential(
-        project_id=project_id,
-        name=payload.name.strip(),
+        project_id=None,
+        name=clean_name,
         kind=payload.kind,
         encrypted_value=vault.encrypt(payload.value),
     )
     session.add(secret)
-    try:
-        await session.commit()
-    except IntegrityError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Ya existe una credencial con ese nombre en el proyecto",
-        ) from exc
+    await session.commit()
     await session.refresh(secret)
     return SecretOut.model_validate(secret, from_attributes=True)
 
@@ -228,11 +233,7 @@ async def list_secrets(
     session: AsyncSession = Depends(get_db_session),
 ) -> list[SecretOut]:
     await get_owned_project(project_id, current_user, session)
-    stmt = (
-        select(SecretCredential)
-        .where(SecretCredential.project_id == project_id)
-        .order_by(SecretCredential.created_at.desc())
-    )
+    stmt = select(SecretCredential).order_by(SecretCredential.created_at.desc())
     rows = (await session.execute(stmt)).scalars().all()
     return [SecretOut.model_validate(r, from_attributes=True) for r in rows]
 
@@ -246,7 +247,7 @@ async def delete_secret(
 ) -> None:
     await get_owned_project(project_id, current_user, session)
     secret = await session.get(SecretCredential, secret_id)
-    if not secret or secret.project_id != project_id:
+    if not secret:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Credencial no encontrada"
         )
@@ -268,10 +269,10 @@ async def create_provider(
     await get_owned_project(project_id, current_user, session)
     if payload.credential_id:
         cred = await session.get(SecretCredential, payload.credential_id)
-        if not cred or cred.project_id != project_id:
+        if not cred:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Credencial inválida para este proyecto",
+                detail="Credencial inválida",
             )
     provider = ProviderConnection(
         project_id=project_id,
@@ -333,10 +334,10 @@ async def update_provider(
         cred_id = (payload.credential_id or "").strip() or None
         if cred_id is not None:
             cred = await session.get(SecretCredential, cred_id)
-            if not cred or cred.project_id != project_id:
+            if not cred:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Credencial inválida para este proyecto",
+                    detail="Credencial inválida",
                 )
         provider.credential_id = cred_id
     if payload.is_enabled is not None:
@@ -393,13 +394,13 @@ async def list_provider_models(
     headers = {"Accept": "application/json"}
     if provider.credential_id:
         cred = await session.get(SecretCredential, provider.credential_id)
-        if cred and cred.project_id == project_id:
+        if cred:
             api_key = vault.decrypt(cred.encrypted_value)
             headers["Authorization"] = f"Bearer {api_key}"
 
     url = f"{provider.base_url.rstrip('/')}/models"
     transport = getattr(request.app.state, "provider_http_transport", None)
-    client_kwargs = {"timeout": 10.0}
+    client_kwargs: dict[str, Any] = {"timeout": 10.0}
     if transport is not None:
         client_kwargs["transport"] = transport
 
@@ -414,15 +415,29 @@ async def list_provider_models(
             detail=f"No se pudieron listar modelos desde {url}: {exc}",
         ) from exc
 
-    raw_items = payload.get("data", []) if isinstance(payload, dict) else []
+    if isinstance(payload, list):
+        raw_items = payload
+    elif isinstance(payload, dict):
+        raw_items = payload.get("data") or payload.get("models") or []
+    else:
+        raw_items = []
     models: list[ProviderModelOut] = []
+    seen_ids: set[str] = set()
     for item in raw_items:
-        if isinstance(item, dict) and item.get("id"):
-            models.append(
-                ProviderModelOut(
-                    id=str(item["id"]),
-                    owned_by=str(item["owned_by"]) if item.get("owned_by") else None,
+        if isinstance(item, str) and item.strip():
+            mid = item.strip()
+            if mid not in seen_ids:
+                seen_ids.add(mid)
+                models.append(ProviderModelOut(id=mid, owned_by=None))
+        elif isinstance(item, dict) and item.get("id"):
+            mid = str(item["id"]).strip()
+            if mid and mid not in seen_ids:
+                seen_ids.add(mid)
+                models.append(
+                    ProviderModelOut(
+                        id=mid,
+                        owned_by=str(item["owned_by"]) if item.get("owned_by") else None,
+                    )
                 )
-            )
     models.sort(key=lambda m: m.id.lower())
     return models

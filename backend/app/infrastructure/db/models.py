@@ -81,8 +81,8 @@ class SecretCredential(Base, TimestampMixin):
     __table_args__ = (UniqueConstraint("project_id", "name", name="uq_secret_project_name"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
-    project_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    project_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     kind: Mapped[str] = mapped_column(String(64), default="api_key", nullable=False)
@@ -521,8 +521,8 @@ class McpServerConfig(Base, TimestampMixin):
     __table_args__ = (UniqueConstraint("project_id", "name", name="uq_mcp_project_name"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
-    project_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    project_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     transport: Mapped[str] = mapped_column(String(32), default="streamable_http", nullable=False)
