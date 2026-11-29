@@ -57,7 +57,8 @@ test("flujo completo en navegador: login, proyecto, dos agentes, sala grupal, ch
   });
 
   // 5. Abrir panel derecho (si está oculto), publicar nota en Board y verificar Activity
-  const boardTab = page.locator('button[role="tab"]:has-text("Board")');
+  const rightPanel = page.locator('aside[aria-label="Panel operativo derecho"]');
+  const boardTab = rightPanel.locator('button[role="tab"]:has-text("Board")');
   if (!(await boardTab.isVisible())) {
     await page.click('button[aria-label="Alternar panel derecho"]');
   }
@@ -70,7 +71,7 @@ test("flujo completo en navegador: login, proyecto, dos agentes, sala grupal, ch
   await page.click('button:has-text("Publicar nota")');
   await expect(page.getByText("Hallazgo Playwright")).toBeVisible();
 
-  await page.click('button[role="tab"]:has-text("Activity")');
+  await rightPanel.locator('button[role="tab"]:has-text("Activity")').click();
   await expect(page.getByText("Total Corridas")).toBeVisible();
   await expect(page.getByText("Traza de Ejecuciones y Tool Calls")).toBeVisible();
 });
