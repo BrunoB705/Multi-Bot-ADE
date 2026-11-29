@@ -1,6 +1,6 @@
 "use client";
 
-import { Clock, Mic, Pause, Phone, PhoneOff, Play, Trash2 } from "lucide-react";
+import { Clock, Mic, Pause, Pencil, Phone, PhoneOff, Play, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { BotAvatar } from "@/components/BotAvatar";
 import { useDialog } from "@/components/ThemedDialog";
@@ -231,6 +231,11 @@ export function RoutinesPanel({
   const [agentId, setAgentId] = useState("");
   const [intervalMinutes, setIntervalMinutes] = useState(60);
   const [instruction, setInstruction] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editIntervalMinutes, setEditIntervalMinutes] = useState(60);
+  const [editInstruction, setEditInstruction] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
 
@@ -316,6 +321,37 @@ export function RoutinesPanel({
     }
   }
 
+  function startEdit(r: RoutineItem) {
+    setEditingId(r.id);
+    setEditName(r.name);
+    setEditIntervalMinutes(r.interval_minutes);
+    setEditInstruction(r.instruction);
+  }
+
+  async function handleSaveEdit(e: FormEvent, routineId: string) {
+    e.preventDefault();
+    if (!editName.trim() || !editInstruction.trim()) return;
+    setSavingEdit(true);
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${projectId}/routines/${routineId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: editName.trim(),
+          instruction: editInstruction.trim(),
+          interval_minutes: editIntervalMinutes,
+        }),
+      });
+      setEditingId(null);
+      await loadRoutines();
+      await onRefresh();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo actualizar la rutina");
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
   return (
     <div
       className={`flex-1 overflow-y-auto scrollbar-thin ${
@@ -364,9 +400,9 @@ export function RoutinesPanel({
           aria-label="Instrucción periódica"
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
-          rows={2}
+          rows={5}
           placeholder="Instrucción periódica que ejecutará el agente..."
-          className="w-full rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
+          className="w-full min-h-[120px] resize-y rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
         />
         <button
           type="submit"
@@ -381,70 +417,133 @@ export function RoutinesPanel({
         {routines.map((r) => {
           const ag = agentsById[r.agent_id];
           const agColor = getAgentColor(ag?.slug || r.agent_id);
+          const isEditing = editingId === r.id;
           return (
             <div
               key={r.id}
-              className={`rounded-2xl border border-border-subtle bg-surface p-4 shadow-xs flex justify-between gap-3 text-xs ${
-                compact ? "flex-col" : "flex-col sm:flex-row sm:items-center"
-              }`}
+              className="rounded-2xl border border-border-subtle bg-surface p-4 shadow-xs text-xs space-y-3"
             >
-              <div className="space-y-1">
-                <p className="flex items-center gap-1.5 font-semibold text-foreground">
-                  <BotAvatar
-                    slug={ag?.slug || r.agent_id}
-                    name={ag?.name}
-                    color={ag?.avatar_color}
-                    size="xs"
+              <div
+                className={`flex justify-between gap-3 ${
+                  compact ? "flex-col" : "flex-col sm:flex-row sm:items-center"
+                }`}
+              >
+                <div className="space-y-1">
+                  <p className="flex items-center gap-1.5 font-semibold text-foreground">
+                    <BotAvatar
+                      slug={ag?.slug || r.agent_id}
+                      name={ag?.name}
+                      color={ag?.avatar_color}
+                      size="xs"
+                    />
+                    <span>{r.name}</span>
+                    <span className={`font-mono ${agColor.text}`}>
+                      (@{ag?.slug || r.agent_id.slice(0, 6)})
+                    </span>
+                  </p>
+                  <p className="text-muted">
+                    Cada {r.interval_minutes} min · Estado: {r.is_enabled ? "Activa" : "Pausada"} ·{" "}
+                    Ejecuciones:{" "}
+                    <span className="font-mono text-foreground">{r.execution_count ?? 0}</span> ·{" "}
+                    Fallos consecutivos: {r.consecutive_failures}/{r.max_consecutive_failures}
+                    {r.last_status ? ` · Última: ${r.last_status}` : ""}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleTrigger(r.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+                  >
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Ejecutar ahora</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => (isEditing ? setEditingId(null) : startEdit(r))}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3 py-2 text-xs font-medium text-foreground hover:bg-elevated transition-colors cursor-pointer"
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{isEditing ? "Cerrar" : "Editar"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggle(r)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3 py-2 text-xs font-medium text-foreground hover:bg-elevated transition-colors cursor-pointer"
+                  >
+                    {r.is_enabled ? (
+                      <>
+                        <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Pausar</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Activar</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Eliminar rutina ${r.name}`}
+                    onClick={() => void handleDelete(r)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-red-300 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10 px-2.5 py-2 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Eliminar</span>
+                  </button>
+                </div>
+              </div>
+
+              {isEditing && (
+                <form
+                  onSubmit={(e) => void handleSaveEdit(e, r.id)}
+                  className="pt-3 border-t border-border-subtle space-y-2.5"
+                >
+                  <div className={`grid gap-2 ${compact ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"}`}>
+                    <input
+                      aria-label={`Editar nombre de ${r.name}`}
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      placeholder="Nombre de la rutina"
+                      className="rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
+                    />
+                    <input
+                      aria-label={`Editar intervalo de ${r.name}`}
+                      type="number"
+                      min={1}
+                      max={10080}
+                      value={editIntervalMinutes}
+                      onChange={(e) => setEditIntervalMinutes(Number(e.target.value))}
+                      className="rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground focus:border-accent"
+                    />
+                  </div>
+                  <textarea
+                    aria-label={`Editar instrucción de ${r.name}`}
+                    value={editInstruction}
+                    onChange={(e) => setEditInstruction(e.target.value)}
+                    rows={5}
+                    className="w-full min-h-[120px] resize-y rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
                   />
-                  <span>{r.name}</span>
-                  <span className={`font-mono ${agColor.text}`}>
-                    (@{ag?.slug || r.agent_id.slice(0, 6)})
-                  </span>
-                </p>
-                <p className="text-muted">
-                  Cada {r.interval_minutes} min · Estado: {r.is_enabled ? "Activa" : "Pausada"} ·{" "}
-                  Ejecuciones: <span className="font-mono text-foreground">{r.execution_count ?? 0}</span> ·{" "}
-                  Fallos consecutivos: {r.consecutive_failures}/{r.max_consecutive_failures}
-                  {r.last_status ? ` · Última: ${r.last_status}` : ""}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleTrigger(r.id)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
-                >
-                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Ejecutar ahora</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleToggle(r)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3 py-2 text-xs font-medium text-foreground hover:bg-elevated transition-colors cursor-pointer"
-                >
-                  {r.is_enabled ? (
-                    <>
-                      <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Pausar</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Activar</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Eliminar rutina ${r.name}`}
-                  onClick={() => void handleDelete(r)}
-                  className="inline-flex items-center gap-1 rounded-xl border border-red-300 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10 px-2.5 py-2 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Eliminar</span>
-                </button>
-              </div>
-          </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={savingEdit || !editName.trim() || !editInstruction.trim()}
+                      className="rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
+                    >
+                      {savingEdit ? "Guardando..." : "Guardar cambios"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingId(null)}
+                      className="rounded-xl border border-border-strong bg-surface px-3.5 py-1.5 text-xs font-medium text-secondary hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           );
         })}
       </div>

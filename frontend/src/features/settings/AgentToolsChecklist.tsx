@@ -194,7 +194,9 @@ export function AgentToolsChecklist({
     });
   }
 
-  function applyPreset(preset: "readonly" | "researcher" | "implementer" | "coordinator" | "clear") {
+  function applyPreset(
+    preset: "readonly" | "researcher" | "implementer" | "coordinator" | "monitor" | "clear"
+  ) {
     setStatusMsg(null);
     if (preset === "clear") {
       setDraft({});
@@ -247,6 +249,26 @@ export function AgentToolsChecklist({
         "board.list_notes": "allow_auto",
         "board.post_note": "allow_auto",
         "conversation.search_messages": "allow_auto",
+      };
+      for (const [k, v] of Object.entries(target)) {
+        if (toolsByFullName[k]) next[k] = v;
+      }
+    } else if (preset === "monitor") {
+      const target: Record<string, ActivePolicy> = {
+        "board.list_notes": "allow_auto",
+        "board.post_note": "allow_auto",
+        "memory.propose": "allow_auto",
+        "memory.propose_fact": "allow_auto",
+        "http.probe": "allow_auto",
+        "sandbox.read_file": "allow_auto",
+        "sandbox.list_files": "allow_auto",
+        "sandbox.write_file": "allow_auto",
+        "sandbox.edit_file": "allow_auto",
+        "mcp:playwright.browser_navigate": "allow_auto",
+        "mcp:playwright.browser_snapshot": "allow_auto",
+        "mcp:playwright.browser_click": "allow_auto",
+        "mcp:playwright.browser_take_screenshot": "allow_auto",
+        "mcp:playwright.browser_close": "allow_auto",
       };
       for (const [k, v] of Object.entries(target)) {
         if (toolsByFullName[k]) next[k] = v;
@@ -337,6 +359,7 @@ export function AgentToolsChecklist({
               { id: "researcher", label: "Investigador" },
               { id: "implementer", label: "Implementador" },
               { id: "coordinator", label: "Coordinador" },
+              { id: "monitor", label: "Monitor" },
               { id: "clear", label: "Ninguna" },
             ] as const
           ).map((preset) => (

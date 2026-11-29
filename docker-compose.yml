@@ -81,11 +81,25 @@ services:
         condition: service_healthy
 
   playwright-mcp:
-    image: mcr.microsoft.com/playwright/mcp:latest
+    image: mcr.microsoft.com/playwright/mcp@sha256:2dfc17e08e8db54678ec965ce9ffb4100be0aa68135774d761bac9035ceb6668
     restart: unless-stopped
-    command: ["--headless", "--browser", "chromium", "--port", "8931", "--host", "0.0.0.0", "--allowed-hosts", "*"]
+    entrypoint: ["/usr/bin/tini", "-s", "--", "/bin/sh", "/opt/ade/entrypoint.sh"]
+    command:
+      - "--headless"
+      - "--browser"
+      - "chromium"
+      - "--no-sandbox"
+      - "--port"
+      - "8931"
+      - "--host"
+      - "0.0.0.0"
+    environment:
+      ADE_HOST_CHROME_PORT: ${ADE_HOST_CHROME_PORT:-9222}
+      ADE_PLAYWRIGHT_MCP_PUBLISHED_PORT: ${ADE_PLAYWRIGHT_MCP_PORT:-8931}
+    volumes:
+      - ./infra/playwright-mcp/entrypoint.sh:/opt/ade/entrypoint.sh:ro
     ports:
-      - "${ADE_PLAYWRIGHT_MCP_PORT:-8931}:8931"
+      - "127.0.0.1:${ADE_PLAYWRIGHT_MCP_PORT:-8931}:8931"
 
 volumes:
   ade_pgdata:

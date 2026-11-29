@@ -1,10 +1,11 @@
 "use client";
 
-import { ChevronDown, ChevronUp, Reply, StopCircle, UserPlus, Users } from "lucide-react";
-import { RefObject } from "react";
+import { ChevronDown, ChevronUp, Reply, StopCircle, UserPlus, Users, Wrench } from "lucide-react";
+import { RefObject, useState } from "react";
 import { BotAvatar } from "@/components/BotAvatar";
 import { ChatMarkdown } from "@/components/ChatMarkdown";
 import {
+  ActivityRunSummary,
   AgentProfile,
   ApprovalItem,
   ChatMessage,
@@ -16,6 +17,7 @@ interface EditorialChatThreadProps {
   visibleMessagesWithSteps: Array<{ message: ChatMessage; steps: ChatMessage[] }>;
   messagesById: Record<string, ChatMessage>;
   agentsById: Record<string, AgentProfile>;
+  toolExecutionsByRunId?: Record<string, ActivityRunSummary["tool_executions"]>;
   activeParticipants: AgentProfile[];
   agentSlugs: string[];
   activeConvInviteApprovals: ApprovalItem[];
@@ -36,6 +38,7 @@ export function EditorialChatThread({
   visibleMessagesWithSteps,
   messagesById,
   agentsById,
+  toolExecutionsByRunId = {},
   activeParticipants,
   agentSlugs,
   activeConvInviteApprovals,
@@ -50,6 +53,7 @@ export function EditorialChatThread({
   onStopChain,
   messagesEndRef,
 }: EditorialChatThreadProps) {
+  const [collapsedToolsIds, setCollapsedToolsIds] = useState<Record<string, boolean>>({});
   const isEmpty =
     visibleMessagesWithSteps.length === 0 &&
     activeConvInviteApprovals.length === 0 &&
@@ -228,6 +232,60 @@ export function EditorialChatThread({
               )}
 
               <div className="pl-8 space-y-2">
+                {(() => {
+                  const runTools = toolExecutionsByRunId[runId] ?? [];
+                  if (runTools.length === 0 || isCollapsed) return null;
+                  const areToolsCollapsed = Boolean(collapsedToolsIds[m.id]);
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedToolsIds((prev) => ({
+                            ...prev,
+                            [m.id]: !prev[m.id],
+                          }))
+                        }
+                        aria-expanded={!areToolsCollapsed}
+                        aria-label={areToolsCollapsed ? "Expandir tools" : "Minimizar tools"}
+                        title={areToolsCollapsed ? "Expandir tools" : "Minimizar tools"}
+                        className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10px] font-medium text-muted hover:bg-surface hover:text-foreground transition-colors"
+                      >
+                        <Wrench className="h-3 w-3" aria-hidden="true" />
+                        <span>Tools ({runTools.length})</span>
+                        {areToolsCollapsed ? (
+                          <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                        ) : (
+                          <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                        )}
+                      </button>
+                      {!areToolsCollapsed &&
+                        runTools.map((te) => {
+                          const isErr =
+                            te.status === "failed" || te.status === "permission_denied";
+                          return (
+                            <span
+                              key={te.id}
+                              title={`${te.tool} · ${te.status}${
+                                te.duration_ms !== null ? ` · ${te.duration_ms}ms` : ""
+                              }`}
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] ${
+                                isErr
+                                  ? "border-red-300/60 bg-red-50/70 text-red-700 dark:border-red-500/35 dark:bg-red-500/10 dark:text-red-300"
+                                  : "border-border-subtle bg-surface text-secondary"
+                              }`}
+                            >
+                              <span>{te.tool}</span>
+                              {te.duration_ms !== null && (
+                                <span className="text-muted">{te.duration_ms}ms</span>
+                              )}
+                            </span>
+                          );
+                        })}
+                    </div>
+                  );
+                })()}
+
                 {quotedMsg && (
                   <div className="border-l-2 border-border-strong pl-3 py-0.5 text-xs text-muted">
                     <span className="font-mono font-medium text-secondary">

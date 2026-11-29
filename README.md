@@ -89,7 +89,23 @@ docker compose up --build -d
 3. Accesos:
    - **Web UI:** `http://localhost:3000`
    - **API Healthcheck:** `http://localhost:8000/healthz` (o el puerto configurado en `ADE_API_PORT`)
-   - **Playwright MCP:** `http://localhost:8931/mcp` (desde los contenedores: `http://playwright-mcp:8931/mcp`)
+   - **Playwright MCP:** `http://localhost:8931/mcp` (solo loopback; desde los contenedores: `http://playwright-mcp:8931/mcp`)
+
+### Navegador real del host (CDP y sesiones persistentes)
+
+El servicio `playwright-mcp` usa por defecto el Chromium incluido en la imagen. Para flujos interactivos o sitios que requieran sesiones persistentes, el MCP puede conectarse al Google Chrome instalado en el host mediante Chrome DevTools Protocol (CDP):
+
+```powershell
+.\scripts\start-agent-browser.ps1 -Url "https://ejemplo.com"
+```
+
+El script inicia Chrome con un perfil exclusivo para agentes (`%LOCALAPPDATA%\MultiBotADE\chrome-agent-profile`), habilita CDP únicamente en `127.0.0.1:9222`, espera a que la página cargue y recrea `playwright-mcp` conectado al Chrome del host.
+
+Por defecto corre **headless** (sin ventana visible, en segundo plano) y el perfil conserva la sesión entre ejecuciones.
+
+- Si necesitás interactuar manualmente con una página, ejecutá el script con `-Visible`.
+- No inicies sesión con cuentas personales en el perfil de agentes.
+- Si `playwright-mcp` arranca sin ese Chrome activo, utiliza automáticamente el Chromium incluido en el contenedor.
 
 ---
 

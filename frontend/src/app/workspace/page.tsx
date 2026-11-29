@@ -1084,6 +1084,26 @@ export default function WorkspacePage() {
     }
   }
 
+  async function handleDeleteNote(note: BoardNoteItem) {
+    if (!activeProject) return;
+    const ok = await confirm({
+      title: "Eliminar nota",
+      message: `¿Eliminar la nota "${note.title}" del board?`,
+      confirmLabel: "Eliminar",
+      destructive: true,
+    });
+    if (!ok) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${activeProject.id}/board/notes/${note.id}`, {
+        method: "DELETE",
+      });
+      await loadProjectData(activeProject.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo eliminar la nota");
+    }
+  }
+
   async function handleDeleteProject(project: Project) {
     const ok = await confirm({
       title: "Eliminar proyecto",
@@ -1229,6 +1249,11 @@ export default function WorkspacePage() {
   const messagesById = useMemo(
     () => Object.fromEntries(messages.map((m) => [m.id, m])),
     [messages]
+  );
+
+  const toolExecutionsByRunId = useMemo(
+    () => Object.fromEntries(activity.map((r) => [r.id, r.tool_executions])),
+    [activity]
   );
 
   const visibleMessagesWithSteps = useMemo(() => {
@@ -1993,6 +2018,7 @@ export default function WorkspacePage() {
                 visibleMessagesWithSteps={visibleMessagesWithSteps}
                 messagesById={messagesById}
                 agentsById={agentsById}
+                toolExecutionsByRunId={toolExecutionsByRunId}
                 activeParticipants={activeParticipants}
                 agentSlugs={agentSlugs}
                 activeConvInviteApprovals={activeConvInviteApprovals}
@@ -2085,6 +2111,7 @@ export default function WorkspacePage() {
               noteContent={noteContent}
               onNoteContentChange={setNoteContent}
               onCreateNote={handleCreateNote}
+              onDeleteNote={handleDeleteNote}
               newTaskTitle={newTaskTitle}
               onNewTaskTitleChange={setNewTaskTitle}
               onCreateTask={handleCreateTask}

@@ -9,6 +9,7 @@ import {
   Info,
   LayoutGrid,
   Mic,
+  Trash2,
   X,
 } from "lucide-react";
 import { FormEvent, PointerEvent as ReactPointerEvent, useState } from "react";
@@ -67,6 +68,7 @@ interface RightInspectorPanelProps {
   noteContent: string;
   onNoteContentChange: (next: string) => void;
   onCreateNote: (e: FormEvent) => void;
+  onDeleteNote: (note: BoardNoteItem) => Promise<void>;
   newTaskTitle: string;
   onNewTaskTitleChange: (next: string) => void;
   onCreateTask: (e: FormEvent) => void;
@@ -123,6 +125,7 @@ export function RightInspectorPanel({
   noteContent,
   onNoteContentChange,
   onCreateNote,
+  onDeleteNote,
   newTaskTitle,
   onNewTaskTitleChange,
   onCreateTask,
@@ -536,13 +539,24 @@ export function RightInspectorPanel({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <h3 className="text-xs font-semibold text-foreground">{n.title}</h3>
-                          <span
-                            className={`rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase shrink-0 ${
-                              NOTE_KIND_BADGE[n.kind] || NOTE_KIND_BADGE.progress
-                            }`}
-                          >
-                            {n.kind}
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span
+                              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase ${
+                                NOTE_KIND_BADGE[n.kind] || NOTE_KIND_BADGE.progress
+                              }`}
+                            >
+                              {n.kind}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteNote(n)}
+                              title="Eliminar nota"
+                              aria-label={`Eliminar nota ${n.title}`}
+                              className="rounded-lg p-1 text-muted hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
                         <p className="text-xs text-secondary whitespace-pre-wrap leading-relaxed">
                           {n.content}
