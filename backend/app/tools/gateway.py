@@ -338,6 +338,37 @@ async def _sandbox_write_draft_report(
     return {"written_path": f"drafts/{filename}", "bytes": len(content.encode("utf-8"))}
 
 
+def _normalize_report_relative_path(raw: str) -> str:
+    clean = raw.strip().replace("\\", "/").lstrip("/")
+    while clean.startswith("./"):
+        clean = clean[2:]
+    lower = clean.lower()
+    for prefix in ("archivos/reportes/", "archivos/", "reportes/", "reports/"):
+        if lower.startswith(prefix):
+            clean = clean[len(prefix) :]
+            break
+    return clean.lstrip("/")
+
+
+async def _sandbox_write_report(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+    raw_rel = str(args.get("relative_path") or args.get("filename") or "").strip()
+    rel = _normalize_report_relative_path(raw_rel)
+    if not rel:
+        raise ValueError("relative_path es obligatorio")
+    content = str(args.get("content", ""))
+    if len(content) > 200_000:
+        raise ValueError("content supera el máximo de 200000 caracteres")
+    reports_dir = ctx.settings.sandbox_root.resolve() / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    target = _resolve_safe_sandbox_path(reports_dir, rel)
+    if target == reports_dir or target.is_dir():
+        raise ValueError("relative_path debe apuntar a un archivo")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    rel_posix = target.relative_to(reports_dir).as_posix()
+    return {"written_path": f"reports/{rel_posix}", "bytes": len(content.encode("utf-8"))}
+
+
 async def _sandbox_delete_all(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
     raise PermissionError("Operación crítica bloqueada por política")
 
@@ -676,8 +707,7 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
             tool_name="conversation",
             action_name="search_messages",
             description=(
-                "Busca por texto en mensajes anteriores de la conversación actual "
-                "(solo lectura)."
+                "Busca por texto en mensajes anteriores de la conversación actual (solo lectura)."
             ),
             risk_level=RiskLevel.LOW,
             parameters_schema={
@@ -705,6 +735,73 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
                     "content": {"type": "string"},
                 },
                 "required": ["key", "content"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="skills",
+            action_name="list",
+            description="Lista las skills dinámicas asignadas al agente y su modo de carga.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={"type": "object", "properties": {}},
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="skills",
+            action_name="load",
+            description=(
+                "Carga el contenido Markdown completo de una skill bajo demanda por su `slug`."
+            ),
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "slug": {
+                        "type": "string",
+                        "description": "Slug de la skill a cargar (ej. 'code-review').",
+                    }
+                },
+                "required": ["slug"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="routines",
+            action_name="list",
+            description="Lista las rutinas programadas del agente en el proyecto.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={"type": "object", "properties": {}},
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="routines",
+            action_name="schedule_once",
+            description=(
+                "Agenda una tarea o recordatorio único (one-shot) para este agente "
+                "indicando `in_minutes` o `run_at_iso`."
+            ),
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Nombre breve de la tarea."},
+                    "instruction": {"type": "string", "description": "Instrucción a ejecutar."},
+                    "in_minutes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 43200,
+                        "description": (
+                            "Minutos desde ahora para ejecutar (alternativa a run_at_iso)."
+                        ),
+                    },
+                    "run_at_iso": {
+                        "type": "string",
+                        "description": (
+                            "Fecha/hora ISO-8601 con zona o UTC (ej. 2026-12-02T12:00:00Z)."
+                        ),
+                    },
+                },
+                "required": ["name", "instruction"],
             },
             handler=_runtime_internal_placeholder,
         ),
@@ -798,6 +895,24 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
                 "required": ["filename", "content"],
             },
             handler=_sandbox_write_draft_report,
+        ),
+        ToolSpec(
+            tool_name="sandbox",
+            action_name="write_report",
+            description=(
+                "Guarda un archivo o reporte (.md, .html, .json, .txt, etc.) en el directorio "
+                "sandbox/reports para que quede visible en la pestaña Archivos."
+            ),
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "relative_path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["relative_path", "content"],
+            },
+            handler=_sandbox_write_report,
         ),
         ToolSpec(
             tool_name="sandbox",
@@ -1060,6 +1175,43 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
     return {s.full_name: s for s in specs}
 
 
+MAX_MCP_SNAPSHOT_CHARS = 80_000
+
+
+def _truncate_head_tail(text: str, max_chars: int = MAX_MCP_SNAPSHOT_CHARS) -> str:
+    if len(text) <= max_chars:
+        return text
+    head_len = int(max_chars * 0.32)
+    tail_len = max_chars - head_len
+    marker = (
+        f"\n\n... [snapshot truncado por tamaño ({len(text)} chars); "
+        "si necesitás un dato puntual del medio usá browser_evaluate] ...\n\n"
+    )
+    return text[:head_len] + marker + text[-tail_len:]
+
+
+def _compact_mcp_tool_result(action_name: str, raw_result: Any) -> Any:
+    if action_name != "browser_snapshot":
+        return raw_result
+    if isinstance(raw_result, str):
+        return _truncate_head_tail(raw_result)
+    if isinstance(raw_result, dict):
+        result = dict(raw_result)
+        if isinstance(result.get("text"), str):
+            result["text"] = _truncate_head_tail(result["text"])
+        content = result.get("content")
+        if isinstance(content, list):
+            new_content: list[Any] = []
+            for item in content:
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    new_content.append({**item, "text": _truncate_head_tail(item["text"])})
+                else:
+                    new_content.append(item)
+            result["content"] = new_content
+        return result
+    return raw_result
+
+
 class ToolGateway:
     """Punto único de control, permisos, aprobaciones de uso único, secretos y MCP."""
 
@@ -1253,8 +1405,7 @@ class ToolGateway:
 
         # 3. Verificación de aprobación humana para riesgo alto o política require_approval
         needs_approval = (
-            risk_level == RiskLevel.HIGH
-            or perm.policy == PermissionPolicy.REQUIRE_APPROVAL.value
+            risk_level == RiskLevel.HIGH or perm.policy == PermissionPolicy.REQUIRE_APPROVAL.value
         )
 
         existing_exec = (
@@ -1343,8 +1494,7 @@ class ToolGateway:
                     args_sha256=args_hash,
                     redacted_args_json=redacted_args,
                     status=ApprovalStatus.PENDING.value,
-                    expires_at=utcnow()
-                    + timedelta(seconds=self._settings.approval_ttl_seconds),
+                    expires_at=utcnow() + timedelta(seconds=self._settings.approval_ttl_seconds),
                 )
                 if existing_appr is None:
                     session.add(appr)
@@ -1392,15 +1542,19 @@ class ToolGateway:
             if is_mcp:
                 server_name = tool_name.removeprefix("mcp:")
                 mcp_candidates = (
-                    await session.execute(
-                        select(McpServerConfig)
-                        .where(
-                            McpServerConfig.name == server_name,
-                            McpServerConfig.is_enabled.is_(True),
+                    (
+                        await session.execute(
+                            select(McpServerConfig)
+                            .where(
+                                McpServerConfig.name == server_name,
+                                McpServerConfig.is_enabled.is_(True),
+                            )
+                            .order_by(McpServerConfig.created_at.desc())
                         )
-                        .order_by(McpServerConfig.created_at.desc())
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
                 mcp_cfg = next(
                     (c for c in mcp_candidates if c.project_id == project_id),
                     mcp_candidates[0] if mcp_candidates else None,
@@ -1420,6 +1574,7 @@ class ToolGateway:
                     bridge.call_tool(action_name, arguments),
                     timeout=self._settings.default_tool_timeout_seconds,
                 )
+                raw_result = _compact_mcp_tool_result(action_name, raw_result)
             else:
                 assert spec is not None
                 workspace_root: Path | None = None

@@ -14,7 +14,7 @@ from app.core.config import Settings, get_settings
 from app.core.security import SecretVault
 from app.domain.enums import JobStatus, RunStatus
 from app.infrastructure.db.base import utcnow
-from app.infrastructure.db.models import AgentRun, ExecutionEvent, JobQueueItem
+from app.infrastructure.db.models import AgentProfile, AgentRun, ExecutionEvent, JobQueueItem
 from app.infrastructure.db.session import (
     create_engine_from_settings,
     create_session_factory,
@@ -28,7 +28,7 @@ from app.infrastructure.queue.postgres_queue import (
     reconcile_orphaned_jobs,
 )
 from app.infrastructure.realtime.bus import get_realtime_bus
-from app.runtime.memory import run_background_compaction
+from app.runtime.memory import consolidate_episodic_memory_for_agent, run_background_compaction
 from app.runtime.runner import AgentRuntime
 from app.runtime.scheduler import tick_due_routines
 
@@ -179,6 +179,23 @@ async def _dispatch_job_body(
                 gateway_override=runtime._model_gateway_override,
                 trigger_run_id=str(trigger_run_id) if trigger_run_id else None,
             )
+        return None
+    if job.job_type == "consolidate_episodic_memory":
+        agent_id = str(job.payload_json["agent_id"])
+        project_id = str(job.payload_json["project_id"])
+        date_key = job.payload_json.get("date_key")
+        async with session_factory() as session:
+            agent = await session.get(AgentProfile, agent_id)
+            if agent is not None:
+                await consolidate_episodic_memory_for_agent(
+                    session,
+                    agent=agent,
+                    project_id=project_id,
+                    settings=runtime._settings,
+                    secret_vault=runtime._vault,
+                    gateway_override=runtime._model_gateway_override,
+                    date_key=str(date_key) if date_key else None,
+                )
         return None
     return None
 

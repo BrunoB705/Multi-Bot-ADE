@@ -106,6 +106,7 @@ export interface AgentProfile {
   name: string;
   description: string;
   avatar_color: string;
+  avatar_shape?: "circle" | "rounded" | "hexagon" | "shield" | "diamond" | string;
   system_instructions: string;
   provider_connection_id: string | null;
   model_id: string;
@@ -113,8 +114,28 @@ export interface AgentProfile {
   daily_token_budget: number | null;
   max_steps: number;
   is_enabled: boolean;
+  queue_paused?: boolean;
+  queued_count?: number;
   observable_status: string;
   config_json?: Record<string, unknown>;
+}
+
+export interface AgentQueueItem {
+  run_id: string;
+  job_id: string | null;
+  conversation_id: string | null;
+  trigger_type: string;
+  status: string;
+  priority: number;
+  preview: string;
+  created_at: string;
+}
+
+export interface AgentQueueOut {
+  agent_id: string;
+  paused: boolean;
+  running_run: AgentRunItem | null;
+  queued_items: AgentQueueItem[];
 }
 
 export interface AgentPresetItem {
@@ -124,6 +145,33 @@ export interface AgentPresetItem {
   system_instructions: string;
   recommended_tools: string[];
   skill_filename: string;
+}
+
+export interface ConversationContextStatus {
+  conversation_id: string;
+  estimated_tokens: number;
+  context_window_tokens: number;
+  usage_percent: number;
+  unsummarized_messages: number;
+  summary_version: number;
+  has_cli_session: boolean;
+}
+
+export interface ConversationCompactResult {
+  compacted: boolean;
+  summary_version: number;
+  rotated_cli_sessions: number;
+}
+
+export interface AgentEpisodicNoteItem {
+  id: string;
+  project_id: string;
+  agent_id: string;
+  date_key: string;
+  summary_md: string;
+  source_run_ids_json: string[];
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AgentMemoryItem {
@@ -286,7 +334,7 @@ export interface SecretItem {
 
 export interface ProviderItem {
   id: string;
-  project_id: string;
+  project_id: string | null;
   name: string;
   provider_type: string;
   base_url: string;
@@ -297,6 +345,42 @@ export interface ProviderItem {
 export interface ProviderModelItem {
   id: string;
   owned_by?: string | null;
+}
+
+export interface LocalProviderDiscoveryItem {
+  name: string;
+  provider_type: string;
+  base_url: string;
+  models: string[];
+  reachable: boolean;
+  source: string;
+}
+
+export interface SkillPackItem {
+  id: string;
+  project_id: string | null;
+  slug: string;
+  name: string;
+  description: string;
+  source_type: string;
+  source_url: string | null;
+  content_md: string;
+  metadata_json: Record<string, unknown>;
+  is_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentSkillLinkItem {
+  id: string;
+  agent_id: string;
+  skill_id: string;
+  load_mode: "always" | "on_demand" | string;
+  slug: string;
+  name: string;
+  description: string;
+  source_type: string;
+  is_enabled: boolean;
 }
 
 export interface ToolCatalogItem {
@@ -338,13 +422,92 @@ export interface RoutineItem {
   agent_id: string;
   name: string;
   instruction: string;
+  schedule_type?: "interval" | "cron" | "once" | string;
   interval_minutes: number;
+  cron_expression?: string | null;
+  timezone?: string;
+  run_at?: string | null;
+  disable_after_run?: boolean;
   is_enabled: boolean;
   consecutive_failures: number;
   max_consecutive_failures: number;
   execution_count?: number;
   next_run_at: string;
   last_status: string | null;
+}
+
+export interface GlobalRoutineItem {
+  id: string;
+  name: string;
+  instruction: string;
+  schedule_type?: "interval" | "cron" | string;
+  interval_minutes: number;
+  cron_expression?: string | null;
+  timezone?: string;
+  max_consecutive_failures: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SandboxFileItem {
+  path: string;
+  name: string;
+  directory: string;
+  extension: string;
+  size_bytes: number;
+  modified_at: string;
+  previewable: boolean;
+  is_report: boolean;
+}
+
+export interface SandboxFileContent {
+  path: string;
+  name: string;
+  extension: string;
+  size_bytes: number;
+  modified_at: string;
+  content: string;
+  truncated: boolean;
+}
+
+export interface MessageAttachment {
+  path: string;
+  name: string;
+  size_bytes: number;
+  mime_type: string;
+}
+
+export interface BrowserLiveState {
+  connected: boolean;
+  server_name?: string | null;
+  url?: string | null;
+  title?: string | null;
+  screenshot_base64?: string | null;
+  screenshot_mime: string;
+  snapshot_excerpt?: string | null;
+  error?: string | null;
+}
+
+export async function apiUploadFile(
+  projectId: string,
+  file: File,
+  conversationId?: string | null
+): Promise<SandboxFileItem> {
+  const form = new FormData();
+  form.append("file", file);
+  if (conversationId) {
+    form.append("conversation_id", conversationId);
+  }
+  const res = await fetch(`${API_URL}/api/v1/projects/${projectId}/files/upload`, {
+    method: "POST",
+    credentials: "include",
+    body: form,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as SandboxFileItem;
 }
 
 export interface ChatMessage {

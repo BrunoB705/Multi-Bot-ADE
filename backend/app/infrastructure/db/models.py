@@ -94,8 +94,8 @@ class ProviderConnection(Base, TimestampMixin):
     __table_args__ = (UniqueConstraint("project_id", "name", name="uq_provider_project_name"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
-    project_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    project_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     provider_type: Mapped[str] = mapped_column(
@@ -127,8 +127,10 @@ class AgentProfile(Base, TimestampMixin):
     model_id: Mapped[str] = mapped_column(String(160), default="mock-default", nullable=False)
     talker_model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     daily_token_budget: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    context_window_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_steps: Mapped[int] = mapped_column(Integer, default=16, nullable=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    queue_paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     config_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
 
@@ -352,9 +354,7 @@ class ToolPermission(Base, TimestampMixin):
 
 class ToolExecution(Base, TimestampMixin):
     __tablename__ = "tool_executions"
-    __table_args__ = (
-        UniqueConstraint("idempotency_key", name="uq_tool_execution_idempotency"),
-    )
+    __table_args__ = (UniqueConstraint("idempotency_key", name="uq_tool_execution_idempotency"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
     project_id: Mapped[str] = mapped_column(
@@ -369,9 +369,7 @@ class ToolExecution(Base, TimestampMixin):
     tool_name: Mapped[str] = mapped_column(String(120), nullable=False)
     action_name: Mapped[str] = mapped_column(String(120), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False)
-    risk_level: Mapped[str] = mapped_column(
-        String(16), default=RiskLevel.LOW.value, nullable=False
-    )
+    risk_level: Mapped[str] = mapped_column(String(16), default=RiskLevel.LOW.value, nullable=False)
     status: Mapped[str] = mapped_column(
         String(32), default=ToolExecutionStatus.RUNNING.value, nullable=False
     )
@@ -422,10 +420,10 @@ class JobQueueItem(Base, TimestampMixin):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
     job_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    priority: Mapped[int] = mapped_column(Integer, default=100, nullable=False, index=True)
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
-    status: Mapped[str] = mapped_column(
-        String(24), default=JobStatus.PENDING.value, nullable=False
-    )
+    status: Mapped[str] = mapped_column(String(24), default=JobStatus.PENDING.value, nullable=False)
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     worker_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -572,7 +570,12 @@ class Routine(Base, TimestampMixin):
     )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     instruction: Mapped[str] = mapped_column(Text, nullable=False)
+    schedule_type: Mapped[str] = mapped_column(String(24), default="interval", nullable=False)
     interval_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    cron_expression: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
+    run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    disable_after_run: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
     max_consecutive_failures: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -599,6 +602,22 @@ class RoutineExecution(Base):
         DateTime(timezone=True), default=utcnow, nullable=False
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class GlobalRoutine(Base, TimestampMixin):
+    __tablename__ = "global_routines"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    owner_user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    instruction: Mapped[str] = mapped_column(Text, nullable=False)
+    schedule_type: Mapped[str] = mapped_column(String(24), default="interval", nullable=False)
+    interval_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    cron_expression: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
+    max_consecutive_failures: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
 
 
 class AgentWorktree(Base, TimestampMixin):
@@ -693,3 +712,56 @@ class ProviderSession(Base, TimestampMixin):
     model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     workspace_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+
+
+class SkillPack(Base, TimestampMixin):
+    """Skill modular en formato Markdown reutilizable por proyecto o globalmente."""
+
+    __tablename__ = "skill_packs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    slug: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), default="custom", nullable=False)
+    source_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    content_md: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class AgentSkillLink(Base, TimestampMixin):
+    """Vinculación entre un agente y un SkillPack con modo de carga (`always` / `on_demand`)."""
+
+    __tablename__ = "agent_skills"
+    __table_args__ = (UniqueConstraint("agent_id", "skill_id", name="uq_agent_skill_link"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    skill_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("skill_packs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    load_mode: Mapped[str] = mapped_column(String(24), default="on_demand", nullable=False)
+
+
+class AgentEpisodicNote(Base, TimestampMixin):
+    """Nota episódica diaria consolidada por agente (`YYYY-MM-DD`)."""
+
+    __tablename__ = "agent_episodic_notes"
+    __table_args__ = (UniqueConstraint("agent_id", "date_key", name="uq_agent_episodic_date"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    date_key: Mapped[str] = mapped_column(String(10), nullable=False)
+    summary_md: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    source_run_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)

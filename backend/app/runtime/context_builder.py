@@ -20,14 +20,17 @@ from app.domain.enums import (
 )
 from app.infrastructure.db.base import utcnow
 from app.infrastructure.db.models import (
+    AgentEpisodicNote,
     AgentMemoryEntry,
     AgentProfile,
     AgentRun,
+    AgentSkillLink,
     Conversation,
     ConversationMemory,
     ConversationParticipant,
     Message,
     Project,
+    SkillPack,
     Task,
 )
 from app.runtime.memory import format_approved_memory_block
@@ -51,9 +54,31 @@ class BuiltContext:
     unsummarized_chars: int = 0
 
 
+def format_message_attachments(msg: Message) -> str:
+    """Formatea adjuntos persistidos en `metadata_json['attachments']` para el agente."""
+    raw = (msg.metadata_json or {}).get("attachments")
+    if not isinstance(raw, list) or not raw:
+        return ""
+    items: list[str] = []
+    for att in raw[:10]:
+        if not isinstance(att, dict) or not att.get("path"):
+            continue
+        path = str(att["path"]).strip()
+        name = str(att.get("name") or path).strip()
+        size = int(att.get("size_bytes") or 0)
+        items.append(f"`{path}` ({name}, {size} B)")
+    if not items:
+        return ""
+    return (
+        "\n\n[Archivos adjuntos en sandbox: "
+        + ", ".join(items)
+        + " — leelos con `sandbox.read_file` o desde el filesystem del sandbox.]"
+    )
+
+
 def _cut_oversized_message(msg: Message) -> str:
     """Corta un mensaje individual muy largo preservando inicio (75%) y final (25%)."""
-    text = msg.content
+    text = msg.content + format_message_attachments(msg)
     if len(text) <= MAX_SINGLE_MESSAGE_CHARS:
         return text
     head = int(MAX_SINGLE_MESSAGE_CHARS * HEAD_CUT_RATIO)
@@ -167,12 +192,51 @@ async def build_agent_context(
         else ""
     )
 
+    skill_rows = (
+        await session.execute(
+            select(AgentSkillLink, SkillPack)
+            .join(SkillPack, AgentSkillLink.skill_id == SkillPack.id)
+            .where(
+                AgentSkillLink.agent_id == agent.id,
+                SkillPack.is_enabled.is_(True),
+            )
+            .order_by(SkillPack.slug.asc())
+        )
+    ).all()
+    always_skills_blocks: list[str] = []
+    on_demand_skill_lines: list[str] = []
+    for link, skill in skill_rows:
+        if link.load_mode == "always":
+            always_skills_blocks.append(
+                f"### Skill `{skill.slug}` ({skill.name})\n{skill.content_md.strip()}"
+            )
+        else:
+            desc = skill.description.strip() or skill.name
+            on_demand_skill_lines.append(f"- `{skill.slug}`: {desc}")
+
+    skills_section = ""
+    if always_skills_blocks or on_demand_skill_lines:
+        parts: list[str] = []
+        if always_skills_blocks:
+            parts.append(
+                "<agent_skills>\n" + "\n\n".join(always_skills_blocks)[:8000] + "\n</agent_skills>"
+            )
+        if on_demand_skill_lines:
+            parts.append(
+                "Skills bajo demanda disponibles "
+                "(invocá `skills.load` con el `slug` cuando la tarea lo requiera):\n"
+                + "\n".join(on_demand_skill_lines)[:2000]
+            )
+        skills_section = "\n\n".join(parts)
+
     # 1. Corrida delegada: aislamiento estricto (instrucciones, memoria privada y ContextPacket)
     if run.trigger_type == RunTriggerType.DELEGATION.value:
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         context_sections: list[str] = [f"Fecha actual (UTC): {utcnow().strftime('%Y-%m-%d')}"]
         if memory_block:
             context_sections.append(f"Memoria privada del agente:\n{memory_block}")
+        if skills_section:
+            context_sections.append(skills_section)
         input_data = run.input_json or {}
         delegator_slug = input_data.get("delegated_by_slug", "desconocido")
         packet = input_data.get("context_packet", {})
@@ -181,9 +245,7 @@ async def build_agent_context(
             {
                 "role": "user",
                 "content": (
-                    "<room_context>\n"
-                    + "\n\n".join(context_sections)
-                    + "\n</room_context>\n\n"
+                    "<room_context>\n" + "\n\n".join(context_sections) + "\n</room_context>\n\n"
                     f'<delegation_context_packet from="@{delegator_slug}">'
                     f"{packet_json}"
                     "</delegation_context_packet>\n"
@@ -196,18 +258,26 @@ async def build_agent_context(
     # 2. Corrida de rutina programada
     if run.trigger_type == RunTriggerType.SCHEDULED_ROUTINE.value:
         messages = [{"role": "system", "content": system_prompt}]
-        context_sections = [f"Fecha actual (UTC): {utcnow().strftime('%Y-%m-%d')}"]
+        context_sections = [
+            f"Fecha actual (UTC): {utcnow().strftime('%Y-%m-%d')}",
+            (
+                "Regla de archivos/reportes: si esta rutina genera un reporte o archivo "
+                "(.md, .html, .json, .txt, etc.), guardalo en el directorio de reportes "
+                "usando `sandbox.write_report` (o `sandbox.write_file` en `reports/<archivo>`) "
+                "para que quede disponible en la pestaña Archivos."
+            ),
+        ]
         if memory_block:
             context_sections.append(f"Memoria privada del agente:\n{memory_block}")
+        if skills_section:
+            context_sections.append(skills_section)
         instruction = str((run.input_json or {}).get("instruction", "")).strip()
         routine_name = str((run.input_json or {}).get("routine_name", "Rutina"))
         messages.append(
             {
                 "role": "user",
                 "content": (
-                    "<room_context>\n"
-                    + "\n\n".join(context_sections)
-                    + "\n</room_context>\n\n"
+                    "<room_context>\n" + "\n\n".join(context_sections) + "\n</room_context>\n\n"
                     f"[Rutina programada: {routine_name}]\n{instruction}"
                 ),
             }
@@ -258,11 +328,34 @@ async def build_agent_context(
 
     if memory_block:
         dynamic_sections.append(f"Memoria privada del agente:\n{memory_block}")
+    episodic_notes = (
+        (
+            await session.execute(
+                select(AgentEpisodicNote)
+                .where(AgentEpisodicNote.agent_id == agent.id)
+                .order_by(AgentEpisodicNote.date_key.desc())
+                .limit(2)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if episodic_notes:
+        ep_lines = [
+            f"### {n.date_key}\n{n.summary_md.strip()}"
+            for n in reversed(episodic_notes)
+            if n.summary_md.strip()
+        ]
+        if ep_lines:
+            dynamic_sections.append(
+                "Diario episódico reciente del agente:\n" + "\n\n".join(ep_lines)[:2000]
+            )
+    if skills_section:
+        dynamic_sections.append(skills_section)
 
     if open_tasks:
         task_lines = [
-            f"- [{t.id}] {t.title} (estado={t.status}, prioridad={t.priority})"
-            for t in open_tasks
+            f"- [{t.id}] {t.title} (estado={t.status}, prioridad={t.priority})" for t in open_tasks
         ]
         dynamic_sections.append("Tus tareas abiertas asignadas:\n" + "\n".join(task_lines)[:2000])
 
@@ -329,13 +422,13 @@ async def build_agent_context(
 
         if conv.type == ConversationType.GROUP.value and in_room_peers:
             peers_lines = "\n".join(
-                f"- @{a.slug} ({a.name}): "
-                f"{(a.description or 'Compañero del equipo').strip()[:140]}"
+                f"- @{a.slug} ({a.name}): {(a.description or 'Compañero del equipo').strip()[:140]}"
                 for a in in_room_peers
             )
             effective_mode = (
                 conv.chat_mode
-                if conv.chat_mode in (
+                if conv.chat_mode
+                in (
                     ConversationChatMode.NATURAL.value,
                     ConversationChatMode.GUIDED_DEBATE.value,
                 )
@@ -353,8 +446,7 @@ async def build_agent_context(
 
         if external_peers:
             ext_lines = "\n".join(
-                f"- {a.slug} ({a.name}): "
-                f"{(a.description or 'Agente del proyecto').strip()[:140]}"
+                f"- {a.slug} ({a.name}): {(a.description or 'Agente del proyecto').strip()[:140]}"
                 for a in external_peers
             )
             dynamic_sections.append(
@@ -432,8 +524,10 @@ async def build_agent_context(
         # Preservar siempre mensajes citados vía `reply_to_message_id` aunque sean antiguos
         kept_ids = {m.id for m in kept_messages}
         source_msg_id = input_json.get("message_id")
-        ref_cursor = by_id.get(str(source_msg_id)) if source_msg_id else (
-            kept_messages[-1] if kept_messages else None
+        ref_cursor = (
+            by_id.get(str(source_msg_id))
+            if source_msg_id
+            else (kept_messages[-1] if kept_messages else None)
         )
         seen_ref_ids: set[str] = set()
         while ref_cursor is not None and ref_cursor.reply_to_message_id:

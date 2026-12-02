@@ -214,6 +214,7 @@ export function AgentToolsChecklist({
         "sandbox.read_file": "allow_auto",
         "sandbox.list_files": "allow_auto",
         "sandbox.search_text": "allow_auto",
+        "sandbox.write_report": "allow_auto",
         "conversation.search_messages": "allow_auto",
         "board.list_notes": "allow_auto",
         "board.post_note": "allow_auto",
@@ -248,6 +249,7 @@ export function AgentToolsChecklist({
         "task.request_human_input": "allow_auto",
         "board.list_notes": "allow_auto",
         "board.post_note": "allow_auto",
+        "sandbox.write_report": "allow_auto",
         "conversation.search_messages": "allow_auto",
       };
       for (const [k, v] of Object.entries(target)) {
@@ -264,8 +266,11 @@ export function AgentToolsChecklist({
         "sandbox.list_files": "allow_auto",
         "sandbox.write_file": "allow_auto",
         "sandbox.edit_file": "allow_auto",
+        "sandbox.write_report": "allow_auto",
+        "orchestrator.delegate_task": "allow_auto",
         "mcp:playwright.browser_navigate": "allow_auto",
         "mcp:playwright.browser_snapshot": "allow_auto",
+        "mcp:playwright.browser_evaluate": "allow_auto",
         "mcp:playwright.browser_click": "allow_auto",
         "mcp:playwright.browser_take_screenshot": "allow_auto",
         "mcp:playwright.browser_close": "allow_auto",

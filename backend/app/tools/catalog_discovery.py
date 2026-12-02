@@ -14,6 +14,8 @@ DIRECT_TOOL_NAMES: frozenset[str] = frozenset(
         "conversation.search_messages",
         "sandbox.read_file",
         "sandbox.search_text",
+        "skills.list",
+        "skills.load",
         "task.list",
         "task.request_human_input",
     }
@@ -28,6 +30,10 @@ PASSIVE_CONVERSATION_TOOLS: frozenset[str] = frozenset(
         "conversation.forget_memory",
         "conversation.history",
         "conversation.search_messages",
+        "skills.list",
+        "skills.load",
+        "routines.list",
+        "routines.schedule_once",
         "tools.search",
         "tools.describe",
         "tools.call",
@@ -79,9 +85,7 @@ def prepare_tool_surface(
       junto con la lista compacta de nombres disponibles.
     """
     all_names = [str(t.get("function", {}).get("name", "")) for t in all_allowed_tools]
-    has_action_tools = any(
-        name and name not in PASSIVE_CONVERSATION_TOOLS for name in all_names
-    )
+    has_action_tools = any(name and name not in PASSIVE_CONVERSATION_TOOLS for name in all_names)
 
     if not enable_lazy_catalog or len(all_allowed_tools) <= 6:
         return PreparedToolSurface(

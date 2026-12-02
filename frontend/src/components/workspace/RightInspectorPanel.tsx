@@ -6,6 +6,8 @@ import {
   Check,
   CheckSquare,
   Clock,
+  FileText,
+  Globe,
   Info,
   LayoutGrid,
   Mic,
@@ -15,6 +17,8 @@ import {
 import { FormEvent, PointerEvent as ReactPointerEvent, useState } from "react";
 import { WorkspaceTabId } from "@/components/TabInfoModal";
 import { ActivityPanel } from "@/features/activity/ActivityPanel";
+import { BrowserLivePanel } from "@/features/files/BrowserLivePanel";
+import { FilesPanel } from "@/features/files/FilesPanel";
 import { AgentMemoryPanel } from "@/features/memory/AgentMemoryPanel";
 import { RoutinesPanel, VoiceCallPanel } from "@/features/voice/VoiceAndRoutinesPanels";
 import {
@@ -38,6 +42,8 @@ export type InspectorTabId =
   | "board"
   | "memory"
   | "activity"
+  | "files"
+  | "browser"
   | "routines"
   | "voice";
 
@@ -141,6 +147,7 @@ export function RightInspectorPanel({
   onError,
 }: RightInspectorPanelProps) {
   const [isResizing, setIsResizing] = useState(false);
+  const [filesCount, setFilesCount] = useState<number | undefined>(undefined);
 
   if (!open) return null;
 
@@ -213,6 +220,20 @@ export function RightInspectorPanel({
       label: "Activity",
       infoName: "Activity & Metrics",
       icon: Activity,
+    },
+    {
+      id: "files",
+      label: "Archivos",
+      infoName: "Archivos y Reportes",
+      icon: FileText,
+      badge: filesCount && filesCount > 0 ? filesCount : undefined,
+      badgeTone: "neutral",
+    },
+    {
+      id: "browser",
+      label: "Browser",
+      infoName: "Browser en Vivo",
+      icon: Globe,
     },
     {
       id: "routines",
@@ -436,16 +457,18 @@ export function RightInspectorPanel({
                       {tasks.map((t) => (
                         <li
                           key={t.id}
-                          className="rounded-xl border border-border-subtle bg-surface p-3 text-xs space-y-1"
+                          className="min-w-0 rounded-xl border border-border-subtle bg-surface p-3 text-xs space-y-1"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium text-foreground">{t.title}</span>
+                            <span className="min-w-0 font-medium text-foreground break-words [overflow-wrap:anywhere]">
+                              {t.title}
+                            </span>
                             <span className="font-mono text-[10px] uppercase text-muted shrink-0">
                               {t.status}
                             </span>
                           </div>
                           {t.human_response && (
-                            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300 break-words [overflow-wrap:anywhere]">
                               Respuesta: {t.human_response}
                             </p>
                           )}
@@ -535,10 +558,12 @@ export function RightInspectorPanel({
                     {visibleNotes.map((n) => (
                       <article
                         key={n.id}
-                        className="rounded-2xl border border-border-subtle bg-surface p-3.5 space-y-2"
+                        className="min-w-0 overflow-hidden rounded-2xl border border-border-subtle bg-surface p-3.5 space-y-2"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <h3 className="text-xs font-semibold text-foreground">{n.title}</h3>
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="min-w-0 text-xs font-semibold text-foreground break-words [overflow-wrap:anywhere]">
+                            {n.title}
+                          </h3>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span
                               className={`rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase ${
@@ -558,7 +583,7 @@ export function RightInspectorPanel({
                             </button>
                           </div>
                         </div>
-                        <p className="text-xs text-secondary whitespace-pre-wrap leading-relaxed">
+                        <p className="text-xs text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
                           {n.content}
                         </p>
                       </article>
@@ -583,11 +608,30 @@ export function RightInspectorPanel({
 
             {activeTab === "activity" && (
               <ActivityPanel
+                projectId={activeProject.id}
                 metrics={metrics}
                 activity={activity}
                 agents={agents}
                 compact={compact}
                 onCancelRun={onCancelRun}
+                onQueueChanged={onRefreshProject}
+              />
+            )}
+
+            {activeTab === "files" && (
+              <FilesPanel
+                projectId={activeProject.id}
+                compact={compact}
+                onError={onError}
+                onCountChange={setFilesCount}
+              />
+            )}
+
+            {activeTab === "browser" && (
+              <BrowserLivePanel
+                projectId={activeProject.id}
+                compact={compact}
+                onError={onError}
               />
             )}
 

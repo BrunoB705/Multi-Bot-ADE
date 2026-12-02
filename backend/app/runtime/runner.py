@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import ValidationError
@@ -18,6 +18,7 @@ from app.core.security import (
     redact_text,
 )
 from app.domain.enums import (
+    CLI_PROVIDER_TYPES,
     ApprovalStatus,
     BoardNoteKind,
     ConversationChatMode,
@@ -41,6 +42,7 @@ from app.infrastructure.db.models import (
     AgentMemoryEntry,
     AgentProfile,
     AgentRun,
+    AgentSkillLink,
     Approval,
     BoardNote,
     Conversation,
@@ -50,7 +52,9 @@ from app.infrastructure.db.models import (
     Message,
     Project,
     ProviderConnection,
+    Routine,
     SecretCredential,
+    SkillPack,
     Task,
     ToolExecution,
     ToolPermission,
@@ -109,6 +113,7 @@ class AgentRuntime:
         model_gateway_override: ModelGateway | None = None,
         realtime_bus: RealtimeBus | None = None,
         opencode_cli_adapter: Any | None = None,
+        gemini_acp_adapter: Any | None = None,
     ) -> None:
         self._settings = settings
         self._vault = secret_vault
@@ -116,6 +121,7 @@ class AgentRuntime:
         self._model_gateway_override = model_gateway_override
         self._realtime_bus = realtime_bus or get_realtime_bus(settings.database_url)
         self._opencode_cli_adapter = opencode_cli_adapter
+        self._gemini_acp_adapter = gemini_acp_adapter
 
     async def _next_conversation_sequence(
         self,
@@ -1386,6 +1392,199 @@ class AgentRuntime:
             "</untrusted_external_data>"
         )
 
+    async def _handle_skills_tool_call(
+        self,
+        session: AsyncSession,
+        *,
+        run: AgentRun,
+        agent: AgentProfile,
+        tool_call_id: str,
+        action_name: str,
+        arguments: dict[str, Any],
+    ) -> str:
+        """Lista o carga bajo demanda las skills vinculadas al agente."""
+        idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}:skills.{action_name}"
+        redacted_args = redact_structure(arguments)
+        rows = (
+            await session.execute(
+                select(AgentSkillLink, SkillPack)
+                .join(SkillPack, AgentSkillLink.skill_id == SkillPack.id)
+                .where(
+                    AgentSkillLink.agent_id == agent.id,
+                    SkillPack.is_enabled.is_(True),
+                )
+                .order_by(SkillPack.slug.asc())
+            )
+        ).all()
+
+        if action_name == "list":
+            result_data: dict[str, Any] = {
+                "skills": [
+                    {
+                        "slug": sk.slug,
+                        "name": sk.name,
+                        "description": sk.description,
+                        "load_mode": lk.load_mode,
+                    }
+                    for lk, sk in rows
+                ]
+            }
+            status_val = ToolExecutionStatus.SUCCEEDED.value
+        else:
+            wanted = str(arguments.get("slug") or "").strip().lower()
+            match = next((sk for _, sk in rows if sk.slug.lower() == wanted), None)
+            if match is None:
+                result_data = {"error": f"Skill '{wanted}' no encontrada o no asignada."}
+                status_val = ToolExecutionStatus.FAILED.value
+            else:
+                result_data = {
+                    "slug": match.slug,
+                    "name": match.name,
+                    "description": match.description,
+                    "content_md": match.content_md,
+                }
+                status_val = ToolExecutionStatus.SUCCEEDED.value
+
+        session.add(
+            ToolExecution(
+                project_id=run.project_id,
+                run_id=run.id,
+                agent_id=agent.id,
+                tool_name="skills",
+                action_name=action_name,
+                idempotency_key=idempotency_key,
+                risk_level=RiskLevel.LOW.value,
+                status=status_val,
+                redacted_args_json=redacted_args if isinstance(redacted_args, dict) else {},
+                result_json=result_data,
+            )
+        )
+        await session.flush()
+        return (
+            f'<untrusted_external_data source="skills.{action_name}">'
+            f"{json.dumps(result_data, ensure_ascii=False)}"
+            "</untrusted_external_data>"
+        )
+
+    async def _handle_routines_tool_call(
+        self,
+        session: AsyncSession,
+        *,
+        run: AgentRun,
+        agent: AgentProfile,
+        tool_call_id: str,
+        action_name: str,
+        arguments: dict[str, Any],
+    ) -> str:
+        """Lista rutinas del agente o agenda un disparo único (`routines.schedule_once`)."""
+        idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}:routines.{action_name}"
+        redacted_args = redact_structure(arguments)
+
+        if action_name == "list":
+            rows = (
+                (
+                    await session.execute(
+                        select(Routine)
+                        .where(Routine.project_id == run.project_id, Routine.agent_id == agent.id)
+                        .order_by(Routine.next_run_at.asc())
+                        .limit(20)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            result_data: dict[str, Any] = {
+                "routines": [
+                    {
+                        "id": r.id,
+                        "name": r.name,
+                        "schedule_type": r.schedule_type,
+                        "cron_expression": r.cron_expression,
+                        "timezone": r.timezone,
+                        "is_enabled": r.is_enabled,
+                        "next_run_at": r.next_run_at.isoformat(),
+                    }
+                    for r in rows
+                ]
+            }
+            status_val = ToolExecutionStatus.SUCCEEDED.value
+        else:
+            name = str(arguments.get("name") or "").strip()[:160]
+            instruction = str(arguments.get("instruction") or "").strip()[:4000]
+            in_minutes = arguments.get("in_minutes")
+            run_at_iso = arguments.get("run_at_iso")
+            now = utcnow()
+            target_at: datetime | None = None
+            err_msg: str | None = None
+            if not name or len(instruction) < 3:
+                err_msg = "Se requieren `name` e `instruction` (mínimo 3 caracteres)."
+            elif isinstance(run_at_iso, str) and run_at_iso.strip():
+                try:
+                    parsed = datetime.fromisoformat(run_at_iso.strip().replace("Z", "+00:00"))
+                    target_at = (
+                        parsed.replace(tzinfo=UTC)
+                        if parsed.tzinfo is None
+                        else parsed.astimezone(UTC)
+                    )
+                except ValueError:
+                    err_msg = f"Formato ISO inválido en `run_at_iso`: {run_at_iso}"
+            elif in_minutes is not None:
+                try:
+                    mins = max(1, min(43200, int(in_minutes)))
+                    target_at = now + timedelta(minutes=mins)
+                except (TypeError, ValueError):
+                    err_msg = "`in_minutes` debe ser un entero positivo."
+            else:
+                target_at = now + timedelta(minutes=15)
+
+            if err_msg or target_at is None:
+                result_data = {"error": err_msg or "Fecha objetivo inválida"}
+                status_val = ToolExecutionStatus.FAILED.value
+            else:
+                routine = Routine(
+                    project_id=run.project_id,
+                    agent_id=agent.id,
+                    conversation_id=run.conversation_id,
+                    name=name,
+                    instruction=instruction,
+                    schedule_type="once",
+                    interval_minutes=60,
+                    timezone="UTC",
+                    run_at=target_at,
+                    disable_after_run=True,
+                    next_run_at=target_at,
+                )
+                session.add(routine)
+                await session.flush()
+                result_data = {
+                    "scheduled": True,
+                    "routine_id": routine.id,
+                    "name": routine.name,
+                    "run_at": target_at.isoformat(),
+                }
+                status_val = ToolExecutionStatus.SUCCEEDED.value
+
+        session.add(
+            ToolExecution(
+                project_id=run.project_id,
+                run_id=run.id,
+                agent_id=agent.id,
+                tool_name="routines",
+                action_name=action_name,
+                idempotency_key=idempotency_key,
+                risk_level=RiskLevel.LOW.value if action_name == "list" else RiskLevel.MEDIUM.value,
+                status=status_val,
+                redacted_args_json=redacted_args if isinstance(redacted_args, dict) else {},
+                result_json=result_data,
+            )
+        )
+        await session.flush()
+        return (
+            f'<untrusted_external_data source="routines.{action_name}">'
+            f"{json.dumps(result_data, ensure_ascii=False)}"
+            "</untrusted_external_data>"
+        )
+
     async def _handle_conversation_memory_tool_call(
         self,
         session: AsyncSession,
@@ -2085,6 +2284,44 @@ class AgentRuntime:
                 )
                 continue
 
+            if tc_name in ("skills.list", "skills.load"):
+                _, _, skill_action = tc_name.partition(".")
+                skill_out = await self._handle_skills_tool_call(
+                    session,
+                    run=run,
+                    agent=agent,
+                    tool_call_id=tc_id,
+                    action_name=skill_action,
+                    arguments=tc_args,
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": skill_out,
+                    }
+                )
+                continue
+
+            if tc_name in ("routines.list", "routines.schedule_once"):
+                _, _, r_action = tc_name.partition(".")
+                r_out = await self._handle_routines_tool_call(
+                    session,
+                    run=run,
+                    agent=agent,
+                    tool_call_id=tc_id,
+                    action_name=r_action,
+                    arguments=tc_args,
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": r_out,
+                    }
+                )
+                continue
+
             if tc_name == "conversation.search_messages":
                 search_out = await self._handle_conversation_search_tool_call(
                     session,
@@ -2264,23 +2501,23 @@ class AgentRuntime:
         await self._emit_event(session, run, "run_started", {"agent_slug": agent.slug})
         await session.commit()
 
-        # Si el agente usa un proveedor `opencode_cli` (sesión persistente nativa),
+        # Si el agente usa un proveedor CLI persistente (`opencode_cli` o `gemini_acp`),
         # delegar el turno completo al runtime CLI con streaming hacia DeltaBuffer.
         if self._model_gateway_override is None and agent.provider_connection_id:
             prov_conn = await session.get(ProviderConnection, agent.provider_connection_id)
             if (
                 prov_conn is not None
                 and prov_conn.is_enabled
-                and prov_conn.provider_type == "opencode_cli"
+                and prov_conn.provider_type in CLI_PROVIDER_TYPES
             ):
                 cli_api_key: str | None = None
                 if prov_conn.credential_id:
                     cred = await session.get(SecretCredential, prov_conn.credential_id)
                     if cred is not None:
                         cli_api_key = self._vault.decrypt(cred.encrypted_value)
-                from app.runtime.cli_session_runner import execute_opencode_cli_run
+                from app.runtime.cli_session_runner import execute_cli_provider_run
 
-                return await execute_opencode_cli_run(
+                return await execute_cli_provider_run(
                     session,
                     run=run,
                     agent=agent,
@@ -2289,6 +2526,7 @@ class AgentRuntime:
                     settings=self._settings,
                     realtime_bus=self._realtime_bus,
                     cli_adapter=self._opencode_cli_adapter,
+                    gemini_adapter=self._gemini_acp_adapter,
                     emit_event=self._emit_event,
                     next_sequence_fn=self._next_conversation_sequence,
                     notify_parent_fn=self._notify_parent_if_delegated,
@@ -2385,6 +2623,20 @@ class AgentRuntime:
                     invite_spec = self._tool_gateway.get_openai_tool("conversation.invite_agent")
                     if invite_spec is not None:
                         all_allowed_tools.append(invite_spec)
+
+        has_linked_skills = (
+            await session.execute(
+                select(AgentSkillLink.id)
+                .join(SkillPack, AgentSkillLink.skill_id == SkillPack.id)
+                .where(AgentSkillLink.agent_id == agent.id, SkillPack.is_enabled.is_(True))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if has_linked_skills is not None:
+            _append_if_missing("skills.list")
+            _append_if_missing("skills.load")
+        _append_if_missing("routines.list")
+        _append_if_missing("routines.schedule_once")
 
         tool_surface = prepare_tool_surface(
             all_allowed_tools,

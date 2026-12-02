@@ -29,6 +29,7 @@ import { useDialog } from "@/components/ThemedDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { CreateBotModal } from "@/components/workspace/CreateBotModal";
 import { CreateConversationModal } from "@/components/workspace/CreateConversationModal";
+import { EditBotAppearanceModal } from "@/components/workspace/EditBotAppearanceModal";
 import { EditorialChatThread } from "@/components/workspace/EditorialChatThread";
 import {
   InspectorTabId,
@@ -54,12 +55,16 @@ import {
   AgentProfile,
   API_URL,
   apiFetch,
+  apiUploadFile,
   ApprovalItem,
   BoardNoteItem,
   ChatMessage,
   Conversation,
+  ConversationCompactResult,
+  ConversationContextStatus,
   ConversationMemoryItem,
   GlobalSearchResult,
+  MessageAttachment,
   PostMessageResult,
   Project,
   ProjectMetrics,
@@ -87,6 +92,7 @@ const VALID_INSPECTOR_TABS: ReadonlySet<string> = new Set([
   "board",
   "memory",
   "activity",
+  "files",
   "routines",
   "voice",
 ]);
@@ -115,6 +121,10 @@ export default function WorkspacePage() {
   const [metrics, setMetrics] = useState<ProjectMetrics | null>(null);
 
   const [draftMsg, setDraftMsg] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<MessageAttachment[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [contextStatus, setContextStatus] = useState<ConversationContextStatus | null>(null);
+  const [compactingContext, setCompactingContext] = useState(false);
   const [routingHint, setRoutingHint] = useState<string | null>(null);
   const [agentPresets, setAgentPresets] = useState<AgentPresetItem[]>([]);
   const [providers, setProviders] = useState<ProviderItem[]>([]);
@@ -328,6 +338,43 @@ export default function WorkspacePage() {
     }
   }, []);
 
+  const loadContextStatus = useCallback(async (projectId: string, convId: string) => {
+    try {
+      const st = await apiFetch<ConversationContextStatus>(
+        `/api/v1/projects/${projectId}/conversations/${convId}/context-status`
+      );
+      setContextStatus(st);
+    } catch {
+      setContextStatus(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeProject || !activeConv) {
+      setContextStatus(null);
+      return;
+    }
+    void loadContextStatus(activeProject.id, activeConv.id);
+  }, [activeProject, activeConv, messages.length, loadContextStatus]);
+
+  async function handleCompactContext() {
+    if (!activeProject || !activeConv) return;
+    setCompactingContext(true);
+    setError(null);
+    try {
+      await apiFetch<ConversationCompactResult>(
+        `/api/v1/projects/${activeProject.id}/conversations/${activeConv.id}/compact`,
+        { method: "POST" }
+      );
+      await loadProjectData(activeProject.id);
+      await loadContextStatus(activeProject.id, activeConv.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo compactar el contexto");
+    } finally {
+      setCompactingContext(false);
+    }
+  }
+
   const refreshAgentsAndActivity = useCallback(async (projectId: string) => {
     try {
       const [agentList, actList, met] = await Promise.all([
@@ -399,9 +446,20 @@ export default function WorkspacePage() {
 
   const triggerWebNotification = useCallback(
     (title: string, body: string) => {
+      if (typeof window === "undefined") return;
+      const tauri = (
+        window as unknown as {
+          __TAURI_INTERNALS__?: {
+            invoke?: (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      if (tauri?.invoke) {
+        void tauri.invoke("send_native_notification", { title, body }).catch(() => {});
+        return;
+      }
       if (
         !webNotificationsEnabled ||
-        typeof window === "undefined" ||
         !("Notification" in window) ||
         Notification.permission !== "granted"
       ) {
@@ -918,11 +976,36 @@ export default function WorkspacePage() {
     }
   }
 
+  async function handleUploadFiles(files: FileList | File[]) {
+    if (!activeProject || !activeConv) return;
+    setUploadingAttachment(true);
+    setError(null);
+    try {
+      const uploaded: MessageAttachment[] = [];
+      for (const f of Array.from(files)) {
+        const item = await apiUploadFile(activeProject.id, f, activeConv.id);
+        uploaded.push({
+          path: item.path,
+          name: item.name,
+          size_bytes: item.size_bytes,
+          mime_type: f.type || "",
+        });
+      }
+      setPendingAttachments((prev) => [...prev, ...uploaded]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo subir el archivo");
+    } finally {
+      setUploadingAttachment(false);
+    }
+  }
+
   async function handleSendMessage(e: FormEvent) {
     e.preventDefault();
-    if (!activeProject || !activeConv || !draftMsg.trim()) return;
+    if (!activeProject || !activeConv) return;
+    if (!draftMsg.trim() && pendingAttachments.length === 0) return;
     setError(null);
-    const content = draftMsg.trim();
+    const content = draftMsg.trim() || "Revisá los archivos adjuntos.";
+    const attachmentsSnapshot = [...pendingAttachments];
     const replyTarget = replyToMsg;
     const tempId = `optimistic-${crypto.randomUUID()}`;
     const optimisticMsg: ChatMessage = {
@@ -933,9 +1016,11 @@ export default function WorkspacePage() {
       sender_id: null,
       message_type: "chat",
       content,
+      metadata_json: attachmentsSnapshot.length ? { attachments: attachmentsSnapshot } : {},
       created_at: new Date().toISOString(),
     };
     setDraftMsg("");
+    setPendingAttachments([]);
     setReplyToMsg(null);
     setMessages((prev) => [...prev, optimisticMsg]);
     try {
@@ -947,6 +1032,7 @@ export default function WorkspacePage() {
           body: JSON.stringify({
             content,
             reply_to_message_id: replyTarget?.id ?? null,
+            attachments: attachmentsSnapshot,
           }),
         }
       );
@@ -1217,26 +1303,10 @@ export default function WorkspacePage() {
     }
   }
 
+  const [editingBot, setEditingBot] = useState<AgentProfile | null>(null);
+
   async function handleRenameAgent(agent: AgentProfile) {
-    if (!activeProject) return;
-    const raw = await prompt({
-      title: "Renombrar agente",
-      message: `Ingresá el nuevo nombre para @${agent.slug}:`,
-      defaultValue: agent.name,
-      confirmLabel: "Guardar",
-    });
-    const nextName = raw?.trim();
-    if (!nextName || nextName === agent.name) return;
-    setError(null);
-    try {
-      await apiFetch(`/api/v1/projects/${activeProject.id}/agents/${agent.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ name: nextName }),
-      });
-      await loadProjectData(activeProject.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "No se pudo renombrar el agente");
-    }
+    setEditingBot(agent);
   }
 
   function handleReplyToMessage(msg: ChatMessage) {
@@ -1498,6 +1568,7 @@ export default function WorkspacePage() {
                     slug={directSingleBot.slug}
                     name={directSingleBot.name}
                     color={directSingleBot.avatar_color}
+                    shape={directSingleBot.avatar_shape}
                     status={directSingleBot.observable_status}
                     showStatus
                     size="sm"
@@ -1983,6 +2054,7 @@ export default function WorkspacePage() {
                                       slug={a.slug}
                                       name={a.name}
                                       color={a.avatar_color}
+                                      shape={a.avatar_shape}
                                       size="xs"
                                     />
                                     <span>
@@ -2080,6 +2152,15 @@ export default function WorkspacePage() {
                   setDraftMsg((prev) => `${prev}${prev ? " " : ""}${token} `);
                   chatInputRef.current?.focus();
                 }}
+                contextStatus={contextStatus}
+                compactingContext={compactingContext}
+                onCompactContext={() => void handleCompactContext()}
+                attachments={pendingAttachments}
+                uploadingAttachment={uploadingAttachment}
+                onUploadFiles={(files) => void handleUploadFiles(files)}
+                onRemoveAttachment={(path) =>
+                  setPendingAttachments((prev) => prev.filter((a) => a.path !== path))
+                }
               />
             </main>
 
@@ -2143,6 +2224,15 @@ export default function WorkspacePage() {
         existingAgentCount={agents.length}
         onClose={() => setShowCreateBotModal(false)}
         onCreated={handleBotCreated}
+        onError={setError}
+      />
+      <EditBotAppearanceModal
+        agent={editingBot}
+        projectId={activeProjectId}
+        onClose={() => setEditingBot(null)}
+        onSaved={async () => {
+          if (activeProjectId) await loadProjectData(activeProjectId);
+        }}
         onError={setError}
       />
       <CreateConversationModal

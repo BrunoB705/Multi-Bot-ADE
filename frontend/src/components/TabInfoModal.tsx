@@ -9,6 +9,8 @@ export type WorkspaceTabId =
   | "board"
   | "memory"
   | "activity"
+  | "files"
+  | "browser"
   | "voice"
   | "routines"
   | "settings";
@@ -65,6 +67,24 @@ export const TAB_INFO_MAP: Record<WorkspaceTabId, TabInfoContent> = {
     bullets: [
       "Visualizá métricas agregadas: corridas completadas, fallidas, delegadas, tokens y duración promedio.",
       "Inspeccioná la traza de cada ejecución, sus tool calls y cancelá corridas en curso si es necesario.",
+    ],
+  },
+  files: {
+    title: "Archivos y Reportes",
+    summary:
+      "Visor de archivos y reportes generados por los agentes en el sandbox (especialmente desde rutinas o comandos).",
+    bullets: [
+      "Previsualizá reportes .md renderizados, páginas .html en iframe aislado o su código fuente.",
+      "Descargá cualquier archivo generado o eliminá reportes antiguos directamente desde el panel.",
+    ],
+  },
+  browser: {
+    title: "Browser en Vivo",
+    summary:
+      "Inspección en vivo de la sesión Playwright MCP usada por tus agentes (captura de pantalla, URL activa y snapshot).",
+    bullets: [
+      "Activá Auto (4s) para seguir la navegación mientras un bot opera la web.",
+      "Usá Reiniciar para cerrar y destrabar la sesión del navegador si quedó bloqueada.",
     ],
   },
   voice: {
