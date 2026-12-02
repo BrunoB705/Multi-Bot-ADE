@@ -4,12 +4,12 @@ import json
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.enums import JobStatus, RunStatus
 from app.infrastructure.db.base import utcnow
-from app.infrastructure.db.models import AgentRun, ExecutionEvent, JobQueueItem
+from app.infrastructure.db.models import AgentProfile, AgentRun, ExecutionEvent, JobQueueItem
 from app.infrastructure.realtime.bus import get_realtime_bus
 
 
@@ -33,38 +33,26 @@ async def has_pending_compaction_job(
 ) -> bool:
     """Evita duplicar jobs de compactación en background para la misma conversación."""
     rows = (
-        await session.execute(
-            select(JobQueueItem.payload_json).where(
-                JobQueueItem.job_type == "compact_conversation",
-                JobQueueItem.status.in_((JobStatus.PENDING.value, JobStatus.RUNNING.value)),
+        (
+            await session.execute(
+                select(JobQueueItem.payload_json).where(
+                    JobQueueItem.job_type == "compact_conversation",
+                    JobQueueItem.status.in_((JobStatus.PENDING.value, JobStatus.RUNNING.value)),
+                )
             )
         )
-    ).scalars().all()
-    return any(
-        isinstance(p, dict) and p.get("conversation_id") == conversation_id for p in rows
+        .scalars()
+        .all()
     )
+    return any(isinstance(p, dict) and p.get("conversation_id") == conversation_id for p in rows)
 
 
-async def enqueue_job(
+async def notify_jobs_wakeup(
     session: AsyncSession,
-    *,
-    job_type: str,
-    payload: dict[str, Any],
-    max_attempts: int = 3,
-    delay_seconds: int = 0,
-) -> JobQueueItem:
-    """Encola un trabajo dentro de la transacción activa y notifica al worker al instante."""
-    job = JobQueueItem(
-        job_type=job_type,
-        payload_json=payload,
-        status=JobStatus.PENDING.value,
-        max_attempts=max_attempts,
-        run_after=utcnow() + timedelta(seconds=delay_seconds),
-    )
-    session.add(job)
-    await session.flush()
-
-    notify_payload = {"job_id": job.id, "job_type": job_type}
+    payload: dict[str, Any] | None = None,
+) -> None:
+    """Despierta al worker (PG NOTIFY o pub/sub local) cuando hay trabajo listo."""
+    notify_payload = payload or {"event": "wakeup"}
     if _is_postgres(session):
         await session.execute(
             text("SELECT pg_notify('ade_jobs', :payload)"),
@@ -74,6 +62,42 @@ async def enqueue_job(
         db_url = _session_db_url(session)
         if db_url:
             get_realtime_bus(db_url)._publish_local("ade_jobs", notify_payload)
+
+
+async def enqueue_job(
+    session: AsyncSession,
+    *,
+    job_type: str,
+    payload: dict[str, Any],
+    max_attempts: int = 3,
+    delay_seconds: int = 0,
+    agent_id: str | None = None,
+    priority: int = 100,
+) -> JobQueueItem:
+    """Encola un trabajo dentro de la transacción activa y notifica al worker al instante."""
+    resolved_agent_id = agent_id
+    if (
+        resolved_agent_id is None
+        and job_type in ("execute_run", "resume_run")
+        and payload.get("run_id")
+    ):
+        run = await session.get(AgentRun, str(payload["run_id"]))
+        if run is not None:
+            resolved_agent_id = run.agent_id
+
+    job = JobQueueItem(
+        job_type=job_type,
+        agent_id=resolved_agent_id,
+        priority=priority,
+        payload_json=payload,
+        status=JobStatus.PENDING.value,
+        max_attempts=max_attempts,
+        run_after=utcnow() + timedelta(seconds=delay_seconds),
+    )
+    session.add(job)
+    await session.flush()
+
+    await notify_jobs_wakeup(session, {"job_id": job.id, "job_type": job_type})
     return job
 
 
@@ -83,15 +107,24 @@ async def claim_next_job(
     worker_id: str,
     lease_seconds: int = 45,
 ) -> JobQueueItem | None:
-    """Reclama atómicamente el siguiente trabajo pendiente (SKIP LOCKED en PostgreSQL)."""
+    """Reclama atómicamente el siguiente job pendiente respetando prioridad y pausa por agente."""
     now = utcnow()
+    paused_agents_subq = select(AgentProfile.id).where(AgentProfile.queue_paused.is_(True))
     stmt = (
         select(JobQueueItem)
         .where(
             JobQueueItem.status == JobStatus.PENDING.value,
             JobQueueItem.run_after <= now,
+            or_(
+                JobQueueItem.agent_id.is_(None),
+                JobQueueItem.agent_id.notin_(paused_agents_subq),
+            ),
         )
-        .order_by(JobQueueItem.run_after.asc(), JobQueueItem.id.asc())
+        .order_by(
+            JobQueueItem.priority.asc(),
+            JobQueueItem.run_after.asc(),
+            JobQueueItem.id.asc(),
+        )
         .limit(1)
     )
     if _is_postgres(session):
@@ -141,7 +174,7 @@ async def fail_job(session: AsyncSession, job_id: str, error_message: str) -> Jo
     job.last_error = error_message[:2000]
     job.locked_until = None
     if job.attempts < job.max_attempts:
-        backoff_seconds = 2 ** job.attempts
+        backoff_seconds = 2**job.attempts
         job.status = JobStatus.PENDING.value
         job.run_after = utcnow() + timedelta(seconds=backoff_seconds)
         await session.commit()

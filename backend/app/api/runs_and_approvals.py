@@ -15,18 +15,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user, get_db_session
 from app.api.projects import get_owned_project
 from app.core.security import generate_uuidv7
-from app.domain.enums import ApprovalStatus, PermissionPolicy, RunStatus, RunTriggerType
+from app.domain.enums import (
+    GEMINI_ACP_PROVIDER_TYPE,
+    ApprovalStatus,
+    JobStatus,
+    PermissionPolicy,
+    RunStatus,
+    RunTriggerType,
+)
 from app.infrastructure.db.base import utcnow
 from app.infrastructure.db.models import (
     AgentProfile,
     AgentRun,
     Approval,
     ExecutionEvent,
+    JobQueueItem,
     ToolExecution,
     ToolPermission,
     User,
 )
-from app.infrastructure.queue.postgres_queue import enqueue_job
+from app.infrastructure.queue.postgres_queue import enqueue_job, notify_jobs_wakeup
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["runs-approvals"])
 
@@ -383,9 +391,7 @@ async def decide_approval(
         if utcnow() >= expires_at:
             appr.status = ApprovalStatus.EXPIRED.value
             await session.commit()
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail="La aprobación expiró"
-            )
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="La aprobación expiró")
     if payload.expected_args_sha256 and payload.expected_args_sha256 != appr.args_sha256:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -437,6 +443,17 @@ async def decide_approval(
                 )
             )
             await enqueue_job(session, job_type="execute_run", payload={"run_id": child_run.id})
+    elif appr.tool_name == GEMINI_ACP_PROVIDER_TYPE:
+        # Aprobación inline: el proceso Gemini CLI sigue vivo esperando la decisión
+        # (polling en cli_session_runner). No se re-encola el run.
+        session.add(
+            ExecutionEvent(
+                project_id=project_id,
+                run_id=appr.run_id,
+                event_type="approval_decided",
+                payload_json={"approval_id": appr.id, "decision": appr.status, "inline": True},
+            )
+        )
     elif run and run.status == RunStatus.AWAITING_APPROVAL.value:
         run.status = RunStatus.QUEUED.value
         session.add(
@@ -532,9 +549,9 @@ async def stream_project_events(
                 continue
 
             ev_type = str(notification.get("event_type", ""))
-            if ev_type == "message_delta":
+            if ev_type in ("message_delta", "agent_queue_updated"):
                 data = json.dumps(notification, ensure_ascii=False)
-                yield f"event: message_delta\ndata: {data}\n\n"
+                yield f"event: {ev_type}\ndata: {data}\n\n"
                 continue
 
             # Para eventos persistidos (o cualquier otro aviso), leemos el batch desde `cursor`
@@ -552,3 +569,262 @@ async def stream_project_events(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+class AgentQueueItemOut(BaseModel):
+    run_id: str
+    job_id: str | None
+    conversation_id: str | None
+    trigger_type: str
+    status: str
+    priority: int
+    preview: str
+    created_at: datetime
+
+
+class AgentQueueOut(BaseModel):
+    agent_id: str
+    paused: bool
+    running_run: RunOut | None
+    queued_items: list[AgentQueueItemOut]
+
+
+class AgentQueueReorderRequest(BaseModel):
+    run_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+async def _notify_queue_updated(
+    request: Request, session: AsyncSession, project_id: str, agent_id: str
+) -> None:
+    bus = getattr(request.app.state, "realtime_bus", None)
+    if bus is not None:
+        await bus.notify_in_session(
+            session,
+            channel="ade_events",
+            payload={
+                "project_id": project_id,
+                "event_type": "agent_queue_updated",
+                "agent_id": agent_id,
+            },
+        )
+
+
+def _run_preview(run: AgentRun) -> str:
+    inp = run.input_json or {}
+    for key in ("instruction", "handoff_instruction", "routine_name", "routing_reason"):
+        val = inp.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:120]
+    return run.trigger_type
+
+
+async def _build_agent_queue_out(
+    session: AsyncSession, *, project_id: str, agent: AgentProfile
+) -> AgentQueueOut:
+    running = (
+        await session.execute(
+            select(AgentRun)
+            .where(
+                AgentRun.project_id == project_id,
+                AgentRun.agent_id == agent.id,
+                AgentRun.status == RunStatus.RUNNING.value,
+            )
+            .order_by(AgentRun.started_at.desc(), AgentRun.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    queued_runs = (
+        (
+            await session.execute(
+                select(AgentRun)
+                .where(
+                    AgentRun.project_id == project_id,
+                    AgentRun.agent_id == agent.id,
+                    AgentRun.status == RunStatus.QUEUED.value,
+                )
+                .order_by(AgentRun.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    pending_jobs = (
+        (
+            await session.execute(
+                select(JobQueueItem)
+                .where(
+                    JobQueueItem.agent_id == agent.id,
+                    JobQueueItem.status == JobStatus.PENDING.value,
+                )
+                .order_by(JobQueueItem.priority.asc(), JobQueueItem.run_after.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    job_by_run: dict[str, JobQueueItem] = {}
+    for job in pending_jobs:
+        rid = str((job.payload_json or {}).get("run_id") or "")
+        if rid and rid not in job_by_run:
+            job_by_run[rid] = job
+
+    items = [
+        AgentQueueItemOut(
+            run_id=r.id,
+            job_id=job_by_run[r.id].id if r.id in job_by_run else None,
+            conversation_id=r.conversation_id,
+            trigger_type=r.trigger_type,
+            status=r.status,
+            priority=job_by_run[r.id].priority if r.id in job_by_run else 100,
+            preview=_run_preview(r),
+            created_at=r.created_at,
+        )
+        for r in queued_runs
+    ]
+    items.sort(key=lambda item: (item.priority, item.created_at))
+    return AgentQueueOut(
+        agent_id=agent.id,
+        paused=bool(agent.queue_paused),
+        running_run=RunOut.model_validate(running, from_attributes=True) if running else None,
+        queued_items=items,
+    )
+
+
+async def _get_project_agent(
+    session: AsyncSession, *, project_id: str, agent_id: str
+) -> AgentProfile:
+    agent = await session.get(AgentProfile, agent_id)
+    if agent is None or agent.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agente no encontrado")
+    return agent
+
+
+@router.get("/agents/{agent_id}/queue", response_model=AgentQueueOut)
+async def get_agent_queue(
+    project_id: str,
+    agent_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> AgentQueueOut:
+    await get_owned_project(project_id, current_user, session)
+    agent = await _get_project_agent(session, project_id=project_id, agent_id=agent_id)
+    return await _build_agent_queue_out(session, project_id=project_id, agent=agent)
+
+
+@router.post("/agents/{agent_id}/queue/pause", response_model=AgentQueueOut)
+async def pause_agent_queue(
+    project_id: str,
+    agent_id: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> AgentQueueOut:
+    await get_owned_project(project_id, current_user, session)
+    agent = await _get_project_agent(session, project_id=project_id, agent_id=agent_id)
+    agent.queue_paused = True
+    await _notify_queue_updated(request, session, project_id, agent_id)
+    await session.commit()
+    return await _build_agent_queue_out(session, project_id=project_id, agent=agent)
+
+
+@router.post("/agents/{agent_id}/queue/resume", response_model=AgentQueueOut)
+async def resume_agent_queue(
+    project_id: str,
+    agent_id: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> AgentQueueOut:
+    await get_owned_project(project_id, current_user, session)
+    agent = await _get_project_agent(session, project_id=project_id, agent_id=agent_id)
+    agent.queue_paused = False
+    await notify_jobs_wakeup(session, {"event": "agent_queue_resumed", "agent_id": agent_id})
+    await _notify_queue_updated(request, session, project_id, agent_id)
+    await session.commit()
+    return await _build_agent_queue_out(session, project_id=project_id, agent=agent)
+
+
+@router.patch("/agents/{agent_id}/queue/reorder", response_model=AgentQueueOut)
+async def reorder_agent_queue(
+    project_id: str,
+    agent_id: str,
+    payload: AgentQueueReorderRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> AgentQueueOut:
+    await get_owned_project(project_id, current_user, session)
+    agent = await _get_project_agent(session, project_id=project_id, agent_id=agent_id)
+    pending_jobs = (
+        (
+            await session.execute(
+                select(JobQueueItem).where(
+                    JobQueueItem.agent_id == agent_id,
+                    JobQueueItem.status == JobStatus.PENDING.value,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    order_map = {rid: idx * 10 for idx, rid in enumerate(payload.run_ids, start=1)}
+    base_tail = (len(payload.run_ids) + 1) * 10
+    for job in pending_jobs:
+        rid = str((job.payload_json or {}).get("run_id") or "")
+        job.priority = order_map.get(rid, base_tail)
+    await _notify_queue_updated(request, session, project_id, agent_id)
+    await session.commit()
+    return await _build_agent_queue_out(session, project_id=project_id, agent=agent)
+
+
+@router.delete("/agents/{agent_id}/queue/{run_id}", response_model=AgentQueueOut)
+async def cancel_queued_run_item(
+    project_id: str,
+    agent_id: str,
+    run_id: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> AgentQueueOut:
+    await get_owned_project(project_id, current_user, session)
+    agent = await _get_project_agent(session, project_id=project_id, agent_id=agent_id)
+    run = await session.get(AgentRun, run_id)
+    if run is None or run.project_id != project_id or run.agent_id != agent_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Turno encolado no encontrado"
+        )
+    if run.status != RunStatus.QUEUED.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Solo se pueden cancelar turnos que siguen en cola",
+        )
+    run.status = RunStatus.CANCELLED.value
+    run.finished_at = utcnow()
+    pending_jobs = (
+        (
+            await session.execute(
+                select(JobQueueItem).where(
+                    JobQueueItem.agent_id == agent_id,
+                    JobQueueItem.status == JobStatus.PENDING.value,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for job in pending_jobs:
+        if str((job.payload_json or {}).get("run_id") or "") == run_id:
+            job.status = JobStatus.COMPLETED.value
+            job.last_error = "Cancelado desde control de cola"
+    session.add(
+        ExecutionEvent(
+            project_id=project_id,
+            run_id=run.id,
+            event_type="run_cancelled",
+            payload_json={"reason": "queue_item_cancelled"},
+        )
+    )
+    await _notify_queue_updated(request, session, project_id, agent_id)
+    await session.commit()
+    return await _build_agent_queue_out(session, project_id=project_id, agent=agent)

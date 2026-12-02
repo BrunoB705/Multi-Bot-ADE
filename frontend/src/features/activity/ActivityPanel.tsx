@@ -3,15 +3,18 @@
 import { Filter, RotateCcw, Search, StopCircle } from "lucide-react";
 import { useMemo, useState } from "react";
 import { BotAvatar } from "@/components/BotAvatar";
+import { AgentQueuePanel } from "@/features/activity/AgentQueuePanel";
 import { getAgentColor } from "@/lib/agentColors";
 import { ActivityRunSummary, AgentProfile, ProjectMetrics } from "@/lib/api";
 
 interface ActivityPanelProps {
+  projectId?: string;
   metrics: ProjectMetrics | null;
   activity: ActivityRunSummary[];
   agents: AgentProfile[];
   compact?: boolean;
   onCancelRun: (runId: string) => Promise<void>;
+  onQueueChanged?: () => void;
 }
 
 type DateRangeFilter = "all" | "1h" | "24h" | "7d" | "30d";
@@ -50,11 +53,13 @@ function matchesDateRange(createdAt: string, range: DateRangeFilter, fromDate: s
 }
 
 export function ActivityPanel({
+  projectId,
   metrics,
   activity,
   agents,
   compact = false,
   onCancelRun,
+  onQueueChanged,
 }: ActivityPanelProps) {
   const [agentFilter, setAgentFilter] = useState<string>("all");
   const [toolFilter, setToolFilter] = useState<string>("all");
@@ -194,6 +199,14 @@ export function ActivityPanel({
             </div>
           ))}
         </div>
+      )}
+
+      {projectId && (
+        <AgentQueuePanel
+          projectId={projectId}
+          agents={agents}
+          onQueueChanged={onQueueChanged}
+        />
       )}
 
       {/* Barra de filtros */}
@@ -336,6 +349,7 @@ export function ActivityPanel({
                       slug={ag?.slug || r.agent_id}
                       name={ag?.name}
                       color={ag?.avatar_color}
+                      shape={ag?.avatar_shape}
                       size="xs"
                     />
                     <span className={`font-mono font-semibold ${agColor.text}`}>

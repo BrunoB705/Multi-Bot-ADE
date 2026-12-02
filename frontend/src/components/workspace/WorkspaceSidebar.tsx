@@ -362,14 +362,27 @@ export function WorkspaceSidebar({
                           slug={a.slug}
                           name={a.name}
                           color={a.avatar_color}
+                          shape={a.avatar_shape}
                           status={a.observable_status}
                           showStatus
                           size="md"
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="text-[13px] font-medium text-foreground truncate leading-tight">
-                            {a.name}
-                          </p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-[13px] font-medium text-foreground truncate leading-tight">
+                              {a.name}
+                            </p>
+                            {a.queue_paused && (
+                              <span className="rounded bg-amber-500/20 px-1 py-0.25 text-[9px] font-semibold text-amber-600 dark:text-amber-300 shrink-0">
+                                Pausado
+                              </span>
+                            )}
+                            {(a.queued_count ?? 0) > 0 && (
+                              <span className="rounded bg-accent/15 px-1 py-0.25 font-mono text-[9px] font-semibold text-accent shrink-0">
+                                +{a.queued_count}
+                              </span>
+                            )}
+                          </div>
                           <p
                             className={`text-[11px] truncate leading-tight mt-0.5 ${
                               activeStatusText ? "text-emerald-600 dark:text-emerald-400" : "text-muted"
@@ -471,6 +484,7 @@ export function WorkspaceSidebar({
                             slug={singleBot.slug}
                             name={singleBot.name}
                             color={singleBot.avatar_color}
+                            shape={singleBot.avatar_shape}
                             size="xs"
                           />
                         ) : (
