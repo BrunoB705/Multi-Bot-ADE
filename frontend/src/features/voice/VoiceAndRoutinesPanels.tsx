@@ -1,6 +1,6 @@
 "use client";
 
-import { Clock, Mic, Pause, Pencil, Phone, PhoneOff, Play, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Clock, Globe, Mic, Pause, Pencil, Phone, PhoneOff, Play, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { BotAvatar } from "@/components/BotAvatar";
 import { useDialog } from "@/components/ThemedDialog";
@@ -9,6 +9,7 @@ import {
   AgentProfile,
   apiFetch,
   Conversation,
+  GlobalRoutineItem,
   RoutineItem,
   VoiceSessionItem,
 } from "@/lib/api";
@@ -227,22 +228,49 @@ export function RoutinesPanel({
 }: RoutinesPanelProps) {
   const { confirm } = useDialog();
   const [routines, setRoutines] = useState<RoutineItem[]>([]);
+  const [globalRoutines, setGlobalRoutines] = useState<GlobalRoutineItem[]>([]);
+  const [globalAgentByRoutineId, setGlobalAgentByRoutineId] = useState<Record<string, string>>({});
+  const [globalSectionOpen, setGlobalSectionOpen] = useState(true);
+  const [expandedGlobalIds, setExpandedGlobalIds] = useState<Record<string, boolean>>({});
+  const [editingGlobalId, setEditingGlobalId] = useState<string | null>(null);
+  const [editGlobalName, setEditGlobalName] = useState("");
+  const [editGlobalInterval, setEditGlobalInterval] = useState(60);
+  const [editGlobalInstruction, setEditGlobalInstruction] = useState("");
+  const [savingGlobalEdit, setSavingGlobalEdit] = useState(false);
+  const [isGlobalCreate, setIsGlobalCreate] = useState(false);
   const [name, setName] = useState("");
   const [agentId, setAgentId] = useState("");
+  const [scheduleType, setScheduleType] = useState<"interval" | "cron" | "once">("interval");
   const [intervalMinutes, setIntervalMinutes] = useState(60);
+  const [cronExpression, setCronExpression] = useState("0 9 * * 1-5");
+  const [timezone, setTimezone] = useState(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch {
+      return "UTC";
+    }
+  });
+  const [runAtLocal, setRunAtLocal] = useState("");
+  const [cronPreviewRuns, setCronPreviewRuns] = useState<string[]>([]);
+  const [cronPreviewErr, setCronPreviewErr] = useState<string | null>(null);
   const [instruction, setInstruction] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editIntervalMinutes, setEditIntervalMinutes] = useState(60);
   const [editInstruction, setEditInstruction] = useState("");
+  const [editSaveAsGlobal, setEditSaveAsGlobal] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const agentsById = Object.fromEntries(agents.map((a) => [a.id, a]));
 
   const loadRoutines = useCallback(async () => {
     try {
-      const list = await apiFetch<RoutineItem[]>(`/api/v1/projects/${projectId}/routines`);
+      const [list, globalList] = await Promise.all([
+        apiFetch<RoutineItem[]>(`/api/v1/projects/${projectId}/routines`),
+        apiFetch<GlobalRoutineItem[]>(`/api/v1/routines/global`),
+      ]);
       setRoutines(list);
+      setGlobalRoutines(globalList);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Error al cargar rutinas");
     }
@@ -252,26 +280,127 @@ export function RoutinesPanel({
     void loadRoutines();
   }, [loadRoutines]);
 
+  async function handlePreviewCron(expr = cronExpression, tz = timezone) {
+    setCronPreviewErr(null);
+    try {
+      const res = await apiFetch<{ next_runs: string[] }>(`/api/v1/routines/global/preview-cron`, {
+        method: "POST",
+        body: JSON.stringify({ cron_expression: expr, timezone: tz, count: 3 }),
+      });
+      setCronPreviewRuns(res.next_runs);
+    } catch (err) {
+      setCronPreviewRuns([]);
+      setCronPreviewErr(err instanceof Error ? err.message : "Cron inválido");
+    }
+  }
+
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
-    const targetAgent = agentId || agents[0]?.id;
-    if (!targetAgent || !name.trim() || !instruction.trim()) return;
+    if (!name.trim() || !instruction.trim()) return;
     onError(null);
+    const effectiveType = isGlobalCreate && scheduleType === "once" ? "interval" : scheduleType;
+    const parsedRunAt =
+      effectiveType === "once" && runAtLocal ? new Date(runAtLocal).toISOString() : null;
     try {
-      await apiFetch(`/api/v1/projects/${projectId}/routines`, {
-        method: "POST",
-        body: JSON.stringify({
-          agent_id: targetAgent,
-          name: name.trim(),
-          instruction: instruction.trim(),
-          interval_minutes: intervalMinutes,
-        }),
-      });
+      if (isGlobalCreate) {
+        await apiFetch(`/api/v1/routines/global`, {
+          method: "POST",
+          body: JSON.stringify({
+            name: name.trim(),
+            instruction: instruction.trim(),
+            schedule_type: effectiveType,
+            interval_minutes: intervalMinutes,
+            cron_expression: effectiveType === "cron" ? cronExpression.trim() : null,
+            timezone: timezone.trim() || "UTC",
+          }),
+        });
+      } else {
+        const targetAgent = agentId || agents[0]?.id;
+        if (!targetAgent) return;
+        await apiFetch(`/api/v1/projects/${projectId}/routines`, {
+          method: "POST",
+          body: JSON.stringify({
+            agent_id: targetAgent,
+            name: name.trim(),
+            instruction: instruction.trim(),
+            schedule_type: effectiveType,
+            interval_minutes: intervalMinutes,
+            cron_expression: effectiveType === "cron" ? cronExpression.trim() : null,
+            timezone: timezone.trim() || "UTC",
+            run_at: parsedRunAt,
+            disable_after_run: effectiveType === "once",
+          }),
+        });
+      }
       setName("");
       setInstruction("");
+      setCronPreviewRuns([]);
       await loadRoutines();
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo crear la rutina");
+    }
+  }
+
+  async function handleActivateGlobal(gr: GlobalRoutineItem) {
+    const targetAgent = globalAgentByRoutineId[gr.id] || agents[0]?.id;
+    if (!targetAgent) return;
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${projectId}/routines/from-global/${gr.id}`, {
+        method: "POST",
+        body: JSON.stringify({ agent_id: targetAgent, start_immediately: false }),
+      });
+      await loadRoutines();
+      await onRefresh();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo activar la rutina global");
+    }
+  }
+
+  function startEditGlobal(gr: GlobalRoutineItem) {
+    setEditingGlobalId(gr.id);
+    setEditGlobalName(gr.name);
+    setEditGlobalInterval(gr.interval_minutes);
+    setEditGlobalInstruction(gr.instruction);
+  }
+
+  async function handleSaveGlobalEdit(e: FormEvent, globalId: string) {
+    e.preventDefault();
+    if (!editGlobalName.trim() || !editGlobalInstruction.trim()) return;
+    setSavingGlobalEdit(true);
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/routines/global/${globalId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: editGlobalName.trim(),
+          instruction: editGlobalInstruction.trim(),
+          interval_minutes: editGlobalInterval,
+        }),
+      });
+      setEditingGlobalId(null);
+      await loadRoutines();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo actualizar la rutina global");
+    } finally {
+      setSavingGlobalEdit(false);
+    }
+  }
+
+  async function handleDeleteGlobal(gr: GlobalRoutineItem) {
+    const ok = await confirm({
+      title: "Eliminar rutina global",
+      message: `¿Eliminar la rutina global "${gr.name}"?`,
+      confirmLabel: "Eliminar",
+      destructive: true,
+    });
+    if (!ok) return;
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/routines/global/${gr.id}`, { method: "DELETE" });
+      await loadRoutines();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo eliminar la rutina global");
     }
   }
 
@@ -326,6 +455,7 @@ export function RoutinesPanel({
     setEditName(r.name);
     setEditIntervalMinutes(r.interval_minutes);
     setEditInstruction(r.instruction);
+    setEditSaveAsGlobal(false);
   }
 
   async function handleSaveEdit(e: FormEvent, routineId: string) {
@@ -342,6 +472,16 @@ export function RoutinesPanel({
           interval_minutes: editIntervalMinutes,
         }),
       });
+      if (editSaveAsGlobal) {
+        await apiFetch(`/api/v1/routines/global`, {
+          method: "POST",
+          body: JSON.stringify({
+            name: editName.trim(),
+            instruction: editInstruction.trim(),
+            interval_minutes: editIntervalMinutes,
+          }),
+        });
+      }
       setEditingId(null);
       await loadRoutines();
       await onRefresh();
@@ -376,9 +516,10 @@ export function RoutinesPanel({
           />
           <select
             aria-label="Agente asignado"
+            disabled={isGlobalCreate}
             value={agentId || agents[0]?.id || ""}
             onChange={(e) => setAgentId(e.target.value)}
-            className="rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground focus:border-accent"
+            className="rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground focus:border-accent disabled:opacity-45"
           >
             {agents.map((a) => (
               <option key={a.id} value={a.id}>
@@ -386,16 +527,102 @@ export function RoutinesPanel({
               </option>
             ))}
           </select>
-          <input
-            aria-label="Intervalo en minutos"
-            type="number"
-            min={1}
-            max={10080}
-            value={intervalMinutes}
-            onChange={(e) => setIntervalMinutes(Number(e.target.value))}
+          <select
+            aria-label="Tipo de programación"
+            value={isGlobalCreate && scheduleType === "once" ? "interval" : scheduleType}
+            onChange={(e) => setScheduleType(e.target.value as "interval" | "cron" | "once")}
             className="rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground focus:border-accent"
-          />
+          >
+            <option value="interval">Intervalo (cada N min)</option>
+            <option value="cron">Cron (expresión + zona)</option>
+            {!isGlobalCreate && <option value="once">Una sola vez (One-Shot)</option>}
+          </select>
         </div>
+        {scheduleType === "interval" && (
+          <div className="flex items-center gap-2">
+            <label htmlFor="routine-interval-min" className="text-[11px] text-muted shrink-0">
+              Cada (minutos):
+            </label>
+            <input
+              id="routine-interval-min"
+              aria-label="Intervalo en minutos"
+              type="number"
+              min={1}
+              max={10080}
+              value={intervalMinutes}
+              onChange={(e) => setIntervalMinutes(Number(e.target.value))}
+              className="w-32 rounded-xl border border-border-strong bg-input px-3 py-1.5 text-xs text-foreground focus:border-accent"
+            />
+          </div>
+        )}
+        {scheduleType === "cron" && (
+          <div className="space-y-2 rounded-xl border border-border-subtle bg-elevated p-3">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                aria-label="Expresión cron"
+                value={cronExpression}
+                onChange={(e) => setCronExpression(e.target.value)}
+                placeholder="0 9 * * 1-5"
+                className="rounded-xl border border-border-strong bg-input px-3 py-1.5 font-mono text-xs text-foreground focus:border-accent"
+              />
+              <input
+                aria-label="Zona horaria"
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                placeholder="America/Argentina/Buenos_Aires"
+                className="rounded-xl border border-border-strong bg-input px-3 py-1.5 text-xs text-foreground focus:border-accent"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-muted">Presets:</span>
+              {[
+                { label: "Diario 09:00", expr: "0 9 * * *" },
+                { label: "Lun–Vie 09:00", expr: "0 9 * * 1-5" },
+                { label: "Cada hora", expr: "0 * * * *" },
+              ].map((p) => (
+                <button
+                  key={p.expr}
+                  type="button"
+                  onClick={() => {
+                    setCronExpression(p.expr);
+                    void handlePreviewCron(p.expr, timezone);
+                  }}
+                  className="rounded-lg border border-border-strong bg-surface px-2 py-0.5 text-secondary hover:text-accent cursor-pointer"
+                >
+                  {p.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => void handlePreviewCron()}
+                className="rounded-lg border border-accent/40 bg-accent/10 px-2 py-0.5 font-medium text-accent hover:bg-accent/20 cursor-pointer ml-auto"
+              >
+                Previsualizar próximas 3
+              </button>
+            </div>
+            {cronPreviewErr && <p className="text-[11px] text-red-500">{cronPreviewErr}</p>}
+            {cronPreviewRuns.length > 0 && (
+              <p className="text-[11px] text-muted font-mono">
+                Próximas: {cronPreviewRuns.map((iso) => new Date(iso).toLocaleString()).join(" · ")}
+              </p>
+            )}
+          </div>
+        )}
+        {scheduleType === "once" && !isGlobalCreate && (
+          <div className="flex items-center gap-2">
+            <label htmlFor="routine-once-at" className="text-[11px] text-muted shrink-0">
+              Ejecutar una vez el:
+            </label>
+            <input
+              id="routine-once-at"
+              aria-label="Fecha y hora única"
+              type="datetime-local"
+              value={runAtLocal}
+              onChange={(e) => setRunAtLocal(e.target.value)}
+              className="rounded-xl border border-border-strong bg-input px-3 py-1.5 text-xs text-foreground focus:border-accent"
+            />
+          </div>
+        )}
         <textarea
           aria-label="Instrucción periódica"
           value={instruction}
@@ -404,14 +631,190 @@ export function RoutinesPanel({
           placeholder="Instrucción periódica que ejecutará el agente..."
           className="w-full min-h-[120px] resize-y rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
         />
+        <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
+          <input
+            type="checkbox"
+            checked={isGlobalCreate}
+            onChange={(e) => setIsGlobalCreate(e.target.checked)}
+          />
+          <Globe className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+          <span>Guardar como rutina global (independiente de proyecto y bot)</span>
+        </label>
         <button
           type="submit"
-          disabled={agents.length === 0}
+          disabled={!isGlobalCreate && agents.length === 0}
           className="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
         >
-          Programar rutina
+          {isGlobalCreate ? "Guardar rutina global" : "Programar rutina"}
         </button>
       </form>
+
+      {globalRoutines.length > 0 && (
+        <section className="space-y-2.5">
+          <button
+            type="button"
+            aria-expanded={globalSectionOpen}
+            onClick={() => setGlobalSectionOpen((prev) => !prev)}
+            className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-secondary hover:text-foreground transition-colors cursor-pointer"
+          >
+            {globalSectionOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+            )}
+            <Globe className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+            <span>Rutinas Globales ({globalRoutines.length})</span>
+          </button>
+
+          {globalSectionOpen &&
+            globalRoutines.map((gr) => {
+              const isExpanded = Boolean(expandedGlobalIds[gr.id]);
+              return (
+                <div
+                  key={gr.id}
+                  className="rounded-2xl border border-border-subtle bg-surface p-3.5 text-xs space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() =>
+                        setExpandedGlobalIds((prev) => ({ ...prev, [gr.id]: !prev[gr.id] }))
+                      }
+                      className="flex-1 min-w-0 flex items-start gap-1.5 text-left cursor-pointer"
+                    >
+                      {isExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5 text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                      )}
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-semibold text-foreground truncate">{gr.name}</p>
+                        <p className="text-muted">Cada {gr.interval_minutes} min · Global</p>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        aria-label={`Editar rutina global ${gr.name}`}
+                        title="Editar rutina global"
+                        onClick={() =>
+                          editingGlobalId === gr.id
+                            ? setEditingGlobalId(null)
+                            : startEditGlobal(gr)
+                        }
+                        className="rounded-lg p-1 text-muted hover:text-foreground hover:bg-elevated transition-colors cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Eliminar rutina global ${gr.name}`}
+                        title="Eliminar rutina global"
+                        onClick={() => void handleDeleteGlobal(gr)}
+                        className="rounded-lg p-1 text-muted hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {editingGlobalId === gr.id && (
+                    <form
+                      onSubmit={(e) => void handleSaveGlobalEdit(e, gr.id)}
+                      className="pt-2.5 border-t border-border-subtle space-y-2"
+                    >
+                      <div
+                        className={`grid gap-2 ${
+                          compact ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
+                        }`}
+                      >
+                        <input
+                          aria-label={`Editar nombre global ${gr.name}`}
+                          value={editGlobalName}
+                          onChange={(e) => setEditGlobalName(e.target.value)}
+                          placeholder="Nombre de la rutina"
+                          className="rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
+                        />
+                        <input
+                          aria-label={`Editar intervalo global ${gr.name}`}
+                          type="number"
+                          min={1}
+                          max={10080}
+                          value={editGlobalInterval}
+                          onChange={(e) => setEditGlobalInterval(Number(e.target.value))}
+                          className="rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground focus:border-accent"
+                        />
+                      </div>
+                      <textarea
+                        aria-label={`Editar instrucción global ${gr.name}`}
+                        value={editGlobalInstruction}
+                        onChange={(e) => setEditGlobalInstruction(e.target.value)}
+                        rows={4}
+                        className="w-full min-h-[100px] resize-y rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={
+                            savingGlobalEdit ||
+                            !editGlobalName.trim() ||
+                            !editGlobalInstruction.trim()
+                          }
+                          className="rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 transition-colors cursor-pointer"
+                        >
+                          {savingGlobalEdit ? "Guardando..." : "Guardar cambios"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingGlobalId(null)}
+                          className="rounded-xl border border-border-strong bg-surface px-3.5 py-1.5 text-xs font-medium text-secondary hover:text-foreground transition-colors cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {isExpanded && (
+                    <p className="text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere] pl-5">
+                      {gr.instruction}
+                    </p>
+                  )}
+
+                  {agents.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5 pl-5">
+                      <select
+                        aria-label={`Bot para activar ${gr.name}`}
+                        value={globalAgentByRoutineId[gr.id] || agents[0]?.id || ""}
+                        onChange={(e) =>
+                          setGlobalAgentByRoutineId((prev) => ({
+                            ...prev,
+                            [gr.id]: e.target.value,
+                          }))
+                        }
+                        className="rounded-xl border border-border-strong bg-input px-2.5 py-1.5 text-xs text-foreground"
+                      >
+                        {agents.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            @{a.slug}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void handleActivateGlobal(gr)}
+                        className="rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+                      >
+                        Activar en proyecto
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+        </section>
+      )}
 
       <div className="space-y-2.5">
         {routines.map((r) => {
@@ -434,6 +837,7 @@ export function RoutinesPanel({
                       slug={ag?.slug || r.agent_id}
                       name={ag?.name}
                       color={ag?.avatar_color}
+                      shape={ag?.avatar_shape}
                       size="xs"
                     />
                     <span>{r.name}</span>
@@ -442,8 +846,12 @@ export function RoutinesPanel({
                     </span>
                   </p>
                   <p className="text-muted">
-                    Cada {r.interval_minutes} min · Estado: {r.is_enabled ? "Activa" : "Pausada"} ·{" "}
-                    Ejecuciones:{" "}
+                    {r.schedule_type === "cron"
+                      ? `Cron: ${r.cron_expression} (${r.timezone || "UTC"})`
+                      : r.schedule_type === "once"
+                        ? `Una vez${r.run_at ? ` · ${new Date(r.run_at).toLocaleString()}` : ""}`
+                        : `Cada ${r.interval_minutes} min`}{" "}
+                    · Estado: {r.is_enabled ? "Activa" : "Pausada"} · Ejecuciones:{" "}
                     <span className="font-mono text-foreground">{r.execution_count ?? 0}</span> ·{" "}
                     Fallos consecutivos: {r.consecutive_failures}/{r.max_consecutive_failures}
                     {r.last_status ? ` · Última: ${r.last_status}` : ""}
@@ -525,6 +933,15 @@ export function RoutinesPanel({
                     rows={5}
                     className="w-full min-h-[120px] resize-y rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
                   />
+                  <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editSaveAsGlobal}
+                      onChange={(e) => setEditSaveAsGlobal(e.target.checked)}
+                    />
+                    <Globe className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+                    <span>Guardar también como rutina global (independiente de proyecto y bot)</span>
+                  </label>
                   <div className="flex items-center gap-2">
                     <button
                       type="submit"

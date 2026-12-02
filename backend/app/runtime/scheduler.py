@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from croniter import croniter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,10 +21,80 @@ from app.infrastructure.db.models import (
 from app.infrastructure.queue.postgres_queue import enqueue_job
 
 
-async def _resolve_routine_conversation_id(
-    session: AsyncSession, routine: Routine
-) -> str | None:
-    """Devuelve la conversación destino de la rutina; si no tiene, usa o crea el chat 1:1 del agente."""
+def validate_timezone(tz_name: str | None) -> ZoneInfo:
+    clean = (tz_name or "UTC").strip() or "UTC"
+    try:
+        return ZoneInfo(clean)
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError(f"Zona horaria inválida: '{clean}'") from exc
+
+
+def validate_cron_expression(expr: str | None) -> str:
+    clean = " ".join((expr or "").strip().split())
+    if not clean or not croniter.is_valid(clean):
+        raise ValueError(
+            f"Expresión cron inválida: '{expr or ''}'. Usá 5 campos estándar (ej. '0 9 * * 1-5')."
+        )
+    return clean
+
+
+def compute_next_run_at(
+    *,
+    schedule_type: str,
+    interval_minutes: int,
+    cron_expression: str | None,
+    timezone_name: str,
+    run_at: datetime | None,
+    now: datetime | None = None,
+) -> datetime:
+    """Calcula la próxima ejecución en UTC según intervalo, cron o disparo único."""
+    base_utc = now or utcnow()
+    if base_utc.tzinfo is None:
+        base_utc = base_utc.replace(tzinfo=UTC)
+
+    if schedule_type == "once":
+        if run_at is None:
+            return base_utc
+        return run_at.replace(tzinfo=UTC) if run_at.tzinfo is None else run_at.astimezone(UTC)
+
+    if schedule_type == "cron":
+        tz = validate_timezone(timezone_name)
+        expr = validate_cron_expression(cron_expression)
+        local_now = base_utc.astimezone(tz)
+        next_local = croniter(expr, local_now).get_next(datetime)
+        if next_local.tzinfo is None:
+            next_local = next_local.replace(tzinfo=tz)
+        return next_local.astimezone(UTC)
+
+    return base_utc + timedelta(minutes=max(interval_minutes, 1))
+
+
+def preview_cron_runs(
+    cron_expression: str,
+    timezone_name: str = "UTC",
+    *,
+    count: int = 3,
+    now: datetime | None = None,
+) -> list[str]:
+    """Devuelve las próximas `count` fechas formateadas en la zona horaria indicada."""
+    tz = validate_timezone(timezone_name)
+    expr = validate_cron_expression(cron_expression)
+    base_utc = now or utcnow()
+    if base_utc.tzinfo is None:
+        base_utc = base_utc.replace(tzinfo=UTC)
+    cursor = base_utc.astimezone(tz)
+    it = croniter(expr, cursor)
+    results: list[str] = []
+    for _ in range(max(1, min(count, 10))):
+        nxt = it.get_next(datetime)
+        if nxt.tzinfo is None:
+            nxt = nxt.replace(tzinfo=tz)
+        results.append(nxt.isoformat())
+    return results
+
+
+async def _resolve_routine_conversation_id(session: AsyncSession, routine: Routine) -> str | None:
+    """Devuelve la sala destino de la rutina; si falta, usa o crea el chat 1:1 del agente."""
     if routine.conversation_id:
         return routine.conversation_id
 
@@ -106,7 +178,17 @@ async def trigger_routine(
     )
 
     routine.last_run_at = now
-    routine.next_run_at = now + timedelta(minutes=max(routine.interval_minutes, 1))
+    if routine.schedule_type == "once" or routine.disable_after_run:
+        routine.is_enabled = False
+    else:
+        routine.next_run_at = compute_next_run_at(
+            schedule_type=routine.schedule_type,
+            interval_minutes=routine.interval_minutes,
+            cron_expression=routine.cron_expression,
+            timezone_name=routine.timezone,
+            run_at=routine.run_at,
+            now=now,
+        )
     await enqueue_job(session, job_type="execute_run", payload={"run_id": run.id})
     await session.flush()
     return run, re
