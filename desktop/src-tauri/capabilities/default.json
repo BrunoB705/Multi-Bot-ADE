@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permisos por defecto para Multi-Bot ADE Desktop",
+  "windows": ["main"],
+  "permissions": ["core:default", "notification:default"]
+}
