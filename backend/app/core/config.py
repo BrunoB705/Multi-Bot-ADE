@@ -73,8 +73,8 @@ class Settings(BaseSettings):
     # Lazy tool catalog para reducir tokens de input en turnos conversacionales
     enable_lazy_tool_catalog: bool = True
     # Techo de tools de riesgo medio (board.post_note, task.request_human_input,
-    # orchestrator.delegate_task) por corrida; el contrato exige cuota para ese nivel.
-    max_medium_tool_calls_per_run: int = 10
+    # orchestrator.delegate_task, mcp:playwright.*, etc.) por corrida.
+    max_medium_tool_calls_per_run: int = 100
     # Vigencia de una aprobación humana; vencida no se puede consumir ni decidir.
     approval_ttl_seconds: int = 3600
 
@@ -94,6 +94,15 @@ class Settings(BaseSettings):
     opencode_cli_max_diff_block_chars: int = 2500
     opencode_cli_max_tool_output_chars: int = 800
     opencode_cli_max_delta_prompt_chars: int = 6000
+
+    # Gemini CLI vía ACP (`gemini --acp`). Autenticación: OAuth persistido en ~/.gemini
+    # (Google AI Pro) o GEMINI_API_KEY asociada al proveedor.
+    gemini_cli_binary: str = ""
+    gemini_acp_flag: str = "--acp"
+    gemini_acp_turn_timeout_seconds: float = 900.0
+    # Descubrimiento de servidores locales OpenAI-compatible (Ollama / LM Studio)
+    local_discovery_timeout_seconds: float = 1.5
+    local_discovery_hosts: str = "127.0.0.1,host.docker.internal"
 
     @field_validator("master_key")
     @classmethod

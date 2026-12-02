@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -8,8 +11,16 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.security import generate_uuidv7, redact_structure, redact_text
+from app.core.security import (
+    canonical_args_sha256,
+    generate_uuidv7,
+    redact_structure,
+    redact_text,
+)
 from app.domain.enums import (
+    CLI_PROVIDER_TYPES,
+    GEMINI_ACP_PROVIDER_TYPE,
+    ApprovalStatus,
     MessageSenderType,
     MessageType,
     RiskLevel,
@@ -22,6 +33,7 @@ from app.infrastructure.db.models import (
     AgentProfile,
     AgentRun,
     AgentWorktree,
+    Approval,
     Message,
     Project,
     ProviderConnection,
@@ -33,6 +45,7 @@ from app.infrastructure.git.worktree_service import (
     ensure_active_agent_worktree,
     get_active_agent_worktree,
 )
+from app.infrastructure.llm.gemini_acp import AcpPermissionRequest, GeminiAcpAdapter
 from app.infrastructure.llm.opencode_cli import (
     OpenCodeCliAdapter,
     OpenCodeCliCancelledError,
@@ -42,7 +55,12 @@ from app.infrastructure.llm.opencode_cli import (
 )
 from app.infrastructure.notifications.push import notify_project_owner_push
 from app.infrastructure.realtime.bus import RealtimeBus
-from app.runtime.context_builder import build_agent_context
+from app.runtime.acp_permissions import (
+    AcpPermissionDecision,
+    decide_acp_permission,
+    resolve_acp_permission_mode,
+)
+from app.runtime.context_builder import build_agent_context, format_message_attachments
 from app.runtime.delta_buffer import DeltaBuffer
 from app.runtime.scheduler import finalize_routine_execution
 
@@ -98,6 +116,14 @@ async def _build_initial_cli_prompt(
         else:
             sections.append(content)
 
+    if run.trigger_type == RunTriggerType.SCHEDULED_ROUTINE.value:
+        reports_dir = (settings.sandbox_root / "reports").resolve()
+        sections.append(
+            "[DIRECTORIO DE REPORTES]\n"
+            "Si esta rutina genera un reporte o archivo (.md, .html, .json, .txt, etc.), "
+            f"guardalo dentro de: {reports_dir}"
+        )
+
     sections.append(
         "[REGLA DE RESPUESTA CONCISA]\n"
         "Respondé de forma breve y clara en el chat. No pegues archivos completos, logs largos "
@@ -125,6 +151,7 @@ async def _build_delta_cli_prompt(
     run: AgentRun,
     through_sequence: int,
     max_total_chars: int = 6000,
+    reports_dir: Path | None = None,
 ) -> tuple[str, int]:
     """Construye el prompt incremental con solo los mensajes posteriores a `through_sequence`."""
     if not run.conversation_id:
@@ -134,24 +161,32 @@ async def _build_delta_cli_prompt(
     input_json = run.input_json or {}
     sibling_run_ids = set(input_json.get("sibling_run_ids") or [])
     agents = (
-        await session.execute(
-            select(AgentProfile).where(AgentProfile.project_id == run.project_id)
+        (
+            await session.execute(
+                select(AgentProfile).where(AgentProfile.project_id == run.project_id)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     slug_by_id = {a.id: a.slug for a in agents}
 
     new_msgs = (
-        await session.execute(
-            select(Message)
-            .where(
-                Message.conversation_id == run.conversation_id,
-                Message.sequence > through_sequence,
-                Message.message_type != MessageType.PROGRESS_ACK.value,
-                Message.sender_type != MessageSenderType.SYSTEM.value,
+        (
+            await session.execute(
+                select(Message)
+                .where(
+                    Message.conversation_id == run.conversation_id,
+                    Message.sequence > through_sequence,
+                    Message.message_type != MessageType.PROGRESS_ACK.value,
+                    Message.sender_type != MessageSenderType.SYSTEM.value,
+                )
+                .order_by(Message.sequence.asc(), Message.created_at.asc())
             )
-            .order_by(Message.sequence.asc(), Message.created_at.asc())
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
 
     lines: list[str] = ["Mensajes nuevos en la sala desde tu última intervención:"]
     max_seq = through_sequence
@@ -165,7 +200,9 @@ async def _build_delta_cli_prompt(
         if m.sender_type == MessageSenderType.AGENT.value and m.sender_id == agent.id:
             continue
         msg_body = compact_cli_output(
-            m.content.strip(), max_chars=per_msg_cap, max_block_chars=1200
+            m.content.strip() + format_message_attachments(m),
+            max_chars=per_msg_cap,
+            max_block_chars=1200,
         )
         if m.sender_type == MessageSenderType.USER.value:
             lines.append(f"[usuario #{m.sequence}]: {msg_body}")
@@ -182,6 +219,11 @@ async def _build_delta_cli_prompt(
         routine_inst = str(input_json.get("instruction") or "").strip()
         if routine_inst:
             lines.append(f"[Rutina programada: {routine_name}]\n{routine_inst}")
+        if reports_dir is not None:
+            lines.append(
+                "Si esta rutina genera un reporte o archivo (.md, .html, etc.), "
+                f"guardalo en: {reports_dir}"
+            )
 
     if len(lines) == 1:
         lines.append("Respondé al último pedido del usuario en la sala.")
@@ -209,7 +251,7 @@ async def _is_run_cancel_requested(session: AsyncSession, run_id: str) -> bool:
     return cancel_at is not None or run_status == RunStatus.CANCELLED.value
 
 
-async def execute_opencode_cli_run(
+async def execute_cli_provider_run(
     session: AsyncSession,
     *,
     run: AgentRun,
@@ -218,13 +260,26 @@ async def execute_opencode_cli_run(
     api_key: str | None,
     settings: Settings,
     realtime_bus: RealtimeBus | None,
-    cli_adapter: OpenCodeCliAdapter | None = None,
+    cli_adapter: Any | None = None,
+    gemini_adapter: Any | None = None,
     emit_event: Any,
     next_sequence_fn: Any,
     notify_parent_fn: Any | None = None,
 ) -> AgentRun:
-    """Ejecuta un `AgentRun` completo usando una sesión persistente de OpenCode CLI."""
-    adapter = cli_adapter or OpenCodeCliAdapter()
+    """Ejecuta un `AgentRun` con un motor CLI persistente (`opencode_cli` o `gemini_acp`)."""
+    provider_type = (
+        provider.provider_type if provider.provider_type in CLI_PROVIDER_TYPES else "opencode_cli"
+    )
+    is_gemini = provider_type == GEMINI_ACP_PROVIDER_TYPE
+    provider_label = "Gemini CLI" if is_gemini else "OpenCode CLI"
+    adapter: Any
+    if is_gemini:
+        adapter = gemini_adapter or GeminiAcpAdapter(
+            binary_path=settings.gemini_cli_binary or None,
+            acp_flag=settings.gemini_acp_flag,
+        )
+    else:
+        adapter = cli_adapter or OpenCodeCliAdapter()
     workspace_path, active_wt = await _resolve_cli_workspace(
         session,
         project_id=run.project_id,
@@ -235,9 +290,7 @@ async def execute_opencode_cli_run(
     selected_model = agent.model_id or "default"
     raw_effort = (agent.config_json or {}).get("reasoning_effort")
     reasoning_effort = (
-        raw_effort.strip().lower()
-        if isinstance(raw_effort, str) and raw_effort.strip()
-        else None
+        raw_effort.strip().lower() if isinstance(raw_effort, str) and raw_effort.strip() else None
     )
 
     if await _is_run_cancel_requested(session, run.id):
@@ -247,7 +300,7 @@ async def execute_opencode_cli_run(
             session,
             run,
             "run_cancelled",
-            {"provider_name": "opencode_cli", "stage": "before_cli_start"},
+            {"provider_name": provider_type, "stage": "before_cli_start"},
         )
         await finalize_routine_execution(session, run)
         if notify_parent_fn is not None:
@@ -262,7 +315,7 @@ async def execute_opencode_cli_run(
                 select(ProviderSession).where(
                     ProviderSession.conversation_id == run.conversation_id,
                     ProviderSession.agent_id == agent.id,
-                    ProviderSession.provider_type == "opencode_cli",
+                    ProviderSession.provider_type == provider_type,
                 )
             )
         ).scalar_one_or_none()
@@ -282,6 +335,7 @@ async def execute_opencode_cli_run(
             run=run,
             through_sequence=prov_session.through_sequence,
             max_total_chars=settings.opencode_cli_max_delta_prompt_chars,
+            reports_dir=(settings.sandbox_root / "reports").resolve(),
         )
         ext_sid = prov_session.external_session_id
     else:
@@ -332,7 +386,7 @@ async def execute_opencode_cli_run(
             project_id=run.project_id,
             run_id=run.id,
             agent_id=agent.id,
-            tool_name="opencode_cli",
+            tool_name=provider_type,
             action_name=tev.tool_name[:120],
             idempotency_key=f"{run.id}:cli:{idx}:{tev.tool_name[:40]}",
             risk_level=RiskLevel.MEDIUM.value,
@@ -343,13 +397,23 @@ async def execute_opencode_cli_run(
         )
         session.add(te)
         await session.flush()
+
+        from app.infrastructure.observability import emit_tool_completed
+
+        emit_tool_completed(
+            session_id=str(run.conversation_id),
+            tool_name=tev.tool_name,
+            status="ok" if tool_status == ToolExecutionStatus.SUCCEEDED.value else "error",
+            duration_ms=tev.duration_ms,
+            agent=agent.name,
+        )
         await emit_event(
             session,
             run,
             "tool_call_completed",
             {
                 "tool_execution_id": te.id,
-                "tool": f"opencode_cli.{tev.tool_name[:120]}",
+                "tool": f"{provider_type}.{tev.tool_name[:120]}",
                 "status": tool_status,
                 "duration_ms": tev.duration_ms,
             },
@@ -359,11 +423,49 @@ async def execute_opencode_cli_run(
     async def _should_cancel() -> bool:
         return await _is_run_cancel_requested(session, run.id)
 
+    permission_mode = resolve_acp_permission_mode(agent.config_json)
+
+    async def _handle_acp_permission(req: AcpPermissionRequest) -> str:
+        decision, risk, reason = decide_acp_permission(
+            req, workspace_root=workspace_path, mode=permission_mode
+        )
+        await emit_event(
+            session,
+            run,
+            "acp_permission_evaluated",
+            {
+                "kind": req.kind,
+                "title": req.title[:200],
+                "decision": decision.value,
+                "risk_level": risk.value,
+                "reason": reason,
+                "mode": permission_mode,
+            },
+        )
+        if decision != AcpPermissionDecision.ASK:
+            await session.commit()
+            return "allow" if decision == AcpPermissionDecision.ALLOW else "reject"
+        return await _wait_for_inline_approval(
+            session,
+            run=run,
+            agent=agent,
+            req=req,
+            risk=risk,
+            reason=reason,
+            settings=settings,
+            emit_event=emit_event,
+            should_cancel=_should_cancel,
+        )
+
     async def _invoke_cli_turn(
         *,
         turn_prompt: str,
         turn_ext_sid: str | None,
     ) -> Any:
+        extra_kwargs: dict[str, Any] = {}
+        if is_gemini:
+            extra_kwargs["permission_handler"] = _handle_acp_permission
+            extra_kwargs["timeout_seconds"] = settings.gemini_acp_turn_timeout_seconds
         return await adapter.run_turn(
             prompt=turn_prompt,
             cwd=workspace_path,
@@ -377,6 +479,7 @@ async def execute_opencode_cli_run(
             should_cancel=_should_cancel,
             on_text_delta=_on_delta if delta_buffer is not None else None,
             on_tool_event=_persist_tool_event,
+            **extra_kwargs,
         )
 
     try:
@@ -400,13 +503,13 @@ async def execute_opencode_cli_run(
         run.error_message = None
         run.finished_at = utcnow()
         run.step_count = max(run.step_count, persisted_tool_count)
-        run.provider_name = "opencode_cli"
+        run.provider_name = provider_type
         await emit_event(
             session,
             run,
             "run_cancelled",
             {
-                "provider_name": "opencode_cli",
+                "provider_name": provider_type,
                 "reason": "user_cancelled",
                 "tool_events_recorded": persisted_tool_count,
             },
@@ -422,7 +525,7 @@ async def execute_opencode_cli_run(
         run.status = RunStatus.FAILED.value
         run.error_message = redact_text(str(exc))[:1000]
         run.finished_at = utcnow()
-        run.provider_name = "opencode_cli"
+        run.provider_name = provider_type
         await emit_event(session, run, "run_failed", {"error": run.error_message})
         await finalize_routine_execution(session, run)
         if notify_parent_fn is not None:
@@ -447,7 +550,7 @@ async def execute_opencode_cli_run(
     if run.ttft_ms is None and cli_result.ttft_ms is not None:
         run.ttft_ms = cli_result.ttft_ms
     run.model_id = cli_result.model_id or selected_model
-    run.provider_name = "opencode_cli"
+    run.provider_name = provider_type
 
     final_text = compact_cli_output(
         cli_result.content,
@@ -459,11 +562,7 @@ async def execute_opencode_cli_run(
     run.finished_at = utcnow()
 
     result_msg: Message | None = None
-    if (
-        final_text
-        and run.conversation_id
-        and run.trigger_type != RunTriggerType.DELEGATION.value
-    ):
+    if final_text and run.conversation_id and run.trigger_type != RunTriggerType.DELEGATION.value:
         msg_seq = await next_sequence_fn(session, run.conversation_id)
         latest_seq = max(latest_seq, msg_seq)
         result_msg = Message(
@@ -477,7 +576,7 @@ async def execute_opencode_cli_run(
             metadata_json={
                 "run_id": run.id,
                 "model_id": run.model_id,
-                "provider_name": "opencode_cli",
+                "provider_name": provider_type,
                 "external_session_id": cli_result.external_session_id,
                 "reasoning_effort": reasoning_effort,
                 "streaming": False,
@@ -492,7 +591,7 @@ async def execute_opencode_cli_run(
                 project_id=run.project_id,
                 conversation_id=run.conversation_id,
                 agent_id=agent.id,
-                provider_type="opencode_cli",
+                provider_type=provider_type,
                 external_session_id=cli_result.external_session_id,
                 through_sequence=latest_seq,
                 model_id=selected_model,
@@ -517,7 +616,7 @@ async def execute_opencode_cli_run(
             "steps": run.step_count,
             "message_id": result_msg.id if result_msg else None,
             "conversation_id": run.conversation_id,
-            "provider_name": "opencode_cli",
+            "provider_name": provider_type,
             "external_session_id": cli_result.external_session_id,
             "reasoning_effort": reasoning_effort,
         },
@@ -559,7 +658,7 @@ async def execute_opencode_cli_run(
             await notify_project_owner_push(
                 session,
                 project_id=run.project_id,
-                title=f"Cambios listos de @{agent.slug} (OpenCode CLI)",
+                title=f"Cambios listos de @{agent.slug} ({provider_label})",
                 body=summary_txt[:200],
                 data={
                     "type": "worktree_summary",
@@ -582,3 +681,118 @@ async def execute_opencode_cli_run(
         await session.commit()
 
     return run
+
+
+# Alias retrocompatible (tests y llamadas existentes).
+execute_opencode_cli_run = execute_cli_provider_run
+
+
+async def _wait_for_inline_approval(
+    session: AsyncSession,
+    *,
+    run: AgentRun,
+    agent: AgentProfile,
+    req: AcpPermissionRequest,
+    risk: RiskLevel,
+    reason: str,
+    settings: Settings,
+    emit_event: Any,
+    should_cancel: Any,
+    poll_interval_seconds: float = 1.0,
+) -> str:
+    """Crea una `Approval` inline y espera la decisión humana sin soltar el proceso ACP.
+
+    A diferencia de las tools nativas (que pausan el run y se reanudan con `resume_run`),
+    el proceso de Gemini CLI queda bloqueado esperando la respuesta, por eso la aprobación
+    se marca con `tool_name="gemini_acp"` y el endpoint de decisión no re-encola el run.
+    """
+    from app.runtime.acp_permissions import extract_shell_command
+
+    args: dict[str, Any] = {
+        "kind": req.kind,
+        "title": req.title[:500],
+        "reason": reason,
+        "locations": req.locations[:20],
+    }
+    if req.kind == "execute":
+        args["command"] = extract_shell_command(req)[:2000]
+    elif req.raw_input:
+        args["raw_input"] = req.raw_input
+    redacted = redact_structure(args)
+    redacted_args = redacted if isinstance(redacted, dict) else {}
+    action = (req.kind or "other")[:120]
+    te = ToolExecution(
+        project_id=run.project_id,
+        run_id=run.id,
+        agent_id=agent.id,
+        tool_name=GEMINI_ACP_PROVIDER_TYPE,
+        action_name=action,
+        idempotency_key=f"{run.id}:acp-perm:{req.tool_call_id or generate_uuidv7()}"[:200],
+        risk_level=risk.value,
+        status=ToolExecutionStatus.PENDING_APPROVAL.value,
+        redacted_args_json=redacted_args,
+    )
+    session.add(te)
+    await session.flush()
+    appr = Approval(
+        project_id=run.project_id,
+        run_id=run.id,
+        tool_execution_id=te.id,
+        agent_id=agent.id,
+        tool_name=GEMINI_ACP_PROVIDER_TYPE,
+        action_name=action,
+        risk_level=risk.value,
+        args_sha256=canonical_args_sha256(GEMINI_ACP_PROVIDER_TYPE, action, args),
+        redacted_args_json=redacted_args,
+        status=ApprovalStatus.PENDING.value,
+        expires_at=utcnow() + timedelta(seconds=settings.approval_ttl_seconds),
+    )
+    session.add(appr)
+    run.status = RunStatus.AWAITING_APPROVAL.value
+    await session.flush()
+    await emit_event(
+        session,
+        run,
+        "approval_requested",
+        {"approval_id": appr.id, "tool": f"{GEMINI_ACP_PROVIDER_TYPE}.{action}", "inline": True},
+    )
+    await notify_project_owner_push(
+        session,
+        project_id=run.project_id,
+        title=f"@{agent.slug} pide aprobación (Gemini CLI)",
+        body=(args.get("command") or req.title or reason)[:200],
+        data={"type": "approval", "project_id": run.project_id, "approval_id": appr.id},
+    )
+    await session.commit()
+
+    deadline = time.monotonic() + settings.approval_ttl_seconds
+    final_status = ApprovalStatus.EXPIRED.value
+    while time.monotonic() < deadline:
+        await asyncio.sleep(poll_interval_seconds)
+        await session.refresh(appr)
+        if appr.status != ApprovalStatus.PENDING.value:
+            final_status = appr.status
+            break
+        if await should_cancel():
+            final_status = ApprovalStatus.REJECTED.value
+            appr.status = ApprovalStatus.REJECTED.value
+            appr.decision_note = "Run cancelado mientras esperaba aprobación"
+            break
+    else:
+        appr.status = ApprovalStatus.EXPIRED.value
+
+    approved = final_status == ApprovalStatus.APPROVED.value
+    te.status = (
+        ToolExecutionStatus.RUNNING.value if approved else ToolExecutionStatus.REJECTED.value
+    )
+    await session.refresh(run)
+    if run.status == RunStatus.AWAITING_APPROVAL.value:
+        run.status = RunStatus.RUNNING.value
+    await emit_event(
+        session,
+        run,
+        "approval_resolved",
+        {"approval_id": appr.id, "decision": final_status, "inline": True},
+    )
+    await session.commit()
+    return "allow" if approved else "reject"

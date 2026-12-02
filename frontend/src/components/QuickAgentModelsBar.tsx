@@ -117,7 +117,9 @@ export function QuickAgentModelsBar({
           {participants.map((agent) => {
             const currentProvId = agent.provider_connection_id ?? "";
             const currentProv = providers.find((p) => p.id === currentProvId);
-            const isCli = currentProv?.provider_type === "opencode_cli";
+            const isCli =
+              currentProv?.provider_type === "opencode_cli" ||
+              currentProv?.provider_type === "gemini_acp";
             const modelList = currentProvId ? modelsByProvider[currentProvId] ?? [] : [];
             const isLoading = Boolean(currentProvId && loadingProviders[currentProvId]);
             const isSaving = savingAgentId === agent.id;
@@ -135,6 +137,7 @@ export function QuickAgentModelsBar({
                     slug={agent.slug}
                     name={agent.name}
                     color={agent.avatar_color}
+                    shape={agent.avatar_shape}
                     status={agent.observable_status}
                     size="xs"
                   />

@@ -213,3 +213,9 @@ def derive_agent_status(
     if last_run_failed:
         return AgentObservableStatus.FAILED
     return AgentObservableStatus.IDLE
+
+
+# Proveedores con motor CLI persistente (sesión nativa por sala+agente).
+OPENCODE_CLI_PROVIDER_TYPE = "opencode_cli"
+GEMINI_ACP_PROVIDER_TYPE = "gemini_acp"
+CLI_PROVIDER_TYPES: tuple[str, ...] = (OPENCODE_CLI_PROVIDER_TYPE, GEMINI_ACP_PROVIDER_TYPE)

@@ -2,17 +2,17 @@
 
 import { Brain, Cpu, KeyRound, Pencil, RefreshCw, Server, Shield, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { BotAvatar } from "@/components/BotAvatar";
 import { useDialog } from "@/components/ThemedDialog";
 import { AgentToolsChecklist } from "@/features/settings/AgentToolsChecklist";
 import { GitAndHandoffsSection } from "@/features/settings/GitAndHandoffsSection";
-import { AVATAR_SWATCHES, resolveAgentAvatarColor } from "@/lib/agentColors";
+import { SkillsSection } from "@/features/settings/SkillsSection";
 import {
   AgentMemoryItem,
   AgentPresetItem,
   AgentProfile,
   apiFetch,
   DiscoveredMcpTool,
+  LocalProviderDiscoveryItem,
   McpServerItem,
   Project,
   ProviderItem,
@@ -121,6 +121,9 @@ export function SettingsPanel({
   const [providerModelProbe, setProviderModelProbe] = useState<
     Record<string, { loading?: boolean; count?: number; sample?: string[]; error?: string }>
   >({});
+  const [localDiscovery, setLocalDiscovery] = useState<LocalProviderDiscoveryItem[]>([]);
+  const [discoveringLocal, setDiscoveringLocal] = useState(false);
+  const [localDiscoveryChecked, setLocalDiscoveryChecked] = useState(false);
   const [worktreeRefreshTick, setWorktreeRefreshTick] = useState(0);
 
   const [mcpName, setMcpName] = useState("");
@@ -144,11 +147,11 @@ export function SettingsPanel({
   const [editModelId, setEditModelId] = useState("");
   const [editTalkerModelId, setEditTalkerModelId] = useState("");
   const [editReasoningEffort, setEditReasoningEffort] = useState("");
+  const [editAcpPermissionMode, setEditAcpPermissionMode] = useState("balanced");
   const [editInstructions, setEditInstructions] = useState("");
   const [editMaxSteps, setEditMaxSteps] = useState(8);
   const [editDailyBudget, setEditDailyBudget] = useState("");
   const [editIsEnabled, setEditIsEnabled] = useState(true);
-  const [editAvatarColor, setEditAvatarColor] = useState("");
   const [agentSavedMsg, setAgentSavedMsg] = useState<string | null>(null);
   const [providerModels, setProviderModels] = useState<ProviderModelItem[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -301,6 +304,21 @@ export function SettingsPanel({
       setProviders(provList);
       setMcpServers(mcpList);
       setCatalog(catList);
+
+      const enabledMcps = mcpList.filter((m) => m.is_enabled);
+      if (enabledMcps.length > 0) {
+        const discovered = await Promise.all(
+          enabledMcps.map((srv) =>
+            apiFetch<DiscoveredMcpTool[]>(
+              `/api/v1/projects/${projectId}/mcp-servers/${srv.id}/tools`
+            ).catch(() => [] as DiscoveredMcpTool[])
+          )
+        );
+        const merged = discovered.flat();
+        if (merged.length > 0) {
+          setDiscoveredMcpTools(merged);
+        }
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : "Error al cargar configuración");
     }
@@ -327,9 +345,46 @@ export function SettingsPanel({
     }
   }
 
+  async function handleDiscoverLocalProviders() {
+    setDiscoveringLocal(true);
+    setLocalDiscoveryChecked(false);
+    onError(null);
+    try {
+      const list = await apiFetch<LocalProviderDiscoveryItem[]>(
+        `/api/v1/projects/${projectId}/providers/discover-local`
+      );
+      setLocalDiscovery(list);
+      setLocalDiscoveryChecked(true);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo detectar servidores locales");
+    } finally {
+      setDiscoveringLocal(false);
+    }
+  }
+
+  async function handleQuickAddDiscoveredProvider(item: LocalProviderDiscoveryItem) {
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${projectId}/providers`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: item.name,
+          provider_type: item.provider_type,
+          base_url: item.base_url,
+          credential_id: null,
+        }),
+      });
+      await loadSettings();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo registrar el proveedor local");
+    }
+  }
+
   async function handleCreateProvider(e: FormEvent) {
     e.preventDefault();
-    if (!provName.trim() || !provUrl.trim()) return;
+    const resolvedUrl =
+      provType === "gemini_acp" && !provUrl.trim() ? "acp://gemini-cli" : provUrl.trim();
+    if (!provName.trim() || !resolvedUrl) return;
     onError(null);
     try {
       if (editingProvId) {
@@ -338,7 +393,7 @@ export function SettingsPanel({
           body: JSON.stringify({
             name: provName.trim(),
             provider_type: provType,
-            base_url: provUrl.trim(),
+            base_url: resolvedUrl,
             credential_id: provCredId || null,
           }),
         });
@@ -349,7 +404,7 @@ export function SettingsPanel({
           body: JSON.stringify({
             name: provName.trim(),
             provider_type: provType,
-            base_url: provUrl.trim(),
+            base_url: resolvedUrl,
             credential_id: provCredId || null,
           }),
         });
@@ -680,11 +735,12 @@ export function SettingsPanel({
       setEditTalkerModelId(ag.talker_model_id || "");
       const effort = ag.config_json?.reasoning_effort;
       setEditReasoningEffort(typeof effort === "string" ? effort : "");
+      const acpMode = ag.config_json?.acp_permission_mode;
+      setEditAcpPermissionMode(typeof acpMode === "string" ? acpMode : "balanced");
       setEditInstructions(ag.system_instructions || "");
       setEditMaxSteps(ag.max_steps || 8);
       setEditDailyBudget(ag.daily_token_budget != null ? String(ag.daily_token_budget) : "");
       setEditIsEnabled(ag.is_enabled);
-      setEditAvatarColor(ag.avatar_color || "");
       void loadProviderModels(pid);
       void loadAgentMemory(ag.id);
       void loadEditAgentPermissions(ag.id);
@@ -705,6 +761,7 @@ export function SettingsPanel({
       const nextConfig = {
         ...(currentAg?.config_json || {}),
         reasoning_effort: editReasoningEffort || null,
+        acp_permission_mode: editAcpPermissionMode || "balanced",
       };
       await apiFetch(`/api/v1/projects/${projectId}/agents/${editAgentId}`, {
         method: "PATCH",
@@ -716,7 +773,6 @@ export function SettingsPanel({
           max_steps: Number(editMaxSteps) || 8,
           daily_token_budget: parsedBudget && parsedBudget >= 100 ? parsedBudget : null,
           is_enabled: editIsEnabled,
-          ...(editAvatarColor ? { avatar_color: editAvatarColor } : {}),
           config_json: nextConfig,
         }),
       });
@@ -782,11 +838,11 @@ export function SettingsPanel({
         </ul>
       </section>
 
-      {/* Proveedores LLM */}
+      {/* Proveedores LLM Globales */}
       <section className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Cpu className="h-4 w-4 text-accent" aria-hidden="true" />
-          <span>Proveedores LLM ({providers.length})</span>
+          <span>Proveedores LLM Globales ({providers.length})</span>
         </h2>
         <form onSubmit={handleCreateProvider} className="space-y-2">
           <div className="flex flex-col sm:flex-row gap-2">
@@ -806,9 +862,13 @@ export function SettingsPanel({
                 if (!editingProvId) {
                   if (
                     (nextType === "opencode_cli" || nextType === "opencode") &&
-                    (!provUrl.trim() || provUrl.trim() === "http://localhost:11434/v1")
+                    (!provUrl.trim() ||
+                      provUrl.trim() === "http://localhost:11434/v1" ||
+                      provUrl.trim() === "acp://gemini-cli")
                   ) {
                     setProvUrl("https://opencode.ai/zen/go/v1");
+                  } else if (nextType === "gemini_acp") {
+                    setProvUrl("acp://gemini-cli");
                   }
                 }
               }}
@@ -816,6 +876,9 @@ export function SettingsPanel({
             >
               <option value="opencode_cli">
                 opencode_cli (motor CLI nativo · sesiones persistentes)
+              </option>
+              <option value="gemini_acp">
+                gemini_acp (Gemini CLI vía ACP · Google AI Pro / API Key)
               </option>
               <option value="opencode">opencode (API HTTP OpenAI-compatible)</option>
               <option value="openai_compatible">openai_compatible (API HTTP genérica)</option>
@@ -825,7 +888,11 @@ export function SettingsPanel({
             aria-label="Base URL del proveedor"
             value={provUrl}
             onChange={(e) => setProvUrl(e.target.value)}
-            placeholder="Base URL (ej: https://opencode.ai/zen/go/v1 o proxy Observability)"
+            placeholder={
+              provType === "gemini_acp"
+                ? "acp://gemini-cli"
+                : "Base URL (ej: https://opencode.ai/zen/go/v1 o proxy Observability)"
+            }
             className={inputClass}
           />
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -851,7 +918,56 @@ export function SettingsPanel({
             >
               Local / Ollama
             </button>
+            <button
+              type="button"
+              disabled={discoveringLocal}
+              onClick={() => void handleDiscoverLocalProviders()}
+              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-0.5 font-medium text-accent hover:bg-accent/20 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${discoveringLocal ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              <span>{discoveringLocal ? "Detectando..." : "Detectar Ollama / LM Studio"}</span>
+            </button>
           </div>
+          {localDiscoveryChecked && (
+            <div className="rounded-xl border border-border-subtle bg-elevated px-3 py-2 text-[11px] space-y-1.5">
+              {localDiscovery.length === 0 ? (
+                <span className="text-muted">
+                  No se detectaron servidores Ollama (:11434) ni LM Studio (:1234) activos.
+                </span>
+              ) : (
+                localDiscovery.map((item) => {
+                  const alreadyAdded = providers.some(
+                    (p) => p.base_url.replace(/\/$/, "") === item.base_url.replace(/\/$/, "")
+                  );
+                  return (
+                    <div
+                      key={`${item.source}-${item.base_url}`}
+                      className="flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium text-foreground">{item.name}</span>{" "}
+                        <span className="font-mono text-muted">({item.base_url})</span>{" "}
+                        <span className="text-secondary">
+                          · {item.models.length} modelo(s)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={alreadyAdded}
+                        onClick={() => void handleQuickAddDiscoveredProvider(item)}
+                        className="rounded-lg bg-accent px-2 py-0.5 text-[11px] font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 cursor-pointer"
+                      >
+                        {alreadyAdded ? "Ya agregado" : "Agregar"}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
           {provType === "opencode_cli" && (
             <p className="rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 text-[11px] text-secondary leading-relaxed">
               <strong className="text-foreground">OpenCode CLI nativo:</strong> ejecuta el motor
@@ -863,6 +979,17 @@ export function SettingsPanel({
               <code className="font-mono">@frontend</code> o{" "}
               <code className="font-mono">@backend</code> usa automáticamente su Git worktree
               activo.
+            </p>
+          )}
+          {provType === "gemini_acp" && (
+            <p className="rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 text-[11px] text-secondary leading-relaxed">
+              <strong className="text-foreground">Gemini CLI vía ACP:</strong> usa{" "}
+              <code className="font-mono">gemini --acp</code> con sesiones persistentes y Git
+              worktrees aislados. Para tu plan <strong className="text-foreground">Google AI Pro</strong>,
+              iniciá sesión una vez con{" "}
+              <code className="font-mono">docker compose exec -it worker gemini</code> (se
+              guarda en el volumen <code className="font-mono">ade_gemini_data</code>), o asociá
+              opcionalmente una <code className="font-mono">GEMINI_API_KEY</code> en Secretos.
             </p>
           )}
           <select
@@ -906,7 +1033,8 @@ export function SettingsPanel({
           {providers.map((p) => {
             const linkedSecret = secrets.find((s) => s.id === p.credential_id);
             const probe = providerModelProbe[p.id];
-            const isCli = p.provider_type === "opencode_cli";
+            const isCli =
+              p.provider_type === "opencode_cli" || p.provider_type === "gemini_acp";
             return (
               <li
                 key={p.id}
@@ -923,7 +1051,11 @@ export function SettingsPanel({
                             : "bg-surface text-muted border border-border-subtle"
                         }`}
                       >
-                        {isCli ? "opencode_cli · CLI Nativo" : p.provider_type}
+                        {p.provider_type === "opencode_cli"
+                          ? "opencode_cli · CLI Nativo"
+                          : p.provider_type === "gemini_acp"
+                            ? "gemini_acp · ACP"
+                            : p.provider_type}
                       </span>
                       {linkedSecret && (
                         <span className="rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[10px] text-muted">
@@ -1315,6 +1447,35 @@ export function SettingsPanel({
             <option value="high">Reasoning effort: high</option>
           </select>
 
+          {providers.find((p) => p.id === editProviderId)?.provider_type === "gemini_acp" && (
+            <div className="md:col-span-2 rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 text-[11px] text-secondary space-y-2">
+              <p>
+                <strong className="text-foreground">Motor Gemini CLI (ACP) activo:</strong> las
+                sesiones se persisten por conversación y los permisos de herramientas se
+                evalúan según la política ACP elegida.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="settings-acp-permission-mode"
+                  className="text-xs font-medium text-foreground"
+                >
+                  Política de permisos ACP:
+                </label>
+                <select
+                  id="settings-acp-permission-mode"
+                  aria-label="Política de permisos ACP"
+                  value={editAcpPermissionMode}
+                  onChange={(e) => setEditAcpPermissionMode(e.target.value)}
+                  className="rounded-xl border border-border-strong bg-input px-2.5 py-1 text-xs text-foreground focus:border-accent"
+                >
+                  <option value="balanced">Balanceado (auto-aprueba lecturas/worktree)</option>
+                  <option value="strict">Estricto (pide aprobación para editar y ejecutar)</option>
+                  <option value="auto">Automático (solo bloquea comandos críticos)</option>
+                </select>
+              </div>
+            </div>
+          )}
+
           {providers.find((p) => p.id === editProviderId)?.provider_type === "opencode_cli" && (
             <div className="md:col-span-2 rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 text-[11px] text-secondary">
               <strong className="text-foreground">Motor opencode_cli activo:</strong> las sesiones
@@ -1395,48 +1556,6 @@ export function SettingsPanel({
               className={inputClass}
             />
           </div>
-
-          {editAgentId && (() => {
-            const editingAg = agents.find((a) => a.id === editAgentId);
-            const activeHex = resolveAgentAvatarColor(
-              editAvatarColor || editingAg?.avatar_color,
-              editingAg?.slug || "bot"
-            );
-            return (
-              <div className="md:col-span-2 flex flex-wrap items-center gap-3 rounded-xl border border-border-subtle bg-elevated/60 px-3 py-2.5">
-                <BotAvatar
-                  slug={editingAg?.slug}
-                  name={editingAg?.name}
-                  color={activeHex}
-                  size="md"
-                />
-                <div className="space-y-1">
-                  <p className="text-[11px] font-medium text-secondary">Color del avatar</p>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {AVATAR_SWATCHES.map((swatch) => {
-                      const selected = activeHex.toLowerCase() === swatch.hex.toLowerCase();
-                      return (
-                        <button
-                          key={swatch.hex}
-                          type="button"
-                          aria-label={`Color ${swatch.name}`}
-                          aria-pressed={selected}
-                          title={swatch.name}
-                          onClick={() => setEditAvatarColor(swatch.hex)}
-                          style={{ backgroundColor: swatch.hex }}
-                          className={`h-5 w-5 rounded-full transition-transform cursor-pointer ${
-                            selected
-                              ? "scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-surface"
-                              : "opacity-80 hover:opacity-100 hover:scale-105"
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
 
           <label className="md:col-span-2 flex items-center gap-2 text-xs text-secondary cursor-pointer">
             <input
@@ -1552,6 +1671,8 @@ export function SettingsPanel({
         refreshTrigger={worktreeRefreshTick}
         onError={onError}
       />
+
+      <SkillsSection projectId={projectId} agents={agents} onError={onError} />
 
       <section className="rounded-2xl border border-border-subtle bg-surface p-5 space-y-3 shadow-xs">
         <div className="flex items-center gap-2">

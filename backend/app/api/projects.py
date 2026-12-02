@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -10,9 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db_session, get_secret_vault
+from app.api.deps import get_app_settings, get_current_user, get_db_session, get_secret_vault
+from app.core.config import Settings
 from app.core.security import SecretVault
-from app.domain.enums import ProjectResponseStyle
+from app.domain.enums import GEMINI_ACP_PROVIDER_TYPE, ProjectResponseStyle
 from app.infrastructure.db.models import Project, ProviderConnection, SecretCredential, User
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
@@ -65,21 +67,21 @@ class SecretOut(BaseModel):
 class ProviderCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     provider_type: str = Field(default="openai_compatible", max_length=64)
-    base_url: str = Field(min_length=1, max_length=512)
+    base_url: str = Field(default="", max_length=512)
     credential_id: str | None = None
 
 
 class ProviderUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     provider_type: str | None = Field(default=None, max_length=64)
-    base_url: str | None = Field(default=None, min_length=1, max_length=512)
+    base_url: str | None = Field(default=None, max_length=512)
     credential_id: str | None = None
     is_enabled: bool | None = None
 
 
 class ProviderOut(BaseModel):
     id: str
-    project_id: str
+    project_id: str | None = None
     name: str
     provider_type: str
     base_url: str
@@ -90,6 +92,23 @@ class ProviderOut(BaseModel):
 class ProviderModelOut(BaseModel):
     id: str
     owned_by: str | None = None
+
+
+class LocalProviderDiscoveryOut(BaseModel):
+    name: str
+    provider_type: str
+    base_url: str
+    models: list[str]
+    reachable: bool
+    source: str
+
+
+_GEMINI_ACP_MODELS: tuple[ProviderModelOut, ...] = (
+    ProviderModelOut(id="auto", owned_by="google-gemini-cli"),
+    ProviderModelOut(id="gemini-2.5-pro", owned_by="google-gemini-cli"),
+    ProviderModelOut(id="gemini-2.5-flash", owned_by="google-gemini-cli"),
+    ProviderModelOut(id="gemini-2.5-flash-lite", owned_by="google-gemini-cli"),
+)
 
 
 async def get_owned_project(
@@ -163,10 +182,10 @@ async def update_project(
         prov_id = (payload.turn_director_provider_connection_id or "").strip() or None
         if prov_id is not None:
             provider = await session.get(ProviderConnection, prov_id)
-            if provider is None or provider.project_id != project.id:
+            if provider is None:
                 raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="El proveedor del Director de Turnos no pertenece a este proyecto",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="El proveedor del Director de Turnos no existe",
                 )
         project.turn_director_provider_connection_id = prov_id
     if "turn_director_model_id" in payload.model_fields_set:
@@ -205,9 +224,7 @@ async def create_secret(
     await get_owned_project(project_id, current_user, session)
     clean_name = payload.name.strip()
     existing = (
-        await session.execute(
-            select(SecretCredential).where(SecretCredential.name == clean_name)
-        )
+        await session.execute(select(SecretCredential).where(SecretCredential.name == clean_name))
     ).scalar_one_or_none()
     if existing is not None:
         raise HTTPException(
@@ -274,11 +291,31 @@ async def create_provider(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Credencial inválida",
             )
+    clean_name = payload.name.strip()
+    existing = (
+        await session.execute(
+            select(ProviderConnection).where(ProviderConnection.name == clean_name)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ya existe un proveedor global llamado '{clean_name}'",
+        )
+    clean_base_url = payload.base_url.strip()
+    if payload.provider_type == GEMINI_ACP_PROVIDER_TYPE:
+        if not clean_base_url:
+            clean_base_url = "acp://gemini-cli"
+    elif not clean_base_url:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="El campo base_url es obligatorio para este proveedor",
+        )
     provider = ProviderConnection(
-        project_id=project_id,
-        name=payload.name.strip(),
+        project_id=None,
+        name=clean_name,
         provider_type=payload.provider_type,
-        base_url=payload.base_url.strip(),
+        base_url=clean_base_url,
         credential_id=payload.credential_id,
     )
     session.add(provider)
@@ -288,7 +325,7 @@ async def create_provider(
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Ya existe un proveedor con ese nombre en el proyecto",
+            detail="Ya existe un proveedor con ese nombre",
         ) from exc
     await session.refresh(provider)
     return ProviderOut.model_validate(provider, from_attributes=True)
@@ -301,11 +338,7 @@ async def list_providers(
     session: AsyncSession = Depends(get_db_session),
 ) -> list[ProviderOut]:
     await get_owned_project(project_id, current_user, session)
-    stmt = (
-        select(ProviderConnection)
-        .where(ProviderConnection.project_id == project_id)
-        .order_by(ProviderConnection.created_at.desc())
-    )
+    stmt = select(ProviderConnection).order_by(ProviderConnection.created_at.desc())
     rows = (await session.execute(stmt)).scalars().all()
     return [ProviderOut.model_validate(r, from_attributes=True) for r in rows]
 
@@ -320,10 +353,8 @@ async def update_provider(
 ) -> ProviderOut:
     await get_owned_project(project_id, current_user, session)
     provider = await session.get(ProviderConnection, provider_id)
-    if not provider or provider.project_id != project_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Proveedor no encontrado"
-        )
+    if not provider:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proveedor no encontrado")
     if payload.name is not None:
         provider.name = payload.name.strip()
     if payload.provider_type is not None:
@@ -363,10 +394,8 @@ async def delete_provider(
 ) -> None:
     await get_owned_project(project_id, current_user, session)
     provider = await session.get(ProviderConnection, provider_id)
-    if not provider or provider.project_id != project_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Proveedor no encontrado"
-        )
+    if not provider:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proveedor no encontrado")
     await session.delete(provider)
     await session.commit()
 
@@ -386,10 +415,11 @@ async def list_provider_models(
     """Consulta el endpoint /models del proveedor usando el secreto cifrado en servidor."""
     await get_owned_project(project_id, current_user, session)
     provider = await session.get(ProviderConnection, provider_id)
-    if not provider or provider.project_id != project_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Proveedor no encontrado"
-        )
+    if not provider:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proveedor no encontrado")
+
+    if provider.provider_type == GEMINI_ACP_PROVIDER_TYPE:
+        return list(_GEMINI_ACP_MODELS)
 
     headers = {"Accept": "application/json"}
     if provider.credential_id:
@@ -441,3 +471,98 @@ async def list_provider_models(
                 )
     models.sort(key=lambda m: m.id.lower())
     return models
+
+
+@router.get(
+    "/{project_id}/providers/discover-local",
+    response_model=list[LocalProviderDiscoveryOut],
+)
+async def discover_local_providers(
+    project_id: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> list[LocalProviderDiscoveryOut]:
+    """Detecta servidores locales Ollama y LM Studio alcanzables y lista sus modelos."""
+    await get_owned_project(project_id, current_user, session)
+    hosts = [h.strip() for h in settings.local_discovery_hosts.split(",") if h.strip()]
+    if not hosts:
+        hosts = ["127.0.0.1"]
+    transport = getattr(request.app.state, "provider_http_transport", None)
+    timeout = max(0.3, float(settings.local_discovery_timeout_seconds))
+
+    async def _probe_ollama(
+        client: httpx.AsyncClient, host: str
+    ) -> LocalProviderDiscoveryOut | None:
+        url = f"http://{host}:11434/api/tags"
+        try:
+            resp = await client.get(url)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            raw_models = data.get("models") if isinstance(data, dict) else []
+            names = [
+                str(item["name"]).strip()
+                for item in (raw_models or [])
+                if isinstance(item, dict) and item.get("name")
+            ]
+            return LocalProviderDiscoveryOut(
+                name=f"Ollama ({host})",
+                provider_type="openai_compatible",
+                base_url=f"http://{host}:11434/v1",
+                models=sorted(set(names)),
+                reachable=True,
+                source="ollama",
+            )
+        except Exception:
+            return None
+
+    async def _probe_lmstudio(
+        client: httpx.AsyncClient, host: str
+    ) -> LocalProviderDiscoveryOut | None:
+        url = f"http://{host}:1234/v1/models"
+        try:
+            resp = await client.get(url)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            raw_models = data.get("data") if isinstance(data, dict) else []
+            names = [
+                str(item["id"]).strip()
+                for item in (raw_models or [])
+                if isinstance(item, dict) and item.get("id")
+            ]
+            return LocalProviderDiscoveryOut(
+                name=f"LM Studio ({host})",
+                provider_type="openai_compatible",
+                base_url=f"http://{host}:1234/v1",
+                models=sorted(set(names)),
+                reachable=True,
+                source="lmstudio",
+            )
+        except Exception:
+            return None
+
+    client_kwargs: dict[str, Any] = {"timeout": timeout}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        tasks: list[Any] = []
+        for host in hosts:
+            tasks.append(_probe_ollama(client, host))
+            tasks.append(_probe_lmstudio(client, host))
+        results = await asyncio.gather(*tasks)
+
+    discovered: list[LocalProviderDiscoveryOut] = []
+    seen_sources: set[str] = set()
+    for item in results:
+        if item is None:
+            continue
+        # Evita duplicados cuando localhost y host.docker.internal apuntan al mismo servidor.
+        if item.source in seen_sources:
+            continue
+        seen_sources.add(item.source)
+        discovered.append(item)
+    return discovered

@@ -13,7 +13,7 @@ from app.api.deps import get_app_settings, get_current_user, get_db_session, get
 from app.api.projects import get_owned_project
 from app.core.config import Settings
 from app.core.security import SecretVault, generate_uuidv7
-from app.domain.enums import WorktreeStatus
+from app.domain.enums import CLI_PROVIDER_TYPES, WorktreeStatus
 from app.infrastructure.db.models import (
     AgentProfile,
     AgentWorktree,
@@ -135,17 +135,23 @@ async def attach_git_repo(
     project.git_credential_id = payload.credential_id
     await session.flush()
 
-    # Asegurar worktrees activos para agentes de código (coder/frontend/backend) con opencode_cli
+    # Asegurar worktrees activos para agentes de código (coder/frontend/backend) con CLI persistente
     cli_coding_agents = (
-        await session.execute(
-            select(AgentProfile)
-            .join(ProviderConnection, AgentProfile.provider_connection_id == ProviderConnection.id)
-            .where(
-                AgentProfile.project_id == project.id,
-                ProviderConnection.provider_type == "opencode_cli",
+        (
+            await session.execute(
+                select(AgentProfile)
+                .join(
+                    ProviderConnection, AgentProfile.provider_connection_id == ProviderConnection.id
+                )
+                .where(
+                    AgentProfile.project_id == project.id,
+                    ProviderConnection.provider_type.in_(CLI_PROVIDER_TYPES),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     for ag in cli_coding_agents:
         await ensure_active_agent_worktree(
             session,
@@ -175,13 +181,17 @@ async def get_git_workspace_status(
     if not project.git_local_path:
         return {"attached": False, "worktrees_count": 0}
     wt_rows = (
-        await session.execute(
-            select(AgentWorktree).where(
-                AgentWorktree.project_id == project.id,
-                AgentWorktree.status == WorktreeStatus.ACTIVE.value,
+        (
+            await session.execute(
+                select(AgentWorktree).where(
+                    AgentWorktree.project_id == project.id,
+                    AgentWorktree.status == WorktreeStatus.ACTIVE.value,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     try:
         repo_status = await get_repo_status(Path(project.git_local_path))
     except GitWorkspaceError as exc:
@@ -244,13 +254,17 @@ async def list_worktrees(
 ) -> list[WorktreeOut]:
     await get_owned_project(project_id, current_user, session)
     rows = (
-        await session.execute(
-            select(AgentWorktree)
-            .where(AgentWorktree.project_id == project_id)
-            .order_by(AgentWorktree.created_at.desc())
-            .limit(50)
+        (
+            await session.execute(
+                select(AgentWorktree)
+                .where(AgentWorktree.project_id == project_id)
+                .order_by(AgentWorktree.created_at.desc())
+                .limit(50)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return [await _serialize_worktree(session, w) for w in rows]
 
 
