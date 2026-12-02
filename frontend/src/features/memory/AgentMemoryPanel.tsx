@@ -1,8 +1,14 @@
 "use client";
 
-import { Brain, Check, History, Pencil, Plus, Trash2, X } from "lucide-react";
+import { BookMarked, Brain, Check, History, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { AgentMemoryItem, AgentProfile, apiFetch, Conversation } from "@/lib/api";
+import {
+  AgentEpisodicNoteItem,
+  AgentMemoryItem,
+  AgentProfile,
+  apiFetch,
+  Conversation,
+} from "@/lib/api";
 
 interface AgentMemoryPanelProps {
   projectId: string;
@@ -40,6 +46,8 @@ export function AgentMemoryPanel({
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [episodicNotes, setEpisodicNotes] = useState<AgentEpisodicNoteItem[]>([]);
+  const [consolidatingEpisodic, setConsolidatingEpisodic] = useState(false);
 
   useEffect(() => {
     if (agents.length === 0) {
@@ -83,9 +91,58 @@ export function AgentMemoryPanel({
     }
   }, [projectId, selectedAgentId, onError]);
 
+  const loadEpisodicNotes = useCallback(async () => {
+    if (!selectedAgentId) {
+      setEpisodicNotes([]);
+      return;
+    }
+    try {
+      const list = await apiFetch<AgentEpisodicNoteItem[]>(
+        `/api/v1/projects/${projectId}/agents/${selectedAgentId}/episodic-notes`
+      );
+      setEpisodicNotes(list);
+    } catch {
+      setEpisodicNotes([]);
+    }
+  }, [projectId, selectedAgentId]);
+
   useEffect(() => {
     void loadAgentMemory();
-  }, [loadAgentMemory, pendingMemory]);
+    void loadEpisodicNotes();
+  }, [loadAgentMemory, loadEpisodicNotes, pendingMemory]);
+
+  async function handleConsolidateEpisodic() {
+    if (!selectedAgentId) return;
+    setConsolidatingEpisodic(true);
+    onError(null);
+    try {
+      await apiFetch(
+        `/api/v1/projects/${projectId}/agents/${selectedAgentId}/episodic-notes/consolidate`,
+        { method: "POST" }
+      );
+      await loadEpisodicNotes();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo consolidar el diario episódico");
+    } finally {
+      setConsolidatingEpisodic(false);
+    }
+  }
+
+  async function handleDeleteEpisodicNote(dateKey: string) {
+    if (!selectedAgentId) return;
+    onError(null);
+    try {
+      await apiFetch(
+        `/api/v1/projects/${projectId}/agents/${selectedAgentId}/episodic-notes/${encodeURIComponent(
+          dateKey
+        )}`,
+        { method: "DELETE" }
+      );
+      await loadEpisodicNotes();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo eliminar la nota episódica");
+    }
+  }
 
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const pendingEntries = entries.filter((e) => e.status === "pending");
@@ -491,6 +548,58 @@ export function AgentMemoryPanel({
                   </li>
                 );
               })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {selectedAgentId && (
+        <section className="rounded-2xl border border-border-subtle bg-surface p-5 space-y-3 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-secondary">
+              <BookMarked className="h-4 w-4 text-accent" aria-hidden="true" />
+              <span>Diario Episódico ({episodicNotes.length})</span>
+            </div>
+            <button
+              type="button"
+              disabled={consolidatingEpisodic}
+              onClick={() => void handleConsolidateEpisodic()}
+              className="inline-flex items-center gap-1 rounded-xl border border-accent/40 bg-accent/10 px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-accent/20 disabled:opacity-50 cursor-pointer"
+            >
+              <Sparkles className="h-3 w-3" aria-hidden="true" />
+              <span>{consolidatingEpisodic ? "Consolidando..." : "Consolidar hoy"}</span>
+            </button>
+          </div>
+          {episodicNotes.length === 0 ? (
+            <p className="text-xs text-muted">
+              Todavía no hay notas episódicas para este agente. Usá &quot;Consolidar hoy&quot; para
+              resumir los turnos completados del día.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {episodicNotes.map((note) => (
+                <li
+                  key={note.id}
+                  className="rounded-xl border border-border-subtle bg-elevated p-3 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-foreground">
+                      {note.date_key}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Eliminar nota episódica ${note.date_key}`}
+                      onClick={() => void handleDeleteEpisodicNote(note.date_key)}
+                      className="rounded p-1 text-muted hover:text-red-500 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <p className="text-xs text-secondary whitespace-pre-wrap leading-relaxed">
+                    {note.summary_md}
+                  </p>
+                </li>
+              ))}
             </ul>
           )}
         </section>

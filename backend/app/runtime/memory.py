@@ -7,10 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.security import SecretVault
-from app.domain.enums import MessageSenderType, MessageType
+from app.domain.enums import MessageSenderType, MessageType, RunStatus
+from app.infrastructure.db.base import utcnow
 from app.infrastructure.db.models import (
+    AgentEpisodicNote,
     AgentMemoryEntry,
     AgentProfile,
+    AgentRun,
     Conversation,
     ExecutionEvent,
     Message,
@@ -214,6 +217,7 @@ async def run_background_compaction(
     secret_vault: SecretVault,
     gateway_override: ModelGateway | None = None,
     trigger_run_id: str | None = None,
+    force: bool = False,
 ) -> bool:
     """Ejecuta compactación incremental en background con versionado optimista.
 
@@ -284,6 +288,15 @@ async def run_background_compaction(
                 break
             to_compact.append(m)
             remaining -= len(m.content) + 24
+
+    # Caso C: compactación manual forzada -> conserva al menos los últimos 2 mensajes
+    if not to_compact and force:
+        keep_tail = 2 if len(unsummarized) > 2 else 1
+        to_compact = [
+            m
+            for m in unsummarized[:-keep_tail]
+            if (m.metadata_json or {}).get("streaming") is not True
+        ]
 
     if not to_compact:
         return False
@@ -379,3 +392,137 @@ async def run_background_compaction(
         )
     await session.commit()
     return True
+
+
+def estimate_model_context_window(model_id: str, override: int | None = None) -> int:
+    """Devuelve el tamaño estimado de ventana de contexto del modelo en tokens."""
+    if override is not None and override > 0:
+        return override
+    mid = (model_id or "").lower()
+    if "gemini" in mid:
+        return 1_000_000
+    if "claude" in mid:
+        return 200_000
+    if "deepseek" in mid or "qwen" in mid:
+        return 128_000
+    if "gpt-4o" in mid or "gpt-5" in mid or "o3" in mid or "o4" in mid:
+        return 128_000
+    return 128_000
+
+
+async def consolidate_episodic_memory_for_agent(
+    session: AsyncSession,
+    *,
+    agent: AgentProfile,
+    project_id: str,
+    settings: Settings,
+    secret_vault: SecretVault,
+    gateway_override: ModelGateway | None = None,
+    date_key: str | None = None,
+) -> AgentEpisodicNote | None:
+    """Consolida en `AgentEpisodicNote` los runs completados del día no consolidados aún."""
+    from app.runtime.agent_chat_service import resolve_director_gateway
+
+    target_date = date_key or utcnow().strftime("%Y-%m-%d")
+    note = (
+        await session.execute(
+            select(AgentEpisodicNote).where(
+                AgentEpisodicNote.agent_id == agent.id,
+                AgentEpisodicNote.date_key == target_date,
+            )
+        )
+    ).scalar_one_or_none()
+    already_ids = {str(rid) for rid in ((note.source_run_ids_json if note else None) or [])}
+
+    completed_runs = (
+        (
+            await session.execute(
+                select(AgentRun)
+                .where(
+                    AgentRun.project_id == project_id,
+                    AgentRun.agent_id == agent.id,
+                    AgentRun.status == RunStatus.COMPLETED.value,
+                )
+                .order_by(AgentRun.created_at.desc())
+                .limit(30)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    fresh_runs = [
+        r
+        for r in completed_runs
+        if r.id not in already_ids
+        and r.created_at.strftime("%Y-%m-%d") == target_date
+        and (r.result_text or "").strip()
+    ]
+    if not fresh_runs:
+        return note
+
+    fresh_runs.reverse()
+    bullets: list[str] = []
+    for r in fresh_runs:
+        snippet = " ".join((r.result_text or "").split())[:280]
+        bullets.append(f"- [{r.trigger_type}] {snippet}")
+
+    new_summary = ""
+    project = await session.get(Project, project_id)
+    if gateway_override is not None:
+        gw: ModelGateway | None = gateway_override
+        model_id: str | None = agent.talker_model_id or agent.model_id
+        headers: dict[str, str] | None = None
+    else:
+        gw, model_id, headers = await resolve_director_gateway(
+            session,
+            project=project,
+            secret_vault=secret_vault,
+            fallback_gateway=None,
+            fallback_model_id=agent.talker_model_id or agent.model_id,
+            fallback_headers=None,
+            preferred_agent=agent,
+        )
+
+    if gw is not None and not isinstance(gw, DeterministicMockAdapter) and model_id:
+        try:
+            prompt = (
+                f"Consolidá las acciones y aprendizajes del agente @{agent.slug} del día "
+                f"{target_date} en viñetas Markdown muy breves (máximo 1200 caracteres). "
+                "Preservá decisiones técnicas, archivos o hallazgos concretos.\n\n"
+                f"Resumen previo del día:\n{(note.summary_md if note else '') or '(ninguno)'}\n\n"
+                "Nuevos turnos completados:\n" + "\n".join(bullets)
+            )
+            resp = await gw.complete(
+                model_id=model_id,
+                messages=[{"role": "user", "content": prompt}],
+                tools=None,
+                timeout_seconds=min(30.0, settings.default_llm_timeout_seconds),
+                extra_headers=headers,
+            )
+            new_summary = (resp.content or "").strip()[:2400]
+        except ModelGatewayError:
+            new_summary = ""
+
+    if not new_summary:
+        prev_lines = [
+            line for line in ((note.summary_md if note else "") or "").splitlines() if line.strip()
+        ]
+        combined = prev_lines + bullets
+        new_summary = "\n".join(combined[-15:])[:2400]
+
+    merged_ids = list(already_ids | {r.id for r in fresh_runs})
+    if note is None:
+        note = AgentEpisodicNote(
+            project_id=project_id,
+            agent_id=agent.id,
+            date_key=target_date,
+            summary_md=new_summary,
+            source_run_ids_json=merged_ids,
+        )
+        session.add(note)
+    else:
+        note.summary_md = new_summary
+        note.source_run_ids_json = merged_ids
+    await session.commit()
+    await session.refresh(note)
+    return note

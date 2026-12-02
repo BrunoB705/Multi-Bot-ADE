@@ -8,10 +8,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_app_settings, get_current_user, get_db_session
+from app.api.deps import get_app_settings, get_current_user, get_db_session, get_secret_vault
 from app.api.projects import get_owned_project
 from app.core.config import Settings
-from app.core.security import generate_uuidv7
+from app.core.security import SecretVault, generate_uuidv7
 from app.domain.enums import (
     ConversationChatMode,
     ConversationType,
@@ -36,6 +36,7 @@ from app.infrastructure.db.models import (
 from app.infrastructure.queue.postgres_queue import enqueue_job
 from app.orchestration.policies import ParticipantAgentInfo
 from app.runtime.entry_router import route_user_message
+from app.runtime.memory import estimate_model_context_window, run_background_compaction
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/conversations", tags=["conversations"])
 
@@ -74,9 +75,17 @@ class ConversationOut(BaseModel):
     created_at: datetime
 
 
+class AttachmentRef(BaseModel):
+    path: str = Field(min_length=1, max_length=512)
+    name: str = Field(min_length=1, max_length=256)
+    size_bytes: int = Field(default=0, ge=0)
+    mime_type: str = Field(default="", max_length=120)
+
+
 class MessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=16000)
     reply_to_message_id: str | None = None
+    attachments: list[AttachmentRef] = Field(default_factory=list, max_length=10)
 
 
 class MessageOut(BaseModel):
@@ -191,13 +200,17 @@ async def create_conversation(
         )
 
     agents = (
-        await session.execute(
-            select(AgentProfile).where(
-                AgentProfile.project_id == project_id,
-                AgentProfile.id.in_(unique_agent_ids),
+        (
+            await session.execute(
+                select(AgentProfile).where(
+                    AgentProfile.project_id == project_id,
+                    AgentProfile.id.in_(unique_agent_ids),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if len(agents) != len(unique_agent_ids):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -254,13 +267,17 @@ async def _build_room_context_export(
     conv: Conversation,
 ) -> dict[str, Any]:
     mems = (
-        await session.execute(
-            select(ConversationMemory)
-            .where(ConversationMemory.conversation_id == conv.id)
-            .order_by(ConversationMemory.created_at.asc())
-            .limit(20)
+        (
+            await session.execute(
+                select(ConversationMemory)
+                .where(ConversationMemory.conversation_id == conv.id)
+                .order_by(ConversationMemory.created_at.asc())
+                .limit(20)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     recent_msgs = list(
         (
             await session.execute(
@@ -398,13 +415,17 @@ async def list_conversation_cli_sessions(
     """Lista las sesiones persistentes nativas (ej. opencode_cli) activas en esta sala."""
     await get_owned_project(project_id, current_user, session)
     rows = (
-        await session.execute(
-            select(ProviderSession).where(
-                ProviderSession.project_id == project_id,
-                ProviderSession.conversation_id == conversation_id,
+        (
+            await session.execute(
+                select(ProviderSession).where(
+                    ProviderSession.project_id == project_id,
+                    ProviderSession.conversation_id == conversation_id,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return [
         {
             "id": r.id,
@@ -421,9 +442,7 @@ async def list_conversation_cli_sessions(
     ]
 
 
-@router.delete(
-    "/{conversation_id}/cli-sessions/{agent_id}", status_code=status.HTTP_204_NO_CONTENT
-)
+@router.delete("/{conversation_id}/cli-sessions/{agent_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def reset_conversation_cli_session(
     project_id: str,
     conversation_id: str,
@@ -434,14 +453,18 @@ async def reset_conversation_cli_session(
     """Resetea la sesión CLI nativa de un agente en la sala para que arranque limpia."""
     await get_owned_project(project_id, current_user, session)
     rows = (
-        await session.execute(
-            select(ProviderSession).where(
-                ProviderSession.project_id == project_id,
-                ProviderSession.conversation_id == conversation_id,
-                ProviderSession.agent_id == agent_id,
+        (
+            await session.execute(
+                select(ProviderSession).where(
+                    ProviderSession.project_id == project_id,
+                    ProviderSession.conversation_id == conversation_id,
+                    ProviderSession.agent_id == agent_id,
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     for row in rows:
         await session.delete(row)
     await session.commit()
@@ -489,13 +512,17 @@ async def _cancel_active_conversation_runs(
 ) -> list[str]:
     """Cancela corridas activas o encoladas de una conversación (interrupción o freno)."""
     active_runs = (
-        await session.execute(
-            select(AgentRun).where(
-                AgentRun.conversation_id == conversation_id,
-                AgentRun.status.in_((RunStatus.QUEUED.value, RunStatus.RUNNING.value)),
+        (
+            await session.execute(
+                select(AgentRun).where(
+                    AgentRun.conversation_id == conversation_id,
+                    AgentRun.status.in_((RunStatus.QUEUED.value, RunStatus.RUNNING.value)),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
 
     now = utcnow()
     cancelled_ids: list[str] = []
@@ -623,13 +650,17 @@ async def add_conversation_participants(
 
     unique_agent_ids = list(dict.fromkeys(payload.agent_ids))
     agents = (
-        await session.execute(
-            select(AgentProfile).where(
-                AgentProfile.project_id == project_id,
-                AgentProfile.id.in_(unique_agent_ids),
+        (
+            await session.execute(
+                select(AgentProfile).where(
+                    AgentProfile.project_id == project_id,
+                    AgentProfile.id.in_(unique_agent_ids),
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if len(agents) != len(unique_agent_ids):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -686,12 +717,16 @@ async def list_conversation_memories(
             status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
         )
     rows = (
-        await session.execute(
-            select(ConversationMemory)
-            .where(ConversationMemory.conversation_id == conversation_id)
-            .order_by(ConversationMemory.created_at.asc())
+        (
+            await session.execute(
+                select(ConversationMemory)
+                .where(ConversationMemory.conversation_id == conversation_id)
+                .order_by(ConversationMemory.created_at.asc())
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return [ConversationMemoryOut.model_validate(r, from_attributes=True) for r in rows]
 
 
@@ -738,9 +773,7 @@ async def create_conversation_memory(
     return ConversationMemoryOut.model_validate(mem, from_attributes=True)
 
 
-@router.delete(
-    "/{conversation_id}/memories/{memory_id}", status_code=status.HTTP_204_NO_CONTENT
-)
+@router.delete("/{conversation_id}/memories/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_conversation_memory(
     project_id: str,
     conversation_id: str,
@@ -831,10 +864,14 @@ async def post_message(
     agents_by_id: dict[str, AgentProfile] = {}
     if participant_agent_ids:
         db_agents = (
-            await session.execute(
-                select(AgentProfile).where(AgentProfile.id.in_(participant_agent_ids))
+            (
+                await session.execute(
+                    select(AgentProfile).where(AgentProfile.id.in_(participant_agent_ids))
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         agents_by_id = {a.id: a for a in db_agents}
         for aid in participant_agent_ids:
             ag = agents_by_id.get(aid)
@@ -866,6 +903,14 @@ async def post_message(
 
     turn_correlation_id = generate_uuidv7()
     next_seq = await _next_message_sequence(session, conversation_id)
+    msg_meta: dict[str, Any] = {
+        "correlation_id": turn_correlation_id,
+        "routing_reason": routing.routing_reason,
+        "mentioned_slugs": routing.mentioned_slugs,
+        "ignored_mentions": routing.ignored_mentions,
+    }
+    if payload.attachments:
+        msg_meta["attachments"] = [a.model_dump() for a in payload.attachments]
     msg = Message(
         conversation_id=conversation_id,
         sequence=next_seq,
@@ -874,12 +919,7 @@ async def post_message(
         sender_id=current_user.id,
         message_type=MessageType.CHAT.value,
         content=payload.content.strip(),
-        metadata_json={
-            "correlation_id": turn_correlation_id,
-            "routing_reason": routing.routing_reason,
-            "mentioned_slugs": routing.mentioned_slugs,
-            "ignored_mentions": routing.ignored_mentions,
-        },
+        metadata_json=msg_meta,
     )
     session.add(msg)
     await session.flush()
@@ -891,9 +931,7 @@ async def post_message(
     ]
 
     # Pre-generar IDs para etiquetar `sibling_run_ids` cuando varios agentes responden en paralelo
-    planned_runs: list[tuple[AgentProfile, str]] = [
-        (ag, generate_uuidv7()) for ag in valid_targets
-    ]
+    planned_runs: list[tuple[AgentProfile, str]] = [(ag, generate_uuidv7()) for ag in valid_targets]
     enqueued_run_ids: list[str] = []
     for agent, planned_id in planned_runs:
         sibling_ids = [rid for other_ag, rid in planned_runs if other_ag.id != agent.id]
@@ -950,3 +988,160 @@ async def post_message(
 
     await session.commit()
     return result
+
+
+class ConversationContextStatusOut(BaseModel):
+    conversation_id: str
+    estimated_tokens: int
+    context_window_tokens: int
+    usage_percent: float
+    unsummarized_messages: int
+    summary_version: int
+    has_cli_session: bool
+
+
+class ConversationCompactOut(BaseModel):
+    compacted: bool
+    summary_version: int
+    rotated_cli_sessions: int
+
+
+@router.get("/{conversation_id}/context-status", response_model=ConversationContextStatusOut)
+async def get_conversation_context_status(
+    project_id: str,
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ConversationContextStatusOut:
+    await get_owned_project(project_id, current_user, session)
+    conv = await session.get(Conversation, conversation_id)
+    if not conv or conv.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
+        )
+
+    msgs = (
+        (
+            await session.execute(
+                select(Message).where(
+                    Message.conversation_id == conversation_id,
+                    Message.message_type != MessageType.PROGRESS_ACK.value,
+                    Message.sender_type != MessageSenderType.SYSTEM.value,
+                    Message.sequence > conv.summary_through_sequence,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    unsummarized_chars = sum(len(m.content) + 24 for m in msgs) + len(conv.summary_text or "")
+    char_estimated_tokens = max(0, unsummarized_chars // 4 + (350 if msgs else 0))
+
+    last_input_tokens = (
+        await session.execute(
+            select(AgentRun.input_tokens)
+            .where(
+                AgentRun.conversation_id == conversation_id,
+                AgentRun.status == RunStatus.COMPLETED.value,
+                AgentRun.input_tokens > 0,
+            )
+            .order_by(AgentRun.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    estimated_tokens = max(char_estimated_tokens, int(last_input_tokens or 0))
+
+    agents = (
+        (
+            await session.execute(
+                select(AgentProfile)
+                .join(
+                    ConversationParticipant,
+                    ConversationParticipant.participant_id == AgentProfile.id,
+                )
+                .where(
+                    ConversationParticipant.conversation_id == conversation_id,
+                    ConversationParticipant.participant_type == ParticipantType.AGENT.value,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if agents:
+        context_window = min(
+            estimate_model_context_window(a.model_id, a.context_window_tokens) for a in agents
+        )
+    else:
+        context_window = 128_000
+
+    has_cli_session = (
+        await session.execute(
+            select(ProviderSession.id)
+            .where(
+                ProviderSession.conversation_id == conversation_id,
+                ProviderSession.status == "active",
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none() is not None
+
+    usage_percent = round(min(100.0, (estimated_tokens / max(1, context_window)) * 100.0), 1)
+    return ConversationContextStatusOut(
+        conversation_id=conversation_id,
+        estimated_tokens=estimated_tokens,
+        context_window_tokens=context_window,
+        usage_percent=usage_percent,
+        unsummarized_messages=len(msgs),
+        summary_version=conv.summary_version,
+        has_cli_session=has_cli_session,
+    )
+
+
+@router.post("/{conversation_id}/compact", response_model=ConversationCompactOut)
+async def compact_conversation_now(
+    project_id: str,
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+    vault: SecretVault = Depends(get_secret_vault),
+) -> ConversationCompactOut:
+    await get_owned_project(project_id, current_user, session)
+    conv = await session.get(Conversation, conversation_id)
+    if not conv or conv.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
+        )
+
+    compacted = await run_background_compaction(
+        session,
+        conversation_id=conversation_id,
+        settings=settings,
+        secret_vault=vault,
+        force=True,
+    )
+    active_cli = (
+        (
+            await session.execute(
+                select(ProviderSession).where(
+                    ProviderSession.conversation_id == conversation_id,
+                    ProviderSession.status == "active",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    rotated = 0
+    for ps in active_cli:
+        ps.status = "rotated"
+        rotated += 1
+    if rotated:
+        await session.commit()
+    await session.refresh(conv)
+    return ConversationCompactOut(
+        compacted=compacted,
+        summary_version=conv.summary_version,
+        rotated_cli_sessions=rotated,
+    )
