@@ -80,6 +80,33 @@ export const AVATAR_SWATCHES: readonly AvatarSwatch[] = [
   { name: "Índigo", hex: "#6366f1" },
 ];
 
+export type BotAvatarShape = "circle" | "rounded" | "hexagon" | "shield" | "diamond";
+
+export interface AvatarShapeOption {
+  id: BotAvatarShape;
+  label: string;
+}
+
+export const AVATAR_SHAPES: readonly AvatarShapeOption[] = [
+  { id: "circle", label: "Círculo" },
+  { id: "rounded", label: "Cuadrado" },
+  { id: "hexagon", label: "Hexágono" },
+  { id: "shield", label: "Escudo" },
+  { id: "diamond", label: "Rombo" },
+];
+
+export function resolveAgentAvatarShape(shape?: string | null): BotAvatarShape {
+  switch (shape) {
+    case "rounded":
+    case "hexagon":
+    case "shield":
+    case "diamond":
+      return shape;
+    default:
+      return "circle";
+  }
+}
+
 export function resolveAgentAvatarColor(
   avatarColor?: string | null,
   fallbackKey = "bot"

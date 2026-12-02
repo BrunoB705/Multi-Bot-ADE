@@ -209,6 +209,7 @@ export function CreateConversationModal({
                       slug={a.slug}
                       name={a.name}
                       color={a.avatar_color}
+                      shape={a.avatar_shape}
                       status={a.observable_status}
                       size="sm"
                     />
@@ -275,6 +276,7 @@ export function CreateConversationModal({
                         slug={a.slug}
                         name={a.name}
                         color={a.avatar_color}
+                        shape={a.avatar_shape}
                         size="xs"
                       />
                       <span className="truncate">

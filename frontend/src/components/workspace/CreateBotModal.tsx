@@ -2,8 +2,8 @@
 
 import { Bot, X } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
-import { BotAvatar } from "@/components/BotAvatar";
-import { AVATAR_SWATCHES } from "@/lib/agentColors";
+import { AvatarColorPicker, AvatarShapePicker, BotAvatar } from "@/components/BotAvatar";
+import { AVATAR_SWATCHES, BotAvatarShape } from "@/lib/agentColors";
 import {
   AgentPresetItem,
   AgentProfile,
@@ -44,6 +44,7 @@ export function CreateBotModal({
   const [avatarColor, setAvatarColor] = useState(
     AVATAR_SWATCHES[existingAgentCount % AVATAR_SWATCHES.length].hex
   );
+  const [avatarShape, setAvatarShape] = useState<BotAvatarShape>("circle");
   const [providerId, setProviderId] = useState("");
   const [modelId, setModelId] = useState("");
   const [models, setModels] = useState<ProviderModelItem[]>([]);
@@ -109,6 +110,7 @@ export function CreateBotModal({
     setProviderId("");
     setModelId("");
     setModels([]);
+    setAvatarShape("circle");
     setSendOpencodeSession(true);
   }
 
@@ -127,6 +129,7 @@ export function CreateBotModal({
             name: name.trim(),
             description: description.trim(),
             avatar_color: avatarColor,
+            avatar_shape: avatarShape,
             system_instructions: instructions,
             provider_connection_id: providerId || null,
             model_id: modelId.trim() || "mock-default",
@@ -164,6 +167,7 @@ export function CreateBotModal({
               slug={slug || "bot"}
               name={name || "Nuevo bot"}
               color={avatarColor}
+              shape={avatarShape}
               size="lg"
             />
             <div className="min-w-0">
@@ -239,27 +243,12 @@ export function CreateBotModal({
 
           <div className="space-y-1.5">
             <p className="text-[11px] font-medium text-secondary">Color de avatar</p>
-            <div className="flex flex-wrap items-center gap-2">
-              {AVATAR_SWATCHES.map((swatch) => {
-                const selected = avatarColor.toLowerCase() === swatch.hex.toLowerCase();
-                return (
-                  <button
-                    key={swatch.hex}
-                    type="button"
-                    aria-label={`Color ${swatch.name}`}
-                    aria-pressed={selected}
-                    title={swatch.name}
-                    onClick={() => setAvatarColor(swatch.hex)}
-                    style={{ backgroundColor: swatch.hex }}
-                    className={`h-6 w-6 rounded-full transition-transform cursor-pointer ${
-                      selected
-                        ? "scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-elevated"
-                        : "opacity-80 hover:opacity-100 hover:scale-105"
-                    }`}
-                  />
-                );
-              })}
-            </div>
+            <AvatarColorPicker value={avatarColor} onChange={setAvatarColor} swatchSize="md" />
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-medium text-secondary">Forma del avatar</p>
+            <AvatarShapePicker value={avatarShape} color={avatarColor} onChange={setAvatarShape} />
           </div>
 
           {providers.length > 0 && (

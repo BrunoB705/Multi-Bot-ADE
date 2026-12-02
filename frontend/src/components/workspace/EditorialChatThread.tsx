@@ -73,8 +73,9 @@ export function EditorialChatThread({
                       slug={ag.slug}
                       name={ag.name}
                       color={ag.avatar_color}
+                      shape={ag.avatar_shape}
                       size="lg"
-                      className="ring-2 ring-canvas"
+                      ringed
                     />
                   ))}
                 </div>
@@ -161,6 +162,7 @@ export function EditorialChatThread({
                   slug={senderAgent.slug}
                   name={senderAgent.name}
                   color={senderAgent.avatar_color}
+                  shape={senderAgent.avatar_shape}
                   size="xs"
                   className="mt-0.5"
                 />
@@ -183,6 +185,7 @@ export function EditorialChatThread({
                       slug={senderAgent.slug}
                       name={senderAgent.name}
                       color={senderAgent.avatar_color}
+                      shape={senderAgent.avatar_shape}
                       status={m.isStreaming ? "working" : undefined}
                       size="sm"
                     />
@@ -360,6 +363,7 @@ export function EditorialChatThread({
                     slug={requester.slug}
                     name={requester.name}
                     color={requester.avatar_color}
+                    shape={requester.avatar_shape}
                     size="xs"
                   />
                 ) : (
@@ -412,9 +416,10 @@ export function EditorialChatThread({
                     slug={ag.slug}
                     name={ag.name}
                     color={ag.avatar_color}
+                    shape={ag.avatar_shape}
                     status={ag.observable_status}
                     size="sm"
-                    className="ring-2 ring-canvas"
+                    ringed
                   />
                 ))}
               </div>
