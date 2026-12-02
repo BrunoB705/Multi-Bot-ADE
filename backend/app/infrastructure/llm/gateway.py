@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -13,6 +14,56 @@ from openai import AsyncOpenAI
 
 _MAX_POOLED_CLIENTS = 32
 _CLIENT_POOL: OrderedDict[tuple[str, str], AsyncOpenAI] = OrderedDict()
+_INVALID_TOOL_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+def _sanitize_tool_name(name: str) -> str:
+    """Convierte nombres de tools (p. ej. `sandbox.read_file`) al patrón `^[a-zA-Z0-9_-]+$`."""
+    return _INVALID_TOOL_NAME_RE.sub("_", name)
+
+
+def _prepare_tools_and_messages(
+    tools: list[dict[str, Any]] | None,
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]], dict[str, str]]:
+    """Sanitiza nombres de tools salientes y devuelve el mapa inverso (sanitizado -> original)."""
+    name_map: dict[str, str] = {}
+    sanitized_tools: list[dict[str, Any]] | None = None
+    if tools:
+        sanitized_tools = []
+        for tool in tools:
+            fn = tool.get("function")
+            if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+                orig = fn["name"]
+                safe = _sanitize_tool_name(orig)
+                name_map[safe] = orig
+                if safe != orig:
+                    sanitized_tools.append({**tool, "function": {**fn, "name": safe}})
+                    continue
+            sanitized_tools.append(tool)
+
+    sanitized_messages: list[dict[str, Any]] = []
+    for msg in messages:
+        tcs = msg.get("tool_calls")
+        if isinstance(tcs, list) and tcs:
+            new_tcs = []
+            changed = False
+            for tc in tcs:
+                fn = tc.get("function") if isinstance(tc, dict) else None
+                if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+                    orig = fn["name"]
+                    safe = _sanitize_tool_name(orig)
+                    if safe != orig:
+                        name_map.setdefault(safe, orig)
+                        new_tcs.append({**tc, "function": {**fn, "name": safe}})
+                        changed = True
+                        continue
+                new_tcs.append(tc)
+            sanitized_messages.append({**msg, "tool_calls": new_tcs} if changed else msg)
+        else:
+            sanitized_messages.append(msg)
+
+    return sanitized_tools, sanitized_messages, name_map
 
 
 def _get_pooled_openai_client(base_url: str, api_key: str | None) -> AsyncOpenAI:
@@ -140,13 +191,16 @@ class OpenAICompatibleAdapter:
         max_tokens: int | None = None,
         reasoning_effort: str | None = None,
     ) -> ModelResponse:
+        sanitized_tools, sanitized_messages, name_map = _prepare_tools_and_messages(
+            tools, messages
+        )
         kwargs: dict[str, Any] = {
             "model": model_id,
-            "messages": messages,
+            "messages": sanitized_messages,
             "timeout": timeout_seconds,
         }
-        if tools:
-            kwargs["tools"] = tools
+        if sanitized_tools:
+            kwargs["tools"] = sanitized_tools
         if extra_headers:
             kwargs["extra_headers"] = extra_headers
         if max_tokens is not None and max_tokens > 0:
@@ -182,7 +236,7 @@ class OpenAICompatibleAdapter:
             parsed_calls.append(
                 ModelToolCall(
                     id=tc.id,
-                    name=tc.function.name,
+                    name=name_map.get(tc.function.name, tc.function.name),
                     arguments=_parse_tool_args(raw_args),
                     raw_arguments=raw_args,
                 )
@@ -216,14 +270,17 @@ class OpenAICompatibleAdapter:
         on_text_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> ModelResponse:
         """Completa con streaming real emitiendo deltas de texto conforme llegan del LLM."""
+        sanitized_tools, sanitized_messages, name_map = _prepare_tools_and_messages(
+            tools, messages
+        )
         base_kwargs: dict[str, Any] = {
             "model": model_id,
-            "messages": messages,
+            "messages": sanitized_messages,
             "timeout": timeout_seconds,
             "stream": True,
         }
-        if tools:
-            base_kwargs["tools"] = tools
+        if sanitized_tools:
+            base_kwargs["tools"] = sanitized_tools
         if extra_headers:
             base_kwargs["extra_headers"] = extra_headers
         if max_tokens is not None and max_tokens > 0:
@@ -316,7 +373,7 @@ class OpenAICompatibleAdapter:
             parsed_calls.append(
                 ModelToolCall(
                     id=entry["id"] or f"tc_stream_{idx}",
-                    name=entry["name"],
+                    name=name_map.get(entry["name"], entry["name"]),
                     arguments=_parse_tool_args(raw_args),
                     raw_arguments=raw_args,
                 )
