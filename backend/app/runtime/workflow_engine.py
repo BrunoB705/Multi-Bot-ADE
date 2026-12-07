@@ -48,7 +48,10 @@ WORKFLOW_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "morning_brief",
         "name": "Resumen matinal",
-        "description": "Cada mañana a las 08:00, recibe 5 líneas de noticias sobre tus temas.",
+        "description": (
+            "Ideal para recibir un digest periódico (noticias, métricas o estado del repo) "
+            "directo como notificación."
+        ),
         "preview": {
             "nodes": [
                 {"x": 16, "y": 42, "w": 52, "h": 34, "tone": "amber"},
@@ -117,7 +120,10 @@ WORKFLOW_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "github_issues",
         "name": "Responder issues nuevos",
-        "description": "Cuando alguien abre un issue en GitHub, respóndelo y añade una etiqueta.",
+        "description": (
+            "Útil para monitorear issues o tickets, redactar una respuesta sugerida y avisar "
+            "en sala de chat y notificación en paralelo."
+        ),
         "preview": {
             "nodes": [
                 {"x": 16, "y": 42, "w": 48, "h": 32, "tone": "amber"},
@@ -207,7 +213,10 @@ WORKFLOW_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "weekly_report",
         "name": "Informe semanal",
-        "description": "Cada viernes a las 16:00, resume la semana. Lo apruebas antes de enviarlo.",
+        "description": (
+            "Pensado para generar reportes periódicos que se pausan en tu Bandeja Activa "
+            "hasta que apruebes guardarlos en Archivos."
+        ),
         "preview": {
             "nodes": [
                 {"x": 14, "y": 42, "w": 44, "h": 30, "tone": "amber"},
@@ -300,8 +309,8 @@ WORKFLOW_TEMPLATES: list[dict[str, Any]] = [
         "key": "price_watch",
         "name": "Vigilar un precio",
         "description": (
-            "Cada mañana a las 09:00, revisa el precio de un producto. "
-            "Recibe un aviso cuando baje de tu límite."
+            "Sirve para controlar precios, cuotas o métricas y disparar una alerta solo "
+            "cuando se cumple una condición."
         ),
         "preview": {
             "nodes": [
@@ -394,7 +403,8 @@ WORKFLOW_TEMPLATES: list[dict[str, Any]] = [
         "key": "social_post",
         "name": "Publicación con imagen",
         "description": (
-            "Escribe una idea. Obtén una publicación corta y un prompt visual listo para usar."
+            "A partir de una idea, dos agentes trabajan en paralelo (copy y concepto visual) "
+            "y guardan el resultado en el Board."
         ),
         "preview": {
             "nodes": [
@@ -489,7 +499,10 @@ WORKFLOW_TEMPLATES: list[dict[str, Any]] = [
     {
         "key": "blank",
         "name": "Lienzo en blanco",
-        "description": "Empezá desde cero conectando tus propios nodos y notas adhesivas.",
+        "description": (
+            "Empezá desde cero conectando activadores, agentes, condiciones, "
+            "aprobaciones y notas adhesivas."
+        ),
         "preview": {"nodes": [], "edges": []},
         "graph": {"nodes": [], "edges": []},
     },
