@@ -68,6 +68,68 @@ function withExternalLinksInNewTab(html: string): string {
   );
 }
 
+function attachIframeScrollGuard(iframe: HTMLIFrameElement): void {
+  const win = iframe.contentWindow;
+  const doc = iframe.contentDocument;
+  if (!win || !doc) return;
+
+  let savedScrollX = 0;
+  let savedScrollY = 0;
+  let hasSavedScroll = false;
+
+  const isCloseHash = (hash: string): boolean => {
+    const h = hash.toLowerCase();
+    return h === "" || h === "#" || h === "#_" || h === "#close" || h === "#cerrar";
+  };
+
+  const restoreScroll = () => {
+    if (!hasSavedScroll) return;
+    const targetX = savedScrollX;
+    const targetY = savedScrollY;
+    hasSavedScroll = false;
+    win.requestAnimationFrame(() => {
+      win.scrollTo(targetX, targetY);
+      setTimeout(() => win.scrollTo(targetX, targetY), 0);
+    });
+  };
+
+  doc.addEventListener(
+    "pointerdown",
+    (e) => {
+      const target = e.target as Element | null;
+      const anchor = target?.closest("a[href^='#']") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const href = (anchor.getAttribute("href") || "").trim();
+      if (!isCloseHash(href) && !doc.querySelector(":target")) {
+        savedScrollX = win.scrollX;
+        savedScrollY = win.scrollY;
+        hasSavedScroll = true;
+      }
+    },
+    true
+  );
+
+  doc.addEventListener(
+    "click",
+    (e) => {
+      const target = e.target as Element | null;
+      const anchor = target?.closest("a[href^='#']") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const href = (anchor.getAttribute("href") || "").trim();
+      if (isCloseHash(href) && hasSavedScroll) {
+        restoreScroll();
+      }
+    },
+    true
+  );
+
+  win.addEventListener("hashchange", () => {
+    if (isCloseHash(win.location.hash) && hasSavedScroll) {
+      restoreScroll();
+    }
+  });
+}
+
 export function FilesPanel({
   projectId,
   compact = false,
@@ -494,6 +556,7 @@ export function FilesPanel({
                       title={preview.name}
                       sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin"
                       src={htmlBlobUrl}
+                      onLoad={(e) => attachIframeScrollGuard(e.currentTarget)}
                       className="w-full h-[460px] rounded-xl border border-border-subtle bg-white"
                     />
                   ) : (
@@ -592,6 +655,7 @@ export function FilesPanel({
                     title={`${preview.name} (ampliado)`}
                     sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin"
                     src={htmlBlobUrl}
+                    onLoad={(e) => attachIframeScrollGuard(e.currentTarget)}
                     className="w-full h-full min-h-[80vh] rounded-xl border border-border-subtle bg-white"
                   />
                 ) : (

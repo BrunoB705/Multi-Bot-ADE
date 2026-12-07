@@ -233,7 +233,7 @@ function WorkflowsStudioInner({
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
   const [saveState, setSaveState] = useState<"saved" | "saving" | "dirty">("saved");
-  const [interactionTool, setInteractionTool] = useState<"select" | "pan">("select");
+  const [interactionTool, setInteractionTool] = useState<"select" | "pan">("pan");
   const [showMinimap, setShowMinimap] = useState(false);
   const [zoomPct, setZoomPct] = useState(100);
 

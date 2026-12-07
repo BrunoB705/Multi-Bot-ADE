@@ -123,9 +123,17 @@ def test_agent_skill_presets_endpoint(tmp_path: Path) -> None:
         assert res.status_code == 200
         presets = res.json()
         slugs = {p["slug"] for p in presets}
-        assert {"coder", "backend", "frontend", "qa", "reviewer", "researcher", "coordinator"}.issubset(
-            slugs
-        )
+        assert {
+            "coder",
+            "backend",
+            "frontend",
+            "qa",
+            "reviewer",
+            "researcher",
+            "coordinator",
+            "monitor",
+            "instructor",
+        }.issubset(slugs)
         coder = next(p for p in presets if p["slug"] == "coder")
         assert coder["name"] == "Implementador"
         assert coder["skill_filename"] == "coder.SKILL.md"
