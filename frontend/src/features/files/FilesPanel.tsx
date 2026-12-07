@@ -76,21 +76,32 @@ function attachIframeScrollGuard(iframe: HTMLIFrameElement): void {
   let savedScrollX = 0;
   let savedScrollY = 0;
   let hasSavedScroll = false;
+  let clearTimer: number | null = null;
 
   const isCloseHash = (hash: string): boolean => {
-    const h = hash.toLowerCase();
-    return h === "" || h === "#" || h === "#_" || h === "#close" || h === "#cerrar";
+    const h = hash.trim().toLowerCase();
+    if (h === "" || h === "#" || h === "#_" || h === "#close" || h === "#cerrar" || h === "#none" || h === "#exit") {
+      return true;
+    }
+    const targetId = h.startsWith("#") ? h.slice(1) : h;
+    return Boolean(targetId && !doc.getElementById(targetId));
   };
 
   const restoreScroll = () => {
     if (!hasSavedScroll) return;
     const targetX = savedScrollX;
     const targetY = savedScrollY;
-    hasSavedScroll = false;
+    win.scrollTo(targetX, targetY);
     win.requestAnimationFrame(() => {
       win.scrollTo(targetX, targetY);
-      setTimeout(() => win.scrollTo(targetX, targetY), 0);
+      window.setTimeout(() => win.scrollTo(targetX, targetY), 0);
+      window.setTimeout(() => win.scrollTo(targetX, targetY), 50);
     });
+    if (clearTimer !== null) window.clearTimeout(clearTimer);
+    clearTimer = window.setTimeout(() => {
+      hasSavedScroll = false;
+      clearTimer = null;
+    }, 120);
   };
 
   doc.addEventListener(
