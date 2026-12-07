@@ -247,3 +247,31 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* React Flow — integración con temas de Multi-Bot ADE */
+.ade-workflow-canvas .react-flow__node {
+  border: none !important;
+  background: transparent !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+}
+
+.ade-workflow-canvas .react-flow__handle {
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.ade-workflow-canvas .react-flow__handle:hover {
+  transform: scale(1.18);
+}
+
+.ade-workflow-canvas .react-flow__minimap {
+  background-color: var(--bg-surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 14px !important;
+  overflow: hidden;
+  box-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.35);
+}
+
+.ade-workflow-canvas .react-flow__attribution {
+  display: none !important;
+}

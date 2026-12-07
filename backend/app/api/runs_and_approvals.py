@@ -16,7 +16,7 @@ from app.api.deps import get_current_user, get_db_session
 from app.api.projects import get_owned_project
 from app.core.security import generate_uuidv7
 from app.domain.enums import (
-    GEMINI_ACP_PROVIDER_TYPE,
+    ACP_PROVIDER_TYPES,
     ApprovalStatus,
     JobStatus,
     PermissionPolicy,
@@ -443,8 +443,37 @@ async def decide_approval(
                 )
             )
             await enqueue_job(session, job_type="execute_run", payload={"run_id": child_run.id})
-    elif appr.tool_name == GEMINI_ACP_PROVIDER_TYPE:
-        # Aprobación inline: el proceso Gemini CLI sigue vivo esperando la decisión
+    elif appr.tool_name == "workflow_approval":
+        args = appr.redacted_args_json or {}
+        wf_run_id = args.get("workflow_run_id")
+        wf_node_id = args.get("node_id")
+        if isinstance(wf_run_id, str) and isinstance(wf_node_id, str):
+            from app.runtime.workflow_engine import resolve_workflow_approval
+
+            await resolve_workflow_approval(
+                session,
+                workflow_run_id=wf_run_id,
+                node_id=wf_node_id,
+                approved=payload.decision == ApprovalStatus.APPROVED,
+                note=payload.decision_note,
+                sync_approval=False,
+                decided_by_user_id=current_user.id,
+            )
+            session.add(
+                ExecutionEvent(
+                    project_id=project_id,
+                    run_id=appr.run_id,
+                    event_type="approval_decided",
+                    payload_json={
+                        "approval_id": appr.id,
+                        "decision": appr.status,
+                        "workflow_run_id": wf_run_id,
+                        "node_id": wf_node_id,
+                    },
+                )
+            )
+    elif appr.tool_name in ACP_PROVIDER_TYPES:
+        # Aprobación inline: el proceso CLI ACP sigue vivo esperando la decisión
         # (polling en cli_session_runner). No se re-encola el run.
         session.add(
             ExecutionEvent(

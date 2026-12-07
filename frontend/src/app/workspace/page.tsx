@@ -5,6 +5,7 @@ import {
   Bell,
   Brain,
   Cpu,
+  GitBranch,
   Import,
   Info,
   Menu,
@@ -46,6 +47,7 @@ import {
   WorkspaceSidebar,
 } from "@/components/workspace/WorkspaceSidebar";
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
+import { WorkflowsStudio } from "@/features/workflows/WorkflowsStudio";
 import { getAgentColor } from "@/lib/agentColors";
 import {
   ActiveInboxData,
@@ -98,7 +100,7 @@ const VALID_INSPECTOR_TABS: ReadonlySet<string> = new Set([
 ]);
 
 export default function WorkspacePage() {
-  const [mainView, setMainView] = useState<"chat" | "settings">("chat");
+  const [mainView, setMainView] = useState<"chat" | "workflows" | "settings">("chat");
   const [rightTab, setRightTab] = useState<InspectorTabId>("pending");
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightPanelWidth, setRightPanelWidth] = useState(RIGHT_PANEL_DEFAULT_WIDTH);
@@ -628,8 +630,13 @@ export default function WorkspacePage() {
 
     es.addEventListener("message_delta", handleMessageDelta as EventListener);
     es.addEventListener("run_started", scheduleActivityRefresh);
+    es.addEventListener("model_request_started", scheduleActivityRefresh);
+    es.addEventListener("tool_call_requested", scheduleActivityRefresh);
+    es.addEventListener("tool_call_succeeded", scheduleActivityRefresh);
+    es.addEventListener("tool_call_failed", scheduleActivityRefresh);
     es.addEventListener("tool_call_completed", scheduleActivityRefresh);
     es.addEventListener("run_completed", scheduleChatRefresh);
+    es.addEventListener("run_failed", scheduleChatRefresh);
     es.addEventListener("run_cancelled", scheduleChatRefresh);
     es.addEventListener("agent_handoff_enqueued", scheduleChatRefresh);
     es.addEventListener("agent_handoff_blocked", scheduleChatRefresh);
@@ -1538,7 +1545,30 @@ export default function WorkspacePage() {
               </button>
             )}
 
-            {mainView === "settings" ? (
+            {mainView === "workflows" ? (
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setMainView("chat")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-elevated px-2.5 py-1 text-xs font-medium text-foreground hover:bg-canvas transition-colors cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Volver al chat</span>
+                </button>
+                <span className="text-xs font-semibold text-foreground truncate">
+                  Flujos de trabajo{activeProject ? ` · ${activeProject.name}` : ""}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Información sobre Flujos de trabajo"
+                  title="Información sobre Flujos de trabajo"
+                  onClick={() => setInfoTabId("workflows")}
+                  className="rounded-lg p-1 text-muted hover:text-foreground hover:bg-elevated transition-colors cursor-pointer shrink-0"
+                >
+                  <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            ) : mainView === "settings" ? (
               <div className="flex items-center gap-2.5 min-w-0">
                 <button
                   type="button"
@@ -1632,6 +1662,20 @@ export default function WorkspacePage() {
 
             <button
               type="button"
+              onClick={() => setMainView((v) => (v === "workflows" ? "chat" : "workflows"))}
+              aria-pressed={mainView === "workflows"}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                mainView === "workflows"
+                  ? "border-border-strong bg-elevated text-foreground"
+                  : "border-border-subtle bg-elevated/80 text-secondary hover:text-foreground hover:border-border-strong"
+              }`}
+            >
+              <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Flujos</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setMainView((v) => (v === "settings" ? "chat" : "settings"))}
               aria-pressed={mainView === "settings"}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
@@ -1674,8 +1718,19 @@ export default function WorkspacePage() {
           </div>
         </header>
 
-        {/* Área principal: Settings full-width o Chat + Panel Derecho */}
-        {mainView === "settings" && activeProject ? (
+        {/* Área principal: Flujos, Settings full-width o Chat + Panel Derecho */}
+        {mainView === "workflows" && activeProject ? (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-canvas">
+            <WorkflowsStudio
+              projectId={activeProject.id}
+              agents={agents}
+              conversations={conversations}
+              providers={providers}
+              onRefreshProject={() => loadProjectData(activeProject.id)}
+              onError={setError}
+            />
+          </div>
+        ) : mainView === "settings" && activeProject ? (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-canvas/30">
             <SettingsPanel
               projectId={activeProject.id}

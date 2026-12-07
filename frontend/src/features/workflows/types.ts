@@ -1,0 +1,124 @@
+"use client";
+
+import { createContext, useContext } from "react";
+import {
+  AgentProfile,
+  Conversation,
+  ProviderItem,
+  ProviderModelItem,
+  WorkflowNodeRunItem,
+} from "@/lib/api";
+
+export type WorkflowNodeKind =
+  | "trigger"
+  | "agent"
+  | "condition"
+  | "approval"
+  | "output"
+  | "note";
+
+export type TriggerKind = "schedule" | "manual" | "input";
+export type ScheduleMode = "daily" | "weekly" | "interval" | "cron";
+export type ConditionOperator =
+  | "contains"
+  | "not_contains"
+  | "equals"
+  | "not_empty"
+  | "regex"
+  | "number_lt"
+  | "number_gt";
+export type OutputKind = "notification" | "chat" | "file" | "board_note";
+export type StickyNoteColor = "amber" | "sky" | "emerald" | "rose" | "violet";
+
+export interface TriggerNodeData extends Record<string, unknown> {
+  label?: string;
+  triggerKind?: TriggerKind;
+  scheduleMode?: ScheduleMode;
+  intervalDays?: number;
+  intervalMinutes?: number;
+  timeOfDay?: string;
+  daysOfWeek?: number[];
+  cronExpression?: string;
+  timezone?: string;
+  inputText?: string;
+  payloadText?: string;
+}
+
+export interface AgentNodeData extends Record<string, unknown> {
+  label?: string;
+  agentId?: string;
+  modelOverride?: string;
+  providerConnectionId?: string;
+  fastMode?: boolean;
+  prompt?: string;
+}
+
+export interface ConditionNodeData extends Record<string, unknown> {
+  label?: string;
+  operator?: ConditionOperator;
+  value?: string;
+  caseSensitive?: boolean;
+}
+
+export interface ApprovalNodeData extends Record<string, unknown> {
+  label?: string;
+  title?: string;
+  instructions?: string;
+}
+
+export interface OutputNodeData extends Record<string, unknown> {
+  label?: string;
+  outputKind?: OutputKind;
+  title?: string;
+  template?: string;
+  conversationId?: string;
+  filePath?: string;
+  boardKind?: "finding" | "decision" | "blocker" | "progress";
+}
+
+export interface StickyNoteNodeData extends Record<string, unknown> {
+  text?: string;
+  color?: StickyNoteColor;
+}
+
+export interface WorkflowCanvasContextValue {
+  agents: AgentProfile[];
+  conversations: Conversation[];
+  providers: ProviderItem[];
+  modelsByProvider: Record<string, ProviderModelItem[]>;
+  nodeRunsById: Record<string, WorkflowNodeRunItem>;
+  activeWorkflowRunId: string | null;
+  runningNodeId: string | null;
+  isExecutingRun: boolean;
+  updateNodeData: (nodeId: string, patch: Record<string, unknown>) => void;
+  deleteNode: (nodeId: string) => void;
+  runFromTrigger: (nodeId: string) => void;
+  runSingleNode: (nodeId: string) => void;
+  decideApprovalNode: (nodeId: string, approved: boolean) => void;
+  fetchProviderModels: (providerId: string) => void;
+  getUpstreamNodes: (nodeId: string) => Array<{ id: string; label: string; type: string }>;
+}
+
+const noop = () => {};
+
+export const WorkflowCanvasContext = createContext<WorkflowCanvasContextValue>({
+  agents: [],
+  conversations: [],
+  providers: [],
+  modelsByProvider: {},
+  nodeRunsById: {},
+  activeWorkflowRunId: null,
+  runningNodeId: null,
+  isExecutingRun: false,
+  updateNodeData: noop,
+  deleteNode: noop,
+  runFromTrigger: noop,
+  runSingleNode: noop,
+  decideApprovalNode: noop,
+  fetchProviderModels: noop,
+  getUpstreamNodes: () => [],
+});
+
+export function useWorkflowCanvas(): WorkflowCanvasContextValue {
+  return useContext(WorkflowCanvasContext);
+}

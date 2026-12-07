@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+import os
+import sys
 from contextlib import asynccontextmanager
+
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +28,7 @@ from app.api.runs_and_approvals import router as runs_and_approvals_router
 from app.api.search import router as search_router
 from app.api.skills import router as skills_router
 from app.api.voice import router as voice_router
+from app.api.workflows import router as workflows_router
 from app.api.workspace import router as workspace_router
 from app.core.config import Settings, get_settings
 from app.core.security import SecretVault, SessionManager
@@ -96,7 +103,26 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(search_router)
     app.include_router(skills_router)
     app.include_router(browser_live_router)
+    app.include_router(workflows_router)
     return app
 
 
 app = create_app()
+
+
+def run_api_server() -> None:
+    """Inicia la API asegurando `SelectorEventLoop` en Windows para psycopg async."""
+    import uvicorn
+
+    port = int(os.environ.get("ADE_API_PORT", "8001"))
+    host = os.environ.get("ADE_API_HOST", "0.0.0.0")
+    if sys.platform == "win32":
+        config = uvicorn.Config("app.main:app", host=host, port=port, loop="none")
+        server = uvicorn.Server(config)
+        asyncio.run(server.serve(), loop_factory=asyncio.SelectorEventLoop)
+    else:
+        uvicorn.run("app.main:app", host=host, port=port)
+
+
+if __name__ == "__main__":
+    run_api_server()

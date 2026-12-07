@@ -82,6 +82,25 @@ class RunTriggerType(StrEnum):
     DELEGATION = "delegation"
     MANUAL_TASK = "manual_task"
     SCHEDULED_ROUTINE = "scheduled_routine"
+    WORKFLOW_NODE = "workflow_node"
+
+
+class WorkflowRunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    AWAITING_APPROVAL = "awaiting_approval"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class WorkflowNodeRunStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    AWAITING_APPROVAL = "awaiting_approval"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
 
 
 class RiskLevel(StrEnum):
@@ -218,4 +237,13 @@ def derive_agent_status(
 # Proveedores con motor CLI persistente (sesión nativa por sala+agente).
 OPENCODE_CLI_PROVIDER_TYPE = "opencode_cli"
 GEMINI_ACP_PROVIDER_TYPE = "gemini_acp"
-CLI_PROVIDER_TYPES: tuple[str, ...] = (OPENCODE_CLI_PROVIDER_TYPE, GEMINI_ACP_PROVIDER_TYPE)
+ANTIGRAVITY_ACP_PROVIDER_TYPE = "antigravity_acp"
+ACP_PROVIDER_TYPES: tuple[str, ...] = (
+    GEMINI_ACP_PROVIDER_TYPE,
+    ANTIGRAVITY_ACP_PROVIDER_TYPE,
+)
+CLI_PROVIDER_TYPES: tuple[str, ...] = (
+    OPENCODE_CLI_PROVIDER_TYPE,
+    GEMINI_ACP_PROVIDER_TYPE,
+    ANTIGRAVITY_ACP_PROVIDER_TYPE,
+)

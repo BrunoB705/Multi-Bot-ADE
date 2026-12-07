@@ -18,6 +18,8 @@ from app.core.security import (
     redact_text,
 )
 from app.domain.enums import (
+    ACP_PROVIDER_TYPES,
+    ANTIGRAVITY_ACP_PROVIDER_TYPE,
     CLI_PROVIDER_TYPES,
     GEMINI_ACP_PROVIDER_TYPE,
     ApprovalStatus,
@@ -214,14 +216,22 @@ async def _build_delta_cli_prompt(
     if handoff_inst:
         lines.append(f"\nInstrucción del flujo automático:\n{handoff_inst}")
 
-    if run.trigger_type == RunTriggerType.SCHEDULED_ROUTINE.value:
-        routine_name = str(input_json.get("routine_name") or "Rutina")
-        routine_inst = str(input_json.get("instruction") or "").strip()
-        if routine_inst:
-            lines.append(f"[Rutina programada: {routine_name}]\n{routine_inst}")
+    if run.trigger_type in (
+        RunTriggerType.SCHEDULED_ROUTINE.value,
+        RunTriggerType.WORKFLOW_NODE.value,
+    ):
+        inst = str(input_json.get("instruction") or "").strip()
+        if run.trigger_type == RunTriggerType.WORKFLOW_NODE.value:
+            wf_name = str(input_json.get("workflow_name") or "Flujo de trabajo")
+            if inst:
+                lines.append(f"[Paso de flujo de trabajo: {wf_name}]\n{inst}")
+        else:
+            routine_name = str(input_json.get("routine_name") or "Rutina")
+            if inst:
+                lines.append(f"[Rutina programada: {routine_name}]\n{inst}")
         if reports_dir is not None:
             lines.append(
-                "Si esta rutina genera un reporte o archivo (.md, .html, etc.), "
+                "Si esta ejecución genera un reporte o archivo (.md, .html, etc.), "
                 f"guardalo en: {reports_dir}"
             )
 
@@ -270,10 +280,24 @@ async def execute_cli_provider_run(
     provider_type = (
         provider.provider_type if provider.provider_type in CLI_PROVIDER_TYPES else "opencode_cli"
     )
-    is_gemini = provider_type == GEMINI_ACP_PROVIDER_TYPE
-    provider_label = "Gemini CLI" if is_gemini else "OpenCode CLI"
+    is_acp = provider_type in ACP_PROVIDER_TYPES
+    is_antigravity = provider_type == ANTIGRAVITY_ACP_PROVIDER_TYPE
+    if is_antigravity:
+        provider_label = "Antigravity CLI"
+    elif provider_type == GEMINI_ACP_PROVIDER_TYPE:
+        provider_label = "Gemini CLI"
+    else:
+        provider_label = "OpenCode CLI"
     adapter: Any
-    if is_gemini:
+    if is_antigravity:
+        adapter = gemini_adapter or GeminiAcpAdapter(
+            binary_path=settings.antigravity_cli_binary or None,
+            acp_flag=settings.antigravity_acp_subcommand,
+            cli_model_flag=False,
+            set_model_via_rpc=True,
+            provider_label=provider_label,
+        )
+    elif is_acp:
         adapter = gemini_adapter or GeminiAcpAdapter(
             binary_path=settings.gemini_cli_binary or None,
             acp_flag=settings.gemini_acp_flag,
@@ -287,7 +311,12 @@ async def execute_cli_provider_run(
         conversation_id=run.conversation_id,
         default_sandbox_root=settings.sandbox_root,
     )
-    selected_model = agent.model_id or "default"
+    raw_model_override = (run.input_json or {}).get("model_override")
+    selected_model = (
+        raw_model_override.strip()
+        if isinstance(raw_model_override, str) and raw_model_override.strip()
+        else (agent.model_id or "default")
+    )
     raw_effort = (agent.config_json or {}).get("reasoning_effort")
     reasoning_effort = (
         raw_effort.strip().lower() if isinstance(raw_effort, str) and raw_effort.strip() else None
@@ -455,6 +484,8 @@ async def execute_cli_provider_run(
             settings=settings,
             emit_event=emit_event,
             should_cancel=_should_cancel,
+            provider_type=provider_type,
+            provider_label=provider_label,
         )
 
     async def _invoke_cli_turn(
@@ -463,7 +494,7 @@ async def execute_cli_provider_run(
         turn_ext_sid: str | None,
     ) -> Any:
         extra_kwargs: dict[str, Any] = {}
-        if is_gemini:
+        if is_acp:
             extra_kwargs["permission_handler"] = _handle_acp_permission
             extra_kwargs["timeout_seconds"] = settings.gemini_acp_turn_timeout_seconds
         return await adapter.run_turn(
@@ -560,6 +591,11 @@ async def execute_cli_provider_run(
     run.result_text = final_text
     run.status = RunStatus.COMPLETED.value
     run.finished_at = utcnow()
+    if run.trigger_type == RunTriggerType.WORKFLOW_NODE.value:
+        run.checkpoint_json = {
+            **(run.checkpoint_json or {}),
+            "final_text": final_text,
+        }
 
     result_msg: Message | None = None
     if final_text and run.conversation_id and run.trigger_type != RunTriggerType.DELEGATION.value:
@@ -698,13 +734,16 @@ async def _wait_for_inline_approval(
     settings: Settings,
     emit_event: Any,
     should_cancel: Any,
+    provider_type: str = GEMINI_ACP_PROVIDER_TYPE,
+    provider_label: str = "Gemini CLI",
     poll_interval_seconds: float = 1.0,
 ) -> str:
     """Crea una `Approval` inline y espera la decisión humana sin soltar el proceso ACP.
 
     A diferencia de las tools nativas (que pausan el run y se reanudan con `resume_run`),
-    el proceso de Gemini CLI queda bloqueado esperando la respuesta, por eso la aprobación
-    se marca con `tool_name="gemini_acp"` y el endpoint de decisión no re-encola el run.
+    el proceso ACP queda bloqueado esperando la respuesta, por eso la aprobación
+    se marca con `tool_name=provider_type` (`gemini_acp` o `antigravity_acp`) y el
+    endpoint de decisión no re-encola el run.
     """
     from app.runtime.acp_permissions import extract_shell_command
 
@@ -725,7 +764,7 @@ async def _wait_for_inline_approval(
         project_id=run.project_id,
         run_id=run.id,
         agent_id=agent.id,
-        tool_name=GEMINI_ACP_PROVIDER_TYPE,
+        tool_name=provider_type,
         action_name=action,
         idempotency_key=f"{run.id}:acp-perm:{req.tool_call_id or generate_uuidv7()}"[:200],
         risk_level=risk.value,
@@ -739,10 +778,10 @@ async def _wait_for_inline_approval(
         run_id=run.id,
         tool_execution_id=te.id,
         agent_id=agent.id,
-        tool_name=GEMINI_ACP_PROVIDER_TYPE,
+        tool_name=provider_type,
         action_name=action,
         risk_level=risk.value,
-        args_sha256=canonical_args_sha256(GEMINI_ACP_PROVIDER_TYPE, action, args),
+        args_sha256=canonical_args_sha256(provider_type, action, args),
         redacted_args_json=redacted_args,
         status=ApprovalStatus.PENDING.value,
         expires_at=utcnow() + timedelta(seconds=settings.approval_ttl_seconds),
@@ -754,12 +793,12 @@ async def _wait_for_inline_approval(
         session,
         run,
         "approval_requested",
-        {"approval_id": appr.id, "tool": f"{GEMINI_ACP_PROVIDER_TYPE}.{action}", "inline": True},
+        {"approval_id": appr.id, "tool": f"{provider_type}.{action}", "inline": True},
     )
     await notify_project_owner_push(
         session,
         project_id=run.project_id,
-        title=f"@{agent.slug} pide aprobación (Gemini CLI)",
+        title=f"@{agent.slug} pide aprobación ({provider_label})",
         body=(args.get("command") or req.title or reason)[:200],
         data={"type": "approval", "project_id": run.project_id, "approval_id": appr.id},
     )

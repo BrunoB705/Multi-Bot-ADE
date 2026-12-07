@@ -1,0 +1,432 @@
+from __future__ import annotations
+
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import update
+
+from app.core.config import Settings
+from app.core.security import SecretVault
+from app.infrastructure.db.base import utcnow
+from app.infrastructure.db.models import Workflow
+from app.infrastructure.llm.gateway import ModelResponse
+from app.main import create_app
+from app.runtime.runner import AgentRuntime
+from app.runtime.workflow_engine import tick_due_workflows
+from app.worker import run_worker_once
+from tests.helpers import TEST_MASTER_KEY
+
+
+class _ScriptedWorkflowGateway:
+    def __init__(self, responses: list[str] | None = None) -> None:
+        self.responses = list(responses or ["Respuesta del agente en flujo."])
+        self.prompts: list[str] = []
+        self.models: list[str] = []
+
+    async def complete(
+        self,
+        *,
+        model_id: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        timeout_seconds: float = 60.0,
+        extra_headers: dict[str, str] | None = None,
+    ) -> ModelResponse:
+        del tools, timeout_seconds, extra_headers
+        self.models.append(model_id)
+        user_msgs = [str(m.get("content", "")) for m in messages if m.get("role") == "user"]
+        self.prompts.append(user_msgs[-1] if user_msgs else "")
+        idx = min(len(self.prompts) - 1, len(self.responses) - 1)
+        return ModelResponse(content=self.responses[idx], model_id=model_id)
+
+
+def _make_app(tmp_path: Path) -> Any:
+    db_file = tmp_path / "workflows.db"
+    settings = Settings(
+        master_key=TEST_MASTER_KEY,
+        database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        owner_email="owner@local.ade",
+        owner_password="secret-password-123",
+        session_secret="test-session-secret",
+        sandbox_root=tmp_path / "sandbox",
+    )
+    return create_app(settings_override=settings)
+
+
+def _login_and_bootstrap(client: TestClient) -> tuple[str, str, str]:
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": "owner@local.ade", "password": "secret-password-123"},
+        ).status_code
+        == 200
+    )
+    pid = client.post("/api/v1/projects", json={"name": "Workflows Project"}).json()["id"]
+    agent = client.post(
+        f"/api/v1/projects/{pid}/agents",
+        json={"slug": "tester", "name": "Agente de pruebas"},
+    ).json()
+    conv = client.post(
+        f"/api/v1/projects/{pid}/conversations",
+        json={"type": "direct", "title": "Sala Flujos", "agent_ids": [agent["id"]]},
+    ).json()
+    return pid, agent["id"], conv["id"]
+
+
+async def _drain_worker(app: Any, gateway: Any, max_jobs: int = 10) -> int:
+    runtime = AgentRuntime(
+        settings=app.state.settings,
+        secret_vault=SecretVault(app.state.settings.master_key),
+        model_gateway_override=gateway,
+    )
+    processed = 0
+    for _ in range(max_jobs):
+        did = await run_worker_once(
+            session_factory=app.state.session_factory,
+            runtime=runtime,
+            worker_id="test-workflow-worker",
+        )
+        if not did:
+            break
+        processed += 1
+    return processed
+
+
+@pytest.mark.asyncio
+async def test_workflows_templates_crud_outputs_single_step_and_notes(tmp_path: Path) -> None:
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        pid, agent_id, conv_id = _login_and_bootstrap(client)
+
+        # 1. Plantillas disponibles (incluye lienzo en blanco y plantillas OpenBot)
+        tpls = client.get(f"/api/v1/projects/{pid}/workflows/templates")
+        assert tpls.status_code == 200
+        keys = {t["key"] for t in tpls.json()}
+        assert {
+            "morning_brief",
+            "github_issues",
+            "weekly_report",
+            "price_watch",
+            "social_post",
+            "blank",
+        }.issubset(keys)
+
+        # 2. Crear desde plantilla `morning_brief` (hidrata agente del proyecto)
+        created = client.post(
+            f"/api/v1/projects/{pid}/workflows",
+            json={"template_key": "morning_brief"},
+        )
+        assert created.status_code == 201
+        wf = created.json()
+        assert wf["name"] == "Resumen matinal"
+        agent_nodes = [n for n in wf["graph_json"]["nodes"] if n["type"] == "agent"]
+        assert len(agent_nodes) == 1
+        assert agent_nodes[0]["data"]["agentId"] == agent_id
+
+        # 3. Activar programación calcula `next_run_at`; pausar lo limpia
+        enabled_res = client.patch(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}",
+            json={"is_enabled": True},
+        )
+        assert enabled_res.status_code == 200
+        assert enabled_res.json()["next_run_at"] is not None
+
+        paused_res = client.patch(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}",
+            json={"is_enabled": False},
+        )
+        assert paused_res.status_code == 200
+        assert paused_res.json()["next_run_at"] is None
+
+        # 4. Agregar nota adhesiva libre + fan-out a Chat, Archivo y Nota en Board
+        custom_graph = {
+            "nodes": [
+                {
+                    "id": "trigger-1",
+                    "type": "trigger",
+                    "position": {"x": 50, "y": 100},
+                    "data": {"triggerKind": "input", "inputText": "Tema: Lanzamiento v2"},
+                },
+                {
+                    "id": "agent-1",
+                    "type": "agent",
+                    "position": {"x": 350, "y": 100},
+                    "data": {
+                        "agentId": agent_id,
+                        "modelOverride": "custom-fast-model",
+                        "prompt": "Resumí: {{input}}",
+                    },
+                },
+                {
+                    "id": "out-chat",
+                    "type": "output",
+                    "position": {"x": 700, "y": 40},
+                    "data": {
+                        "outputKind": "chat",
+                        "title": "Reporte Chat",
+                        "conversationId": conv_id,
+                    },
+                },
+                {
+                    "id": "out-file",
+                    "type": "output",
+                    "position": {"x": 700, "y": 180},
+                    "data": {
+                        "outputKind": "file",
+                        "title": "Reporte MD",
+                        "filePath": "reports/workflow_test.md",
+                    },
+                },
+                {
+                    "id": "out-board",
+                    "type": "output",
+                    "position": {"x": 700, "y": 320},
+                    "data": {
+                        "outputKind": "board_note",
+                        "title": "Nota Board",
+                        "boardKind": "finding",
+                    },
+                },
+                {
+                    "id": "note-1",
+                    "type": "note",
+                    "position": {"x": 80, "y": 320},
+                    "data": {"text": "Recordatorio del equipo", "color": "amber"},
+                },
+            ],
+            "edges": [
+                {"id": "e1", "source": "trigger-1", "target": "agent-1"},
+                {"id": "e2", "source": "agent-1", "target": "out-chat"},
+                {"id": "e3", "source": "agent-1", "target": "out-file"},
+                {"id": "e4", "source": "agent-1", "target": "out-board"},
+            ],
+        }
+        upd = client.patch(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}",
+            json={"graph_json": custom_graph},
+        )
+        assert upd.status_code == 200
+        assert any(n["id"] == "note-1" for n in upd.json()["graph_json"]["nodes"])
+
+        # Ejecutar flujo completo
+        run_res = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/run",
+            json={"trigger_mode": "manual"},
+        )
+        assert run_res.status_code == 201
+        run_id = run_res.json()["id"]
+
+        gw = _ScriptedWorkflowGateway(["Resumen generado para Lanzamiento v2."])
+        await _drain_worker(app, gw)
+
+        assert gw.models == ["custom-fast-model"]
+        assert "Tema: Lanzamiento v2" in gw.prompts[0]
+
+        detail = client.get(f"/api/v1/projects/{pid}/workflows/{wf['id']}/runs/{run_id}").json()
+        assert detail["status"] == "completed"
+        by_node = {nr["node_id"]: nr for nr in detail["node_runs"]}
+        assert "note-1" not in by_node
+        assert by_node["agent-1"]["output_text"] == "Resumen generado para Lanzamiento v2."
+        assert by_node["out-chat"]["status"] == "completed"
+        assert by_node["out-file"]["status"] == "completed"
+        assert by_node["out-board"]["status"] == "completed"
+
+        # Verificar efectos reales en Chat, Sandbox Files y Board
+        msgs = client.get(f"/api/v1/projects/{pid}/conversations/{conv_id}/messages").json()
+        assert any("Resumen generado para Lanzamiento v2." in m["content"] for m in msgs)
+
+        files = client.get(f"/api/v1/projects/{pid}/files").json()
+        assert any(f["path"] == "reports/workflow_test.md" for f in files)
+
+        notes = client.get(f"/api/v1/projects/{pid}/board/notes").json()
+        assert any(n["title"] == "Nota Board" for n in notes)
+
+        # 5. Ejecutar paso aislado (`single_node`) sobre `agent-1` usando la entrada previa
+        step_res = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/run",
+            json={"trigger_mode": "single_node", "target_node_id": "agent-1"},
+        )
+        assert step_res.status_code == 201
+        step_id = step_res.json()["id"]
+        gw2 = _ScriptedWorkflowGateway(["Salida de paso aislado."])
+        await _drain_worker(app, gw2)
+        assert "Tema: Lanzamiento v2" in gw2.prompts[0]
+        step_detail = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/runs/{step_id}"
+        ).json()
+        assert step_detail["status"] == "completed"
+        assert len(step_detail["node_runs"]) == 1
+        assert step_detail["node_runs"][0]["node_id"] == "agent-1"
+
+
+@pytest.mark.asyncio
+async def test_workflows_condition_branching_and_approval_inbox_resume(tmp_path: Path) -> None:
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        pid, agent_id, _conv_id = _login_and_bootstrap(client)
+
+        # A. Flujo con Condición (`number_lt 500`)
+        cond_graph = {
+            "nodes": [
+                {
+                    "id": "t1",
+                    "type": "trigger",
+                    "position": {"x": 0, "y": 0},
+                    "data": {"triggerKind": "input", "inputText": "start"},
+                },
+                {
+                    "id": "a1",
+                    "type": "agent",
+                    "position": {"x": 200, "y": 0},
+                    "data": {"agentId": agent_id, "prompt": "Precio"},
+                },
+                {
+                    "id": "c1",
+                    "type": "condition",
+                    "position": {"x": 400, "y": 0},
+                    "data": {"operator": "number_lt", "value": "500"},
+                },
+                {
+                    "id": "out-yes",
+                    "type": "output",
+                    "position": {"x": 650, "y": -80},
+                    "data": {
+                        "outputKind": "board_note",
+                        "title": "Oferta detectada",
+                        "boardKind": "finding",
+                    },
+                },
+                {
+                    "id": "out-no",
+                    "type": "output",
+                    "position": {"x": 650, "y": 80},
+                    "data": {
+                        "outputKind": "board_note",
+                        "title": "Precio alto",
+                        "boardKind": "progress",
+                    },
+                },
+            ],
+            "edges": [
+                {"id": "e1", "source": "t1", "target": "a1"},
+                {"id": "e2", "source": "a1", "target": "c1"},
+                {"id": "e3", "source": "c1", "sourceHandle": "true", "target": "out-yes"},
+                {"id": "e4", "source": "c1", "sourceHandle": "false", "target": "out-no"},
+            ],
+        }
+        wf_cond = client.post(
+            f"/api/v1/projects/{pid}/workflows",
+            json={"name": "Alerta Precio", "graph_json": cond_graph},
+        ).json()
+        run_c = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf_cond['id']}/run",
+            json={"trigger_mode": "manual"},
+        ).json()
+        await _drain_worker(app, _ScriptedWorkflowGateway(["Precio actual: $420.50 USD"]))
+        c_detail = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf_cond['id']}/runs/{run_c['id']}"
+        ).json()
+        assert c_detail["status"] == "completed"
+        by_c = {nr["node_id"]: nr for nr in c_detail["node_runs"]}
+        assert by_c["c1"]["metadata_json"]["branch"] == "true"
+        assert by_c["out-yes"]["status"] == "completed"
+        assert by_c["out-no"]["status"] == "skipped"
+
+        # B. Flujo con Aprobación Humana (pausa, aparece en Inbox y reanuda al aprobar)
+        wf_appr = client.post(
+            f"/api/v1/projects/{pid}/workflows",
+            json={"template_key": "weekly_report"},
+        ).json()
+        run_a = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf_appr['id']}/run",
+            json={"trigger_mode": "manual"},
+        ).json()
+        await _drain_worker(app, _ScriptedWorkflowGateway(["Borrador de informe semanal."]))
+        paused_detail = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf_appr['id']}/runs/{run_a['id']}"
+        ).json()
+        assert paused_detail["status"] == "awaiting_approval"
+        by_a = {nr["node_id"]: nr for nr in paused_detail["node_runs"]}
+        assert by_a["approval-1"]["status"] == "awaiting_approval"
+        approval_id = by_a["approval-1"]["approval_id"]
+        assert approval_id is not None
+
+        # Verificar que aparece en Bandeja Activa global
+        inbox = client.get("/api/v1/inbox").json()
+        assert any(
+            a["id"] == approval_id and a["tool_name"] == "workflow_approval"
+            for a in inbox["approvals"]
+        )
+
+        # Aprobar desde /approvals/{id}/decide -> debe re-encolar y completar el flujo
+        decide_res = client.post(
+            f"/api/v1/projects/{pid}/approvals/{approval_id}/decide",
+            json={"decision": "approved", "decision_note": "Todo OK"},
+        )
+        assert decide_res.status_code == 200
+
+        await _drain_worker(app, _ScriptedWorkflowGateway([]))
+        resumed_detail = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf_appr['id']}/runs/{run_a['id']}"
+        ).json()
+        assert resumed_detail["status"] == "completed"
+        by_resumed = {nr["node_id"]: nr for nr in resumed_detail["node_runs"]}
+        assert by_resumed["approval-1"]["status"] == "completed"
+        assert by_resumed["output-1"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_workflows_cycle_detection_and_scheduler_tick(tmp_path: Path) -> None:
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        pid, _agent_id, _conv_id = _login_and_bootstrap(client)
+
+        # 1. Ciclo entre nodos debe fallar limpiamente
+        cycle_graph = {
+            "nodes": [
+                {"id": "n1", "type": "condition", "position": {"x": 0, "y": 0}, "data": {}},
+                {"id": "n2", "type": "condition", "position": {"x": 200, "y": 0}, "data": {}},
+            ],
+            "edges": [
+                {"id": "e1", "source": "n1", "target": "n2"},
+                {"id": "e2", "source": "n2", "target": "n1"},
+            ],
+        }
+        wf_cycle = client.post(
+            f"/api/v1/projects/{pid}/workflows",
+            json={"name": "Ciclo", "graph_json": cycle_graph},
+        ).json()
+        run_cyc = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf_cycle['id']}/run",
+            json={"trigger_mode": "manual"},
+        ).json()
+        await _drain_worker(app, _ScriptedWorkflowGateway())
+        cyc_detail = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf_cycle['id']}/runs/{run_cyc['id']}"
+        ).json()
+        assert cyc_detail["status"] == "failed"
+        assert "ciclo" in (cyc_detail["error_message"] or "").lower()
+
+        # 2. Scheduler tick dispara flujos activos vencidos
+        wf_sched = client.post(
+            f"/api/v1/projects/{pid}/workflows",
+            json={"template_key": "morning_brief", "is_enabled": True},
+        ).json()
+        async with app.state.session_factory() as session:
+            await session.execute(
+                update(Workflow)
+                .where(Workflow.id == wf_sched["id"])
+                .values(next_run_at=utcnow() - timedelta(minutes=5))
+            )
+            await session.commit()
+
+        async with app.state.session_factory() as session:
+            triggered = await tick_due_workflows(session)
+        assert triggered == 1
+
+        runs_list = client.get(f"/api/v1/projects/{pid}/workflows/{wf_sched['id']}/runs").json()
+        assert len(runs_list) == 1
+        assert runs_list[0]["trigger_mode"] == "schedule"

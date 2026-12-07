@@ -5,6 +5,7 @@ import { useEffect } from "react";
 
 export type WorkspaceTabId =
   | "chat"
+  | "workflows"
   | "pending"
   | "board"
   | "memory"
@@ -30,6 +31,16 @@ export const TAB_INFO_MAP: Record<WorkspaceTabId, TabInfoContent> = {
       "En salas grupales podés dirigir turnos mencionando @agente o definiendo un coordinador.",
       "Usá el botón Responder junto al nombre de un bot para pre-llenar su @slug en el mensaje.",
       "Podés detener corridas activas en cualquier momento desde el indicador de escritura.",
+    ],
+  },
+  workflows: {
+    title: "Flujos de Trabajo",
+    summary:
+      "Editor visual basado en nodos sobre lienzo para conectar activadores, agentes, condiciones, aprobaciones humanas, salidas y notas adhesivas.",
+    bullets: [
+      "Empezá desde una plantilla predefinida o abrí un lienzo en blanco y arrastrá cajas conectándolas por sus puertos.",
+      "Probá un nodo aislado con 'Ejecutar paso' o corré el flujo completo con seguimiento en vivo.",
+      "Pausá o activá la programación periódica desde la barra superior y aprobá pasos desde la Bandeja Activa.",
     ],
   },
   pending: {

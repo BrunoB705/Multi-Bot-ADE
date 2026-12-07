@@ -31,6 +31,7 @@ from app.infrastructure.realtime.bus import get_realtime_bus
 from app.runtime.memory import consolidate_episodic_memory_for_agent, run_background_compaction
 from app.runtime.runner import AgentRuntime
 from app.runtime.scheduler import tick_due_routines
+from app.runtime.workflow_engine import execute_workflow_run, tick_due_workflows
 
 logger = structlog.get_logger("mb_ade.worker")
 
@@ -167,6 +168,15 @@ async def _dispatch_job_body(
         async with session_factory() as session:
             await runtime.execute_run(session, run_id)
         return run_id
+    if job.job_type in ("execute_workflow_run", "resume_workflow_run"):
+        workflow_run_id = str(job.payload_json["workflow_run_id"])
+        async with session_factory() as session:
+            await execute_workflow_run(
+                session,
+                workflow_run_id=workflow_run_id,
+                runtime=runtime,
+            )
+        return None
     if job.job_type == "compact_conversation":
         conversation_id = str(job.payload_json["conversation_id"])
         trigger_run_id = job.payload_json.get("trigger_run_id")
@@ -271,6 +281,7 @@ async def _routines_scheduler_loop(
         try:
             async with session_factory() as session:
                 await tick_due_routines(session)
+                await tick_due_workflows(session)
         except Exception:
             logger.warning("routine_tick_failed", exc_info=True)
         try:
@@ -374,6 +385,7 @@ async def run_worker_loop(settings: Settings | None = None) -> None:
         if in_flight:
             await asyncio.gather(*in_flight, return_exceptions=True)
         await asyncio.gather(routines_task, listener_task, return_exceptions=True)
+        await runtime._tool_gateway.aclose()
         await engine.dispose()
         logger.info("worker_stopped", worker_id=worker_id)
 

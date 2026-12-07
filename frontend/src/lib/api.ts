@@ -287,6 +287,7 @@ export interface ActivityRunSummary {
   depth: number;
   status: string;
   trigger_type: string;
+  fast_mode?: boolean;
   step_count: number;
   input_tokens: number;
   output_tokens: number;
@@ -302,6 +303,7 @@ export interface ActivityRunSummary {
     status: string;
     duration_ms: number | null;
     error_message: string | null;
+    args_preview?: string | null;
   }>;
 }
 
@@ -428,6 +430,7 @@ export interface RoutineItem {
   timezone?: string;
   run_at?: string | null;
   disable_after_run?: boolean;
+  fast_mode?: boolean;
   is_enabled: boolean;
   consecutive_failures: number;
   max_consecutive_failures: number;
@@ -445,6 +448,7 @@ export interface GlobalRoutineItem {
   cron_expression?: string | null;
   timezone?: string;
   max_consecutive_failures: number;
+  fast_mode?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -535,6 +539,87 @@ export interface ApprovalItem {
   redacted_args_json: Record<string, unknown>;
   status: string;
   created_at: string;
+}
+
+export interface WorkflowGraphNode {
+  id: string;
+  type: "trigger" | "agent" | "condition" | "approval" | "output" | "note" | string;
+  position: { x: number; y: number };
+  data: Record<string, unknown>;
+  style?: Record<string, unknown>;
+  width?: number;
+  height?: number;
+}
+
+export interface WorkflowGraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+  type?: string;
+}
+
+export interface WorkflowGraph {
+  nodes: WorkflowGraphNode[];
+  edges: WorkflowGraphEdge[];
+}
+
+export interface WorkflowNodeRunItem {
+  id: string;
+  workflow_run_id: string;
+  node_id: string;
+  node_type: string;
+  status: string;
+  agent_run_id: string | null;
+  approval_id: string | null;
+  input_text: string | null;
+  output_text: string | null;
+  metadata_json: Record<string, unknown>;
+  error_message: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface WorkflowRunItem {
+  id: string;
+  workflow_id: string;
+  project_id: string;
+  status: string;
+  trigger_mode: string;
+  target_node_id: string | null;
+  context_json: Record<string, unknown>;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+  node_runs: WorkflowNodeRunItem[];
+}
+
+export interface WorkflowItem {
+  id: string;
+  project_id: string;
+  name: string;
+  description: string;
+  template_key: string | null;
+  is_enabled: boolean;
+  graph_json: WorkflowGraph;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: string | null;
+  created_at: string;
+  updated_at: string;
+  latest_run: WorkflowRunItem | null;
+}
+
+export interface WorkflowTemplateItem {
+  key: string;
+  name: string;
+  description: string;
+  preview: {
+    nodes: Array<{ x: number; y: number; w: number; h: number; tone: string }>;
+    edges: number[][];
+  };
+  graph: WorkflowGraph;
 }
 
 export async function apiFetch<T>(

@@ -255,13 +255,16 @@ async def build_agent_context(
         )
         return BuiltContext(messages=messages)
 
-    # 2. Corrida de rutina programada
-    if run.trigger_type == RunTriggerType.SCHEDULED_ROUTINE.value:
+    # 2. Corrida de rutina programada o paso de flujo de trabajo
+    if run.trigger_type in (
+        RunTriggerType.SCHEDULED_ROUTINE.value,
+        RunTriggerType.WORKFLOW_NODE.value,
+    ):
         messages = [{"role": "system", "content": system_prompt}]
         context_sections = [
             f"Fecha actual (UTC): {utcnow().strftime('%Y-%m-%d')}",
             (
-                "Regla de archivos/reportes: si esta rutina genera un reporte o archivo "
+                "Regla de archivos/reportes: si esta ejecución genera un reporte o archivo "
                 "(.md, .html, .json, .txt, etc.), guardalo en el directorio de reportes "
                 "usando `sandbox.write_report` (o `sandbox.write_file` en `reports/<archivo>`) "
                 "para que quede disponible en la pestaña Archivos."
@@ -272,13 +275,18 @@ async def build_agent_context(
         if skills_section:
             context_sections.append(skills_section)
         instruction = str((run.input_json or {}).get("instruction", "")).strip()
-        routine_name = str((run.input_json or {}).get("routine_name", "Rutina"))
+        if run.trigger_type == RunTriggerType.WORKFLOW_NODE.value:
+            workflow_name = str((run.input_json or {}).get("workflow_name", "Flujo de trabajo"))
+            header_label = f"[Paso de flujo de trabajo: {workflow_name}]"
+        else:
+            routine_name = str((run.input_json or {}).get("routine_name", "Rutina"))
+            header_label = f"[Rutina programada: {routine_name}]"
         messages.append(
             {
                 "role": "user",
                 "content": (
                     "<room_context>\n" + "\n\n".join(context_sections) + "\n</room_context>\n\n"
-                    f"[Rutina programada: {routine_name}]\n{instruction}"
+                    f"{header_label}\n{instruction}"
                 ),
             }
         )

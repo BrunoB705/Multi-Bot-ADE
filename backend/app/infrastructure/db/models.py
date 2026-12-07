@@ -576,6 +576,7 @@ class Routine(Base, TimestampMixin):
     timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
     run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     disable_after_run: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    fast_mode: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
     max_consecutive_failures: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -618,6 +619,7 @@ class GlobalRoutine(Base, TimestampMixin):
     cron_expression: Mapped[str | None] = mapped_column(String(120), nullable=True)
     timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
     max_consecutive_failures: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    fast_mode: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
 class AgentWorktree(Base, TimestampMixin):
@@ -765,3 +767,74 @@ class AgentEpisodicNote(Base, TimestampMixin):
     date_key: Mapped[str] = mapped_column(String(10), nullable=False)
     summary_md: Mapped[str] = mapped_column(Text, default="", nullable=False)
     source_run_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+
+
+class Workflow(Base, TimestampMixin):
+    """Flujo de trabajo visual basado en nodos sobre lienzo."""
+
+    __tablename__ = "workflows"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    template_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    graph_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    next_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class WorkflowRun(Base, TimestampMixin):
+    """Ejecución de un flujo completo o de un nodo individual."""
+
+    __tablename__ = "workflow_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    workflow_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workflows.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False, index=True)
+    trigger_mode: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
+    target_node_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    graph_snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    context_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WorkflowNodeRun(Base, TimestampMixin):
+    """Traza por nodo dentro de un `WorkflowRun`."""
+
+    __tablename__ = "workflow_node_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    workflow_run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workflow_runs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    node_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    node_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    agent_run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    approval_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("approvals.id", ondelete="SET NULL"), nullable=True
+    )
+    input_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    output_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

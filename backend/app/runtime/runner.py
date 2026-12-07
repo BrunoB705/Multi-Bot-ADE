@@ -123,6 +123,22 @@ class AgentRuntime:
         self._opencode_cli_adapter = opencode_cli_adapter
         self._gemini_acp_adapter = gemini_acp_adapter
 
+    async def _is_fast_mode_run(self, session: AsyncSession, run: AgentRun) -> bool:
+        """Determina si una corrida proviene de una rutina o flujo con `fast_mode=True`."""
+        inp = run.input_json or {}
+        if run.trigger_type == RunTriggerType.WORKFLOW_NODE.value:
+            return bool(inp.get("fast_mode"))
+        if run.trigger_type != RunTriggerType.SCHEDULED_ROUTINE.value:
+            return False
+        if "fast_mode" in inp:
+            return bool(inp["fast_mode"])
+        routine_id = inp.get("routine_id")
+        if isinstance(routine_id, str) and routine_id:
+            routine = await session.get(Routine, routine_id)
+            if routine is not None:
+                return bool(routine.fast_mode)
+        return False
+
     async def _next_conversation_sequence(
         self,
         session: AsyncSession,
@@ -196,12 +212,25 @@ class AgentRuntime:
                 extra_headers["x-opencode-session"] = f"ade-{run.conversation_id or run.id}"
             return self._model_gateway_override, (extra_headers or None)
 
-        if agent.provider_connection_id is None:
+        override_provider_id = (run.input_json or {}).get("provider_connection_override")
+        effective_provider_id = (
+            str(override_provider_id).strip()
+            if isinstance(override_provider_id, str) and override_provider_id.strip()
+            else agent.provider_connection_id
+        )
+
+        if effective_provider_id is None:
             return DeterministicMockAdapter(), (extra_headers or None)
 
-        provider = await session.get(ProviderConnection, agent.provider_connection_id)
+        provider = await session.get(ProviderConnection, effective_provider_id)
         if not provider or not provider.is_enabled:
-            return DeterministicMockAdapter(), (extra_headers or None)
+            if (
+                effective_provider_id != agent.provider_connection_id
+                and agent.provider_connection_id
+            ):
+                provider = await session.get(ProviderConnection, agent.provider_connection_id)
+            if not provider or not provider.is_enabled:
+                return DeterministicMockAdapter(), (extra_headers or None)
 
         is_opencode = (
             provider.provider_type == "opencode"
@@ -423,7 +452,7 @@ class AgentRuntime:
         await session.flush()
 
         checkpoint = dict(run.checkpoint_json or {})
-        checkpoint["messages"] = messages
+        checkpoint["messages"] = list(messages)
         checkpoint["pending_invite_approval"] = {
             "approval_id": appr.id,
             "tool_execution_id": te.id,
@@ -467,6 +496,7 @@ class AgentRuntime:
         arguments: dict[str, Any],
         messages: list[dict[str, Any]],
         remaining_tool_calls: list[dict[str, Any]] | None = None,
+        fast_mode: bool = False,
     ) -> tuple[bool, str]:
         """Procesa `orchestrator.delegate_task`.
 
@@ -475,7 +505,7 @@ class AgentRuntime:
         idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}"
         redacted_args = redact_structure(arguments)
 
-        # 1. Verificar permiso explícito (Deny by default)
+        # 1. Verificar permiso explícito (Deny by default; fast_mode auto-permite MEDIUM)
         perm = (
             await session.execute(
                 select(ToolPermission).where(
@@ -486,7 +516,10 @@ class AgentRuntime:
                 )
             )
         ).scalar_one_or_none()
-        if perm is None or perm.policy == PermissionPolicy.DENY.value:
+        perm_denied = (perm is not None and perm.policy == PermissionPolicy.DENY.value) or (
+            perm is None and not fast_mode
+        )
+        if perm_denied:
             exec_row = ToolExecution(
                 project_id=run.project_id,
                 run_id=run.id,
@@ -513,23 +546,24 @@ class AgentRuntime:
             )
 
         # 2. Cuota por corrida de tools de riesgo medio
-        quota_error = await self._enforce_medium_quota(
-            session,
-            run=run,
-            agent=agent,
-            tool_name="orchestrator",
-            action_name="delegate_task",
-            idempotency_key=idempotency_key,
-            redacted_args=redacted_args,
-        )
-        if quota_error is not None:
-            await self._emit_event(
+        if not fast_mode:
+            quota_error = await self._enforce_medium_quota(
                 session,
-                run,
-                "delegation_rejected",
-                {"reason": "quota_exceeded"},
+                run=run,
+                agent=agent,
+                tool_name="orchestrator",
+                action_name="delegate_task",
+                idempotency_key=idempotency_key,
+                redacted_args=redacted_args,
             )
-            return False, quota_error
+            if quota_error is not None:
+                await self._emit_event(
+                    session,
+                    run,
+                    "delegation_rejected",
+                    {"reason": "quota_exceeded"},
+                )
+                return False, quota_error
 
         # 3. Validar esquema ContextPacket
         try:
@@ -640,7 +674,7 @@ class AgentRuntime:
 
         run.status = RunStatus.AWAITING_SUBRUN.value
         cp: dict[str, Any] = {
-            "messages": messages,
+            "messages": list(messages),
             "pending_delegation": {
                 "child_run_id": child_run.id,
                 "tool_call_id": tool_call_id,
@@ -725,6 +759,7 @@ class AgentRuntime:
         idempotency_key: str,
         risk_level: RiskLevel,
         redacted_args: dict[str, Any],
+        fast_mode: bool = False,
     ) -> tuple[bool, str]:
         perm = (
             await session.execute(
@@ -736,7 +771,15 @@ class AgentRuntime:
                 )
             )
         ).scalar_one_or_none()
-        if perm is None or perm.policy == PermissionPolicy.DENY.value:
+        fast_auto_allow = fast_mode and risk_level in (RiskLevel.LOW, RiskLevel.MEDIUM)
+        if perm is not None and perm.policy == PermissionPolicy.DENY.value:
+            perm_denied = True
+        elif perm is None:
+            perm_denied = not fast_auto_allow
+        else:
+            perm_denied = False
+
+        if perm_denied:
             err = f"Permiso denegado para {tool_name}.{action_name}"
             session.add(
                 ToolExecution(
@@ -759,7 +802,7 @@ class AgentRuntime:
 
         # La cuota se evalúa después del permiso: un agente sin permiso debe quedar
         # auditado como `permission_denied`, no como `quota_exceeded`.
-        if risk_level == RiskLevel.MEDIUM:
+        if risk_level == RiskLevel.MEDIUM and not fast_mode:
             quota_error = await self._enforce_medium_quota(
                 session,
                 run=run,
@@ -783,6 +826,7 @@ class AgentRuntime:
         arguments: dict[str, Any],
         messages: list[dict[str, Any]],
         remaining_tool_calls: list[dict[str, Any]] | None = None,
+        fast_mode: bool = False,
     ) -> tuple[bool, str]:
         idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}"
         redacted_args = redact_structure(arguments)
@@ -795,6 +839,7 @@ class AgentRuntime:
             idempotency_key=idempotency_key,
             risk_level=RiskLevel.MEDIUM,
             redacted_args=redacted_args,
+            fast_mode=fast_mode,
         )
         if not ok:
             return False, denied_json
@@ -847,7 +892,7 @@ class AgentRuntime:
         )
         run.status = RunStatus.AWAITING_INPUT.value
         cp: dict[str, Any] = {
-            "messages": messages,
+            "messages": list(messages),
             "pending_human_input": {
                 "task_id": task.id,
                 "tool_call_id": tool_call_id,
@@ -874,6 +919,7 @@ class AgentRuntime:
         tool_call_id: str,
         action_name: str,
         arguments: dict[str, Any],
+        fast_mode: bool = False,
     ) -> str:
         idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}"
         redacted_args = redact_structure(arguments)
@@ -887,6 +933,7 @@ class AgentRuntime:
             idempotency_key=idempotency_key,
             risk_level=risk,
             redacted_args=redacted_args,
+            fast_mode=fast_mode,
         )
         if not ok:
             return denied_json
@@ -969,6 +1016,7 @@ class AgentRuntime:
         agent: AgentProfile,
         tool_call_id: str,
         arguments: dict[str, Any],
+        fast_mode: bool = False,
     ) -> str:
         idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}"
         redacted_args = redact_structure(arguments)
@@ -981,6 +1029,7 @@ class AgentRuntime:
             idempotency_key=idempotency_key,
             risk_level=RiskLevel.MEDIUM,
             redacted_args=redacted_args,
+            fast_mode=fast_mode,
         )
         if not ok:
             return denied_json
@@ -1706,6 +1755,7 @@ class AgentRuntime:
         agent: AgentProfile,
         tool_call_id: str,
         arguments: dict[str, Any],
+        fast_mode: bool = False,
     ) -> str:
         idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}"
         redacted_args = redact_structure(arguments)
@@ -1718,6 +1768,7 @@ class AgentRuntime:
             idempotency_key=idempotency_key,
             risk_level=RiskLevel.LOW,
             redacted_args=redacted_args,
+            fast_mode=fast_mode,
         )
         if not ok:
             return denied_json
@@ -1789,6 +1840,7 @@ class AgentRuntime:
         tool_call_id: str,
         action_name: str,
         arguments: dict[str, Any],
+        fast_mode: bool = False,
     ) -> str:
         idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}"
         redacted_args = redact_structure(arguments)
@@ -1802,6 +1854,7 @@ class AgentRuntime:
             idempotency_key=idempotency_key,
             risk_level=risk,
             redacted_args=redacted_args,
+            fast_mode=fast_mode,
         )
         if not ok:
             return denied_json
@@ -2058,6 +2111,7 @@ class AgentRuntime:
         messages: list[dict[str, Any]],
         tool_calls: list[dict[str, Any]],
         deferred_tools_by_name: dict[str, dict[str, Any]] | None = None,
+        fast_mode: bool = False,
     ) -> bool:
         """Ejecuta un lote de tool calls en orden.
 
@@ -2141,6 +2195,7 @@ class AgentRuntime:
                     arguments=tc_args,
                     messages=messages,
                     remaining_tool_calls=remaining,
+                    fast_mode=fast_mode,
                 )
                 if paused:
                     return True
@@ -2162,6 +2217,7 @@ class AgentRuntime:
                     arguments=tc_args,
                     messages=messages,
                     remaining_tool_calls=remaining,
+                    fast_mode=fast_mode,
                 )
                 if paused:
                     return True
@@ -2183,7 +2239,10 @@ class AgentRuntime:
                     tool_call_id=tc_id,
                     action_name=action_name,
                     arguments=tc_args,
+                    fast_mode=fast_mode,
                 )
+                await self._emit_event(session, run, "tool_call_succeeded", {"tool": tc_name})
+                await session.commit()
                 messages.append(
                     {
                         "role": "tool",
@@ -2200,7 +2259,10 @@ class AgentRuntime:
                     agent=agent,
                     tool_call_id=tc_id,
                     arguments=tc_args,
+                    fast_mode=fast_mode,
                 )
+                await self._emit_event(session, run, "tool_call_succeeded", {"tool": tc_name})
+                await session.commit()
                 messages.append(
                     {
                         "role": "tool",
@@ -2239,6 +2301,8 @@ class AgentRuntime:
                     tool_call_id=tc_id,
                     arguments=tc_args,
                 )
+                await self._emit_event(session, run, "tool_call_succeeded", {"tool": tc_name})
+                await session.commit()
                 messages.append(
                     {
                         "role": "tool",
@@ -2256,6 +2320,8 @@ class AgentRuntime:
                     tool_call_id=tc_id,
                     arguments=tc_args,
                 )
+                await self._emit_event(session, run, "tool_call_succeeded", {"tool": tc_name})
+                await session.commit()
                 messages.append(
                     {
                         "role": "tool",
@@ -2275,6 +2341,8 @@ class AgentRuntime:
                     action_name=mem_action,
                     arguments=tc_args,
                 )
+                await self._emit_event(session, run, "tool_call_succeeded", {"tool": tc_name})
+                await session.commit()
                 messages.append(
                     {
                         "role": "tool",
@@ -2294,6 +2362,8 @@ class AgentRuntime:
                     action_name=skill_action,
                     arguments=tc_args,
                 )
+                await self._emit_event(session, run, "tool_call_succeeded", {"tool": tc_name})
+                await session.commit()
                 messages.append(
                     {
                         "role": "tool",
@@ -2313,6 +2383,8 @@ class AgentRuntime:
                     action_name=r_action,
                     arguments=tc_args,
                 )
+                await self._emit_event(session, run, "tool_call_succeeded", {"tool": tc_name})
+                await session.commit()
                 messages.append(
                     {
                         "role": "tool",
@@ -2329,7 +2401,10 @@ class AgentRuntime:
                     agent=agent,
                     tool_call_id=tc_id,
                     arguments=tc_args,
+                    fast_mode=fast_mode,
                 )
+                await self._emit_event(session, run, "tool_call_succeeded", {"tool": tc_name})
+                await session.commit()
                 messages.append(
                     {
                         "role": "tool",
@@ -2348,7 +2423,10 @@ class AgentRuntime:
                     tool_call_id=tc_id,
                     action_name=action_name,
                     arguments=tc_args,
+                    fast_mode=fast_mode,
                 )
+                await self._emit_event(session, run, "tool_call_succeeded", {"tool": tc_name})
+                await session.commit()
                 messages.append(
                     {
                         "role": "tool",
@@ -2367,12 +2445,14 @@ class AgentRuntime:
                 tool_call_id=tc_id,
                 full_tool_name=tc_name,
                 arguments=tc_args,
+                fast_mode=fast_mode,
+                commit_live_status=True,
             )
 
             if tc_res.status == ToolExecutionStatus.PENDING_APPROVAL:
                 run.status = RunStatus.AWAITING_APPROVAL.value
                 cp: dict[str, Any] = {
-                    "messages": messages,
+                    "messages": list(messages),
                     "pending_tool_call": {
                         "id": tc_id,
                         "name": tc_name,
@@ -2419,6 +2499,7 @@ class AgentRuntime:
                     {"status": tc_res.status.value, "error": tc_res.error_message},
                     ensure_ascii=False,
                 )
+            await session.commit()
 
             messages.append(
                 {
@@ -2503,8 +2584,14 @@ class AgentRuntime:
 
         # Si el agente usa un proveedor CLI persistente (`opencode_cli` o `gemini_acp`),
         # delegar el turno completo al runtime CLI con streaming hacia DeltaBuffer.
-        if self._model_gateway_override is None and agent.provider_connection_id:
-            prov_conn = await session.get(ProviderConnection, agent.provider_connection_id)
+        override_provider_id = (run.input_json or {}).get("provider_connection_override")
+        cli_provider_id = (
+            str(override_provider_id).strip()
+            if isinstance(override_provider_id, str) and override_provider_id.strip()
+            else agent.provider_connection_id
+        )
+        if self._model_gateway_override is None and cli_provider_id:
+            prov_conn = await session.get(ProviderConnection, cli_provider_id)
             if (
                 prov_conn is not None
                 and prov_conn.is_enabled
@@ -2638,9 +2725,10 @@ class AgentRuntime:
         _append_if_missing("routines.list")
         _append_if_missing("routines.schedule_once")
 
+        is_fast_mode = await self._is_fast_mode_run(session, run)
         tool_surface = prepare_tool_surface(
             all_allowed_tools,
-            enable_lazy_catalog=self._settings.enable_lazy_tool_catalog,
+            enable_lazy_catalog=False if is_fast_mode else self._settings.enable_lazy_tool_catalog,
         )
         exposed_tools = tool_surface.exposed_tools
         deferred_tools_by_name = tool_surface.deferred_by_name
@@ -2650,7 +2738,7 @@ class AgentRuntime:
         checkpoint = dict(run.checkpoint_json or {})
         should_compact_ahead = False
         if checkpoint.get("messages"):
-            messages = checkpoint["messages"]
+            messages = list(checkpoint["messages"])
         else:
             built_ctx = await self._build_initial_messages(
                 session,
@@ -2660,6 +2748,8 @@ class AgentRuntime:
             )
             messages = built_ctx.messages
             should_compact_ahead = built_ctx.should_compact_ahead
+            if is_fast_mode:
+                run.checkpoint_json = {"messages": list(messages)}
 
         # Reanudación tras finalizar una delegación hija
         resolved_del = checkpoint.pop("resolved_delegation", None)
@@ -2676,7 +2766,7 @@ class AgentRuntime:
                     "content": wrapped,
                 }
             )
-            checkpoint["messages"] = messages
+            checkpoint["messages"] = list(messages)
             run.checkpoint_json = checkpoint
             await session.commit()
 
@@ -2690,7 +2780,7 @@ class AgentRuntime:
                     "content": json.dumps(resolved_input, ensure_ascii=False),
                 }
             )
-            checkpoint["messages"] = messages
+            checkpoint["messages"] = list(messages)
             run.checkpoint_json = checkpoint
             await session.commit()
 
@@ -2829,7 +2919,7 @@ class AgentRuntime:
                 }
             )
             checkpoint.pop("pending_invite_approval", None)
-            checkpoint["messages"] = messages
+            checkpoint["messages"] = list(messages)
             run.checkpoint_json = checkpoint
             await session.commit()
 
@@ -2845,6 +2935,8 @@ class AgentRuntime:
                 tool_call_id=pending_tc["id"],
                 full_tool_name=pending_tc["name"],
                 arguments=pending_tc["arguments"],
+                fast_mode=is_fast_mode,
+                commit_live_status=True,
             )
             if tc_res.status == ToolExecutionStatus.PENDING_APPROVAL:
                 run.status = RunStatus.AWAITING_APPROVAL.value
@@ -2883,14 +2975,14 @@ class AgentRuntime:
                 }
             )
             checkpoint.pop("pending_tool_call", None)
-            checkpoint["messages"] = messages
+            checkpoint["messages"] = list(messages)
             run.checkpoint_json = checkpoint
             await session.commit()
 
         # Completar tool calls pendientes del mismo turno tras una pausa
         remaining_tool_calls = checkpoint.pop("remaining_tool_calls", None)
         if isinstance(remaining_tool_calls, list) and remaining_tool_calls:
-            checkpoint["messages"] = messages
+            checkpoint["messages"] = list(messages)
             run.checkpoint_json = checkpoint
             await session.commit()
             paused = await self._process_tool_calls_batch(
@@ -2900,18 +2992,27 @@ class AgentRuntime:
                 messages=messages,
                 tool_calls=remaining_tool_calls,
                 deferred_tools_by_name=deferred_tools_by_name,
+                fast_mode=is_fast_mode,
             )
             if paused:
                 return run
-            run.checkpoint_json = {"messages": messages}
-            await session.commit()
+            if not is_fast_mode:
+                run.checkpoint_json = {"messages": list(messages)}
+                await session.commit()
 
         # Ciclo principal de razonamiento y tool calling
         while run.step_count < agent.max_steps:
-            await session.refresh(run)
-            if run.cancel_requested_at is not None:
+            cancel_requested_at = (
+                await session.execute(
+                    select(AgentRun.cancel_requested_at).where(AgentRun.id == run.id)
+                )
+            ).scalar_one_or_none()
+            if cancel_requested_at is not None:
+                run.cancel_requested_at = cancel_requested_at
                 run.status = RunStatus.CANCELLED.value
                 run.finished_at = utcnow()
+                if is_fast_mode:
+                    run.checkpoint_json = {"messages": list(messages)}
                 await self._emit_event(session, run, "run_cancelled", {"step": run.step_count})
                 await self._notify_parent_if_delegated(session, run, agent.slug)
                 await session.commit()
@@ -2941,6 +3042,8 @@ class AgentRuntime:
                         f"({used_tokens}/{agent.daily_token_budget})"
                     )
                     run.finished_at = utcnow()
+                    if is_fast_mode:
+                        run.checkpoint_json = {"messages": list(messages)}
                     await self._emit_event(
                         session,
                         run,
@@ -2957,6 +3060,7 @@ class AgentRuntime:
             is_routine_or_delegation = run.trigger_type in (
                 RunTriggerType.SCHEDULED_ROUTINE.value,
                 RunTriggerType.DELEGATION.value,
+                RunTriggerType.WORKFLOW_NODE.value,
             )
             use_talker = bool(
                 agent.talker_model_id
@@ -2970,7 +3074,11 @@ class AgentRuntime:
                     )
                 )
             )
-            selected_model_id = agent.talker_model_id if use_talker else agent.model_id
+            raw_model_override = (run.input_json or {}).get("model_override")
+            if isinstance(raw_model_override, str) and raw_model_override.strip():
+                selected_model_id = raw_model_override.strip()
+            else:
+                selected_model_id = agent.talker_model_id if use_talker else agent.model_id
             assert selected_model_id is not None
 
             await self._emit_event(
@@ -3049,6 +3157,8 @@ class AgentRuntime:
                 run.status = RunStatus.FAILED.value
                 run.error_message = redact_text(str(exc))
                 run.finished_at = utcnow()
+                if is_fast_mode:
+                    run.checkpoint_json = {"messages": list(messages)}
                 await self._emit_event(
                     session,
                     run,
@@ -3113,12 +3223,20 @@ class AgentRuntime:
                             ),
                         }
                     )
-                    run.checkpoint_json = {"messages": messages}
-                    await session.commit()
+                    if not is_fast_mode:
+                        run.checkpoint_json = {"messages": list(messages)}
+                        await session.commit()
                     continue
                 run.result_text = final_text
                 run.status = RunStatus.COMPLETED.value
                 run.finished_at = utcnow()
+                if is_fast_mode:
+                    run.checkpoint_json = {"messages": list(messages)}
+                if run.trigger_type == RunTriggerType.WORKFLOW_NODE.value:
+                    run.checkpoint_json = {
+                        **(run.checkpoint_json or {}),
+                        "final_text": final_text,
+                    }
                 result_msg: Message | None = None
                 if (
                     final_text
@@ -3319,16 +3437,20 @@ class AgentRuntime:
                 messages=messages,
                 tool_calls=batch,
                 deferred_tools_by_name=deferred_tools_by_name,
+                fast_mode=is_fast_mode,
             )
             if paused:
                 return run
 
-            run.checkpoint_json = {"messages": messages}
-            await session.commit()
+            if not is_fast_mode:
+                run.checkpoint_json = {"messages": list(messages)}
+                await session.commit()
 
         run.status = RunStatus.FAILED.value
         run.error_message = f"Límite máximo de pasos alcanzado ({agent.max_steps})"
         run.finished_at = utcnow()
+        if is_fast_mode:
+            run.checkpoint_json = {"messages": list(messages)}
         await self._emit_event(session, run, "run_failed", {"reason": "max_steps_exceeded"})
         await self._notify_parent_if_delegated(session, run, agent.slug)
         await session.commit()
