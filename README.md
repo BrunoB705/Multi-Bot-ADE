@@ -101,11 +101,13 @@ El servicio `playwright-mcp` usa por defecto el Chromium incluido en la imagen. 
 
 El script inicia Chrome con un perfil exclusivo para agentes (`%LOCALAPPDATA%\MultiBotADE\chrome-agent-profile`), habilita CDP únicamente en `127.0.0.1:9222`, espera a que la página cargue y recrea `playwright-mcp` conectado al Chrome del host.
 
+`scripts/start-native.ps1` ejecuta este paso automáticamente antes de levantar `playwright-mcp`, porque el MCP solo detecta el Chrome del host al arrancar. Si no querés el navegador de agentes, pasá `-NoAgentBrowser`.
+
 Por defecto corre **headless** (sin ventana visible, en segundo plano) y el perfil conserva la sesión entre ejecuciones.
 
 - Si necesitás interactuar manualmente con una página, ejecutá el script con `-Visible`.
 - No inicies sesión con cuentas personales en el perfil de agentes.
-- Si `playwright-mcp` arranca sin ese Chrome activo, utiliza automáticamente el Chromium incluido en el contenedor.
+- Si no hay Chrome del host disponible, `playwright-mcp` usa automáticamente el Chromium incluido en el contenedor.
 
 ---
 

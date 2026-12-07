@@ -47,6 +47,7 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    hostname: ade-worker
     command: ["uv", "run", "python", "-m", "app.worker"]
     restart: unless-stopped
     env_file:
