@@ -148,6 +148,39 @@ def _content_to_text(content: Any) -> str:
 
 
 @dataclass(slots=True)
+class _PooledAcpEntry:
+    session: _AcpProcess
+    session_id: str
+    model_id: str
+    last_used: float
+
+
+_ACP_POOL: dict[tuple[str, str, str, str], _PooledAcpEntry] = {}
+_ACP_POOL_IDLE_TTL_SECONDS = 600.0
+
+
+async def close_all_acp_sessions() -> None:
+    """Cierra todos los procesos ACP cacheados en el pool."""
+    entries = list(_ACP_POOL.values())
+    _ACP_POOL.clear()
+    for entry in entries:
+        await entry.session.close()
+
+
+async def _evict_expired_acp_entries() -> None:
+    now = time.monotonic()
+    expired_keys = [
+        k
+        for k, entry in _ACP_POOL.items()
+        if entry.session.exited or (now - entry.last_used) > _ACP_POOL_IDLE_TTL_SECONDS
+    ]
+    for k in expired_keys:
+        entry = _ACP_POOL.pop(k, None)
+        if entry is not None:
+            await entry.session.close()
+
+
+@dataclass(slots=True)
 class _PendingToolCall:
     title: str
     kind: str
@@ -156,18 +189,122 @@ class _PendingToolCall:
     output_parts: list[str] = field(default_factory=list)
 
 
+_ANTIGRAVITY_FALLBACK_MODELS: tuple[tuple[str, str], ...] = (
+    ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+    ("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+    ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+    ("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+    ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+    ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+    ("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+    ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+    ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+    ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+    ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+    ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+    ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+    ("gemini-pro-orchestrator-argon", "Orchestrator (Argon)"),
+    ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+    ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+    ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+    ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+    ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+    ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+)
+_ANTIGRAVITY_MODELS_CACHE: tuple[float, list[tuple[str, str]]] | None = None
+_ANTIGRAVITY_MODELS_CACHE_TTL_SECONDS = 60.0
+
+
+def resolve_antigravity_binary(binary_path: str | None = None) -> str | None:
+    """Resuelve el ejecutable `agy` en PATH o en la ruta por defecto de Windows."""
+    candidate = (binary_path or "").strip() or "agy"
+    resolved = shutil.which(candidate)
+    if resolved:
+        return resolved
+    if Path(candidate).exists():
+        return candidate
+    if os.name == "nt" and candidate.lower() in ("agy", "agy.exe"):
+        win_default = Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
+        if win_default.exists():
+            return str(win_default)
+    return None
+
+
+def parse_antigravity_models_output(raw: str) -> list[tuple[str, str]]:
+    """Extrae pares `(model_id, label)` desde la salida de `agy models`."""
+    parsed: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for line in (raw or "").splitlines():
+        clean = line.strip()
+        if not clean or clean.lower().startswith("fetching "):
+            continue
+        if "\t" in clean:
+            model_id, label = clean.split("\t", 1)
+        else:
+            parts = clean.split(None, 1)
+            model_id = parts[0]
+            label = parts[1] if len(parts) > 1 else parts[0]
+        mid = model_id.strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        parsed.append((mid, label.strip() or mid))
+    return parsed
+
+
+async def list_antigravity_cli_models(binary_path: str | None = None) -> list[tuple[str, str]]:
+    """Lista los modelos disponibles en `agy models` con cache corto y fallback curado."""
+    global _ANTIGRAVITY_MODELS_CACHE
+    now = time.monotonic()
+    if (
+        _ANTIGRAVITY_MODELS_CACHE is not None
+        and (now - _ANTIGRAVITY_MODELS_CACHE[0]) < _ANTIGRAVITY_MODELS_CACHE_TTL_SECONDS
+    ):
+        return list(_ANTIGRAVITY_MODELS_CACHE[1])
+
+    resolved = resolve_antigravity_binary(binary_path)
+    if resolved is None:
+        return list(_ANTIGRAVITY_FALLBACK_MODELS)
+
+    try:
+        completed = await asyncio.to_thread(
+            subprocess.run,
+            [resolved, "models"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8.0,
+            check=False,
+        )
+        if completed.returncode == 0:
+            items = parse_antigravity_models_output(completed.stdout or "")
+            if items:
+                _ANTIGRAVITY_MODELS_CACHE = (now, items)
+                return list(items)
+    except Exception:
+        logger.debug("No se pudo consultar `agy models` en vivo; usando fallback curado.")
+    return list(_ANTIGRAVITY_FALLBACK_MODELS)
+
+
 class GeminiAcpAdapter:
-    """Ejecuta turnos de Gemini CLI vía ACP con streaming hacia `DeltaBuffer`."""
+    """Ejecuta turnos de CLI compatibles con ACP (`gemini --acp` o `agy acp`) con streaming."""
 
     def __init__(
         self,
         binary_path: str | None = None,
         acp_flag: str = "--acp",
         extra_env: dict[str, str] | None = None,
+        cli_model_flag: bool = True,
+        set_model_via_rpc: bool = False,
+        provider_label: str = "Gemini CLI",
     ) -> None:
         self._binary = binary_path or shutil.which("gemini") or "gemini"
         self._acp_flag = acp_flag
         self._extra_env = dict(extra_env or {})
+        self._cli_model_flag = cli_model_flag
+        self._set_model_via_rpc = set_model_via_rpc
+        self._provider_label = provider_label
 
     def _resolve_binary(self) -> str:
         resolved = shutil.which(self._binary)
@@ -175,6 +312,14 @@ class GeminiAcpAdapter:
             return resolved
         if Path(self._binary).exists():
             return self._binary
+        if not self._cli_model_flag:
+            agy_resolved = resolve_antigravity_binary(self._binary)
+            if agy_resolved:
+                return agy_resolved
+            raise GeminiAcpError(
+                f"No se encontró el binario '{self._binary}'. Verificá que Antigravity CLI "
+                "(`agy`) esté instalado en el host."
+            )
         raise GeminiAcpError(
             f"No se encontró el binario '{self._binary}'. Instalá Gemini CLI "
             "(`npm install -g @google/gemini-cli`) en el contenedor worker."
@@ -200,15 +345,16 @@ class GeminiAcpAdapter:
         permission_handler: PermissionHandler | None = None,
         auth_timeout_seconds: float = 45.0,
     ) -> OpenCodeCliResult:
-        del provider_name, base_url, conversation_id, reasoning_effort  # no aplican a ACP
+        del provider_name, base_url, reasoning_effort  # no aplican a ACP
         if should_cancel is not None and await should_cancel():
             raise GeminiAcpCancelledError("Ejecución cancelada antes de iniciar Gemini CLI.")
 
         binary = self._resolve_binary()
         cwd.mkdir(parents=True, exist_ok=True)
+        cwd_str = str(cwd.resolve())
         clean_model = (model_id or "").strip()
         cmd = [binary, self._acp_flag]
-        if clean_model and clean_model not in ("default", "mock-default"):
+        if self._cli_model_flag and clean_model and clean_model not in ("default", "mock-default"):
             cmd.extend(["--model", clean_model])
 
         env = dict(os.environ)
@@ -216,8 +362,31 @@ class GeminiAcpAdapter:
         if api_key:
             env["GEMINI_API_KEY"] = api_key
 
-        session = _AcpProcess(cmd=cmd, cwd=cwd, env=env)
-        await session.start()
+        await _evict_expired_acp_entries()
+        pool_key = (
+            (conversation_id, binary, self._acp_flag, cwd_str)
+            if conversation_id
+            else None
+        )
+        pooled: _PooledAcpEntry | None = None
+        if pool_key is not None:
+            candidate = _ACP_POOL.pop(pool_key, None)
+            if (
+                candidate is not None
+                and not candidate.session.exited
+                and (not external_session_id or candidate.session_id == external_session_id)
+                and (not self._cli_model_flag or candidate.model_id == clean_model)
+            ):
+                pooled = candidate
+            elif candidate is not None:
+                await candidate.session.close()
+
+        reused_pooled = pooled is not None
+        if pooled is not None:
+            session = pooled.session
+        else:
+            session = _AcpProcess(cmd=cmd, cwd=cwd, env=env)
+            await session.start()
 
         started = time.perf_counter()
         paused_seconds = 0.0  # tiempo esperando aprobación humana (no cuenta para timeout)
@@ -336,79 +505,119 @@ class GeminiAcpAdapter:
                 if (now - started - paused_seconds) >= timeout_seconds:
                     raise GeminiAcpError(f"Gemini CLI superó el timeout de {timeout_seconds}s")
 
+        turn_succeeded = False
         try:
-            init_result = await _call(
-                "initialize",
-                {
-                    "protocolVersion": ACP_PROTOCOL_VERSION,
-                    "clientCapabilities": {
-                        "fs": {"readTextFile": False, "writeTextFile": False},
-                        "terminal": False,
-                    },
-                },
-                timeout=60.0,
-            )
-            agent_caps = (init_result or {}).get("agentCapabilities") or {}
-            auth_methods = [
-                str(m.get("id"))
-                for m in (init_result or {}).get("authMethods") or []
-                if isinstance(m, dict) and m.get("id")
-            ]
-            can_load = bool(agent_caps.get("loadSession"))
-            cwd_str = str(cwd.resolve())
-
-            async def _authenticate() -> None:
-                preferred = ["gemini-api-key", "oauth-personal"] if api_key else ["oauth-personal"]
-                method_id = next((m for m in preferred if m in auth_methods), None)
-                if method_id is None and auth_methods:
-                    method_id = auth_methods[0]
-                if method_id is None:
-                    raise GeminiAcpError("Gemini CLI requiere autenticación y no ofreció métodos.")
-                try:
-                    await _call(
-                        "authenticate", {"methodId": method_id}, timeout=auth_timeout_seconds
-                    )
-                except (GeminiAcpError, _RpcError) as exc:
-                    raise GeminiAcpError(
-                        "Gemini CLI no está autenticado. Ejecutá una vez "
-                        "`docker compose exec -it worker gemini` y elegí 'Sign in with Google' "
-                        f"(o asociá una GEMINI_API_KEY al proveedor). Detalle: {exc}"
-                    ) from exc
-
-            async def _with_auth_retry(method: str, params: dict[str, Any]) -> Any:
-                try:
-                    return await _call(method, params, timeout=90.0)
-                except _RpcError as exc:
-                    if exc.code == _METHOD_NOT_FOUND:
-                        raise
-                    msg = (exc.message or "").lower()
-                    if "auth" not in msg and exc.code not in (-32000, -32001):
-                        raise
-                    await _authenticate()
-                    return await _call(method, params, timeout=90.0)
-
-            if external_session_id:
-                if not can_load:
-                    raise GeminiAcpSessionNotResumableError(
-                        "Gemini CLI no soporta `session/load`; se reinicia con contexto completo."
-                    )
-                try:
-                    await _with_auth_retry(
-                        "session/load",
-                        {"sessionId": external_session_id, "cwd": cwd_str, "mcpServers": []},
-                    )
-                except _RpcError as exc:
-                    raise GeminiAcpSessionNotResumableError(
-                        f"No se pudo reanudar la sesión {external_session_id}: {exc}"
-                    ) from exc
-                session_id = external_session_id
+            if reused_pooled and pooled is not None:
+                session_id = pooled.session_id
+                if (
+                    self._set_model_via_rpc
+                    and clean_model
+                    and clean_model not in ("default", "mock-default", "auto")
+                    and pooled.model_id != clean_model
+                ):
+                    try:
+                        await _call(
+                            "session/set_model",
+                            {"sessionId": session_id, "modelId": clean_model},
+                            timeout=30.0,
+                        )
+                    except _RpcError as exc:
+                        if exc.code != _METHOD_NOT_FOUND:
+                            raise
             else:
-                new_result = await _with_auth_retry(
-                    "session/new", {"cwd": cwd_str, "mcpServers": []}
+                init_result = await _call(
+                    "initialize",
+                    {
+                        "protocolVersion": ACP_PROTOCOL_VERSION,
+                        "clientCapabilities": {
+                            "fs": {"readTextFile": False, "writeTextFile": False},
+                            "terminal": False,
+                        },
+                    },
+                    timeout=60.0,
                 )
-                session_id = str((new_result or {}).get("sessionId") or "") or None
-                if not session_id:
-                    raise GeminiAcpError("Gemini CLI no devolvió `sessionId` en `session/new`.")
+                agent_caps = (init_result or {}).get("agentCapabilities") or {}
+                auth_methods = [
+                    str(m.get("id"))
+                    for m in (init_result or {}).get("authMethods") or []
+                    if isinstance(m, dict) and m.get("id")
+                ]
+                can_load = bool(agent_caps.get("loadSession"))
+
+                async def _authenticate() -> None:
+                    preferred = (
+                        ["gemini-api-key", "oauth-personal"] if api_key else ["oauth-personal"]
+                    )
+                    method_id = next((m for m in preferred if m in auth_methods), None)
+                    if method_id is None and auth_methods:
+                        method_id = auth_methods[0]
+                    if method_id is None:
+                        raise GeminiAcpError(
+                            "Gemini CLI requiere autenticación y no ofreció métodos."
+                        )
+                    try:
+                        await _call(
+                            "authenticate", {"methodId": method_id}, timeout=auth_timeout_seconds
+                        )
+                    except (GeminiAcpError, _RpcError) as exc:
+                        raise GeminiAcpError(
+                            "Gemini CLI no está autenticado. Ejecutá una vez "
+                            "`docker compose exec -it worker gemini` y elegí 'Sign in with Google' "
+                            f"(o asociá una GEMINI_API_KEY al proveedor). Detalle: {exc}"
+                        ) from exc
+
+                async def _with_auth_retry(method: str, params: dict[str, Any]) -> Any:
+                    try:
+                        return await _call(method, params, timeout=90.0)
+                    except _RpcError as exc:
+                        if exc.code == _METHOD_NOT_FOUND:
+                            raise
+                        msg = (exc.message or "").lower()
+                        if "auth" not in msg and exc.code not in (-32000, -32001):
+                            raise
+                        await _authenticate()
+                        return await _call(method, params, timeout=90.0)
+
+                if external_session_id:
+                    if not can_load:
+                        raise GeminiAcpSessionNotResumableError(
+                            "Gemini CLI no soporta `session/load`; "
+                            "se reinicia con contexto completo."
+                        )
+                    try:
+                        await _with_auth_retry(
+                            "session/load",
+                            {"sessionId": external_session_id, "cwd": cwd_str, "mcpServers": []},
+                        )
+                    except _RpcError as exc:
+                        raise GeminiAcpSessionNotResumableError(
+                            f"No se pudo reanudar la sesión {external_session_id}: {exc}"
+                        ) from exc
+                    session_id = external_session_id
+                else:
+                    new_result = await _with_auth_retry(
+                        "session/new", {"cwd": cwd_str, "mcpServers": []}
+                    )
+                    session_id = str((new_result or {}).get("sessionId") or "") or None
+                    if not session_id:
+                        raise GeminiAcpError(
+                            f"{self._provider_label} no devolvió `sessionId` en `session/new`."
+                        )
+
+                if (
+                    self._set_model_via_rpc
+                    and clean_model
+                    and clean_model not in ("default", "mock-default", "auto")
+                ):
+                    try:
+                        await _call(
+                            "session/set_model",
+                            {"sessionId": session_id, "modelId": clean_model},
+                            timeout=30.0,
+                        )
+                    except _RpcError as exc:
+                        if exc.code != _METHOD_NOT_FOUND:
+                            raise
 
             # Desde acá los `session/update` pertenecen al turno actual.
             streaming_enabled = True
@@ -433,10 +642,21 @@ class GeminiAcpAdapter:
                 raise GeminiAcpCancelledError("Gemini CLI canceló el turno.")
             for tcid in list(pending_tools):
                 await _finish_tool(tcid, "completed")
+            turn_succeeded = True
         except _RpcError as exc:
             raise GeminiAcpError(f"Gemini CLI devolvió un error ACP: {exc}") from exc
         finally:
-            await session.close()
+            session.on_notification = None
+            session.on_request = None
+            if turn_succeeded and pool_key is not None and session_id and not session.exited:
+                _ACP_POOL[pool_key] = _PooledAcpEntry(
+                    session=session,
+                    session_id=session_id,
+                    model_id=clean_model,
+                    last_used=time.monotonic(),
+                )
+            else:
+                await session.close()
 
         content = "".join(text_parts).strip()
         if not content and stop_reason == "refusal":

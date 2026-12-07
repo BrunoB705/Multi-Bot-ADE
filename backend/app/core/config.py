@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     gemini_cli_binary: str = ""
     gemini_acp_flag: str = "--acp"
     gemini_acp_turn_timeout_seconds: float = 900.0
+    # Antigravity CLI vía ACP (`agy acp`). Reutiliza la sesión local autenticada de `agy`.
+    antigravity_cli_binary: str = ""
+    antigravity_acp_subcommand: str = "acp"
     # Descubrimiento de servidores locales OpenAI-compatible (Ollama / LM Studio)
     local_discovery_timeout_seconds: float = 1.5
     local_discovery_hosts: str = "127.0.0.1,host.docker.internal"

@@ -13,9 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_app_settings, get_current_user, get_db_session, get_secret_vault
 from app.core.config import Settings
+from app.core.network import resolve_container_url_for_host
 from app.core.security import SecretVault
-from app.domain.enums import GEMINI_ACP_PROVIDER_TYPE, ProjectResponseStyle
+from app.domain.enums import (
+    ANTIGRAVITY_ACP_PROVIDER_TYPE,
+    GEMINI_ACP_PROVIDER_TYPE,
+    ProjectResponseStyle,
+)
 from app.infrastructure.db.models import Project, ProviderConnection, SecretCredential, User
+from app.infrastructure.llm.gemini_acp import list_antigravity_cli_models
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
 
@@ -306,6 +312,9 @@ async def create_provider(
     if payload.provider_type == GEMINI_ACP_PROVIDER_TYPE:
         if not clean_base_url:
             clean_base_url = "acp://gemini-cli"
+    elif payload.provider_type == ANTIGRAVITY_ACP_PROVIDER_TYPE:
+        if not clean_base_url:
+            clean_base_url = "acp://antigravity-cli"
     elif not clean_base_url:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -411,6 +420,7 @@ async def list_provider_models(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
     vault: SecretVault = Depends(get_secret_vault),
+    settings: Settings = Depends(get_app_settings),
 ) -> list[ProviderModelOut]:
     """Consulta el endpoint /models del proveedor usando el secreto cifrado en servidor."""
     await get_owned_project(project_id, current_user, session)
@@ -420,6 +430,12 @@ async def list_provider_models(
 
     if provider.provider_type == GEMINI_ACP_PROVIDER_TYPE:
         return list(_GEMINI_ACP_MODELS)
+    if provider.provider_type == ANTIGRAVITY_ACP_PROVIDER_TYPE:
+        agy_models = await list_antigravity_cli_models(settings.antigravity_cli_binary or None)
+        return [
+            ProviderModelOut(id=model_id, owned_by="antigravity-cli")
+            for model_id, _label in agy_models
+        ]
 
     headers = {"Accept": "application/json"}
     if provider.credential_id:
@@ -428,7 +444,8 @@ async def list_provider_models(
             api_key = vault.decrypt(cred.encrypted_value)
             headers["Authorization"] = f"Bearer {api_key}"
 
-    url = f"{provider.base_url.rstrip('/')}/models"
+    resolved_base = resolve_container_url_for_host(provider.base_url).rstrip("/")
+    url = f"{resolved_base}/models"
     transport = getattr(request.app.state, "provider_http_transport", None)
     client_kwargs: dict[str, Any] = {"timeout": 10.0}
     if transport is not None:

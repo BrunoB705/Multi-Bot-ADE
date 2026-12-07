@@ -12,6 +12,8 @@ from typing import Any, Protocol
 import httpx
 from openai import AsyncOpenAI
 
+from app.core.network import resolve_container_url_for_host
+
 _MAX_POOLED_CLIENTS = 32
 _CLIENT_POOL: OrderedDict[tuple[str, str], AsyncOpenAI] = OrderedDict()
 _INVALID_TOOL_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
@@ -177,8 +179,8 @@ class OpenAICompatibleAdapter:
         provider_name: str = "openai_compatible",
     ) -> None:
         self._provider_name = provider_name
-        self._base_url = base_url
-        self._client = _get_pooled_openai_client(base_url, api_key)
+        self._base_url = resolve_container_url_for_host(base_url)
+        self._client = _get_pooled_openai_client(self._base_url, api_key)
 
     async def complete(
         self,

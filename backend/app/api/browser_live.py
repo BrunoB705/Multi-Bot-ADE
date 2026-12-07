@@ -121,53 +121,56 @@ async def get_browser_live_state(
 
     bridge = await _build_bridge(session, cfg=cfg, vault=vault, settings=settings, request=request)
     try:
-        tools = await bridge.list_tools()
-    except Exception as exc:
+        try:
+            tools = await bridge.list_tools()
+        except Exception as exc:
+            return BrowserLiveStateOut(
+                connected=False,
+                server_name=cfg.name,
+                error=f"No se pudo conectar con {cfg.name}: {exc}",
+            )
+
+        tool_names = {str(t.get("name") or "") for t in tools}
+        url: str | None = None
+        title: str | None = None
+        snapshot_excerpt: str | None = None
+        screenshot_b64: str | None = None
+        screenshot_mime = "image/png"
+
+        if "browser_snapshot" in tool_names:
+            try:
+                snap_res = await bridge.call_tool("browser_snapshot", {})
+                texts, _, _ = _extract_mcp_parts(snap_res)
+                joined = "\n".join(texts).strip()
+                if joined:
+                    snapshot_excerpt = joined[:2000]
+                    m_url = _URL_RE.search(joined)
+                    m_title = _TITLE_RE.search(joined)
+                    if m_url:
+                        url = m_url.group(1).strip()
+                    if m_title:
+                        title = m_title.group(1).strip()
+            except Exception:
+                pass
+
+        if "browser_take_screenshot" in tool_names:
+            try:
+                shot_res = await bridge.call_tool("browser_take_screenshot", {})
+                _, screenshot_b64, screenshot_mime = _extract_mcp_parts(shot_res)
+            except Exception:
+                pass
+
         return BrowserLiveStateOut(
-            connected=False,
+            connected=True,
             server_name=cfg.name,
-            error=f"No se pudo conectar con {cfg.name}: {exc}",
+            url=url,
+            title=title,
+            screenshot_base64=screenshot_b64,
+            screenshot_mime=screenshot_mime,
+            snapshot_excerpt=snapshot_excerpt,
         )
-
-    tool_names = {str(t.get("name") or "") for t in tools}
-    url: str | None = None
-    title: str | None = None
-    snapshot_excerpt: str | None = None
-    screenshot_b64: str | None = None
-    screenshot_mime = "image/png"
-
-    if "browser_snapshot" in tool_names:
-        try:
-            snap_res = await bridge.call_tool("browser_snapshot", {})
-            texts, _, _ = _extract_mcp_parts(snap_res)
-            joined = "\n".join(texts).strip()
-            if joined:
-                snapshot_excerpt = joined[:2000]
-                m_url = _URL_RE.search(joined)
-                m_title = _TITLE_RE.search(joined)
-                if m_url:
-                    url = m_url.group(1).strip()
-                if m_title:
-                    title = m_title.group(1).strip()
-        except Exception:
-            pass
-
-    if "browser_take_screenshot" in tool_names:
-        try:
-            shot_res = await bridge.call_tool("browser_take_screenshot", {})
-            _, screenshot_b64, screenshot_mime = _extract_mcp_parts(shot_res)
-        except Exception:
-            pass
-
-    return BrowserLiveStateOut(
-        connected=True,
-        server_name=cfg.name,
-        url=url,
-        title=title,
-        screenshot_base64=screenshot_b64,
-        screenshot_mime=screenshot_mime,
-        snapshot_excerpt=snapshot_excerpt,
-    )
+    finally:
+        await bridge.aclose()
 
 
 @router.post("/reset", response_model=BrowserResetOut)
@@ -191,3 +194,5 @@ async def reset_browser_session(
         return BrowserResetOut(ok=True, message=f"Sesión reiniciada en {cfg.name}.")
     except Exception as exc:
         return BrowserResetOut(ok=False, message=f"No se pudo reiniciar la sesión: {exc}")
+    finally:
+        await bridge.aclose()

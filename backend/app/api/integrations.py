@@ -178,6 +178,8 @@ async def discover_mcp_server_tools(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"No se pudo consultar el servidor MCP '{server.name}': {exc}",
         ) from exc
+    finally:
+        await bridge.aclose()
 
     return [
         {

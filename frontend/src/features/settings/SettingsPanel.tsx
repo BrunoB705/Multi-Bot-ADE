@@ -383,7 +383,11 @@ export function SettingsPanel({
   async function handleCreateProvider(e: FormEvent) {
     e.preventDefault();
     const resolvedUrl =
-      provType === "gemini_acp" && !provUrl.trim() ? "acp://gemini-cli" : provUrl.trim();
+      provType === "gemini_acp" && !provUrl.trim()
+        ? "acp://gemini-cli"
+        : provType === "antigravity_acp" && !provUrl.trim()
+          ? "acp://antigravity-cli"
+          : provUrl.trim();
     if (!provName.trim() || !resolvedUrl) return;
     onError(null);
     try {
@@ -864,16 +868,22 @@ export function SettingsPanel({
                     (nextType === "opencode_cli" || nextType === "opencode") &&
                     (!provUrl.trim() ||
                       provUrl.trim() === "http://localhost:11434/v1" ||
-                      provUrl.trim() === "acp://gemini-cli")
+                      provUrl.trim() === "acp://gemini-cli" ||
+                      provUrl.trim() === "acp://antigravity-cli")
                   ) {
                     setProvUrl("https://opencode.ai/zen/go/v1");
                   } else if (nextType === "gemini_acp") {
                     setProvUrl("acp://gemini-cli");
+                  } else if (nextType === "antigravity_acp") {
+                    setProvUrl("acp://antigravity-cli");
                   }
                 }
               }}
               className="rounded-xl border border-border-strong bg-input px-2.5 py-2 text-xs text-foreground focus:border-accent"
             >
+              <option value="antigravity_acp">
+                antigravity_acp (Antigravity CLI vía ACP · modelos de agy)
+              </option>
               <option value="opencode_cli">
                 opencode_cli (motor CLI nativo · sesiones persistentes)
               </option>
@@ -891,7 +901,9 @@ export function SettingsPanel({
             placeholder={
               provType === "gemini_acp"
                 ? "acp://gemini-cli"
-                : "Base URL (ej: https://opencode.ai/zen/go/v1 o proxy Observability)"
+                : provType === "antigravity_acp"
+                  ? "acp://antigravity-cli"
+                  : "Base URL (ej: https://opencode.ai/zen/go/v1 o proxy Observability)"
             }
             className={inputClass}
           />
@@ -981,6 +993,14 @@ export function SettingsPanel({
               activo.
             </p>
           )}
+          {provType === "antigravity_acp" && (
+            <p className="rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 text-[11px] text-secondary leading-relaxed">
+              <strong className="text-foreground">Antigravity CLI vía ACP:</strong> ejecuta{" "}
+              <code className="font-mono">agy acp</code> en el worker nativo de Windows usando tu
+              sesión ya logueada de <code className="font-mono">agy</code> (Gemini 4, Claude Opus/Sonnet
+              5.5, etc.), con sesiones persistentes y worktrees aislados.
+            </p>
+          )}
           {provType === "gemini_acp" && (
             <p className="rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 text-[11px] text-secondary leading-relaxed">
               <strong className="text-foreground">Gemini CLI vía ACP:</strong> usa{" "}
@@ -1034,7 +1054,9 @@ export function SettingsPanel({
             const linkedSecret = secrets.find((s) => s.id === p.credential_id);
             const probe = providerModelProbe[p.id];
             const isCli =
-              p.provider_type === "opencode_cli" || p.provider_type === "gemini_acp";
+              p.provider_type === "opencode_cli" ||
+              p.provider_type === "gemini_acp" ||
+              p.provider_type === "antigravity_acp";
             return (
               <li
                 key={p.id}
@@ -1055,7 +1077,9 @@ export function SettingsPanel({
                           ? "opencode_cli · CLI Nativo"
                           : p.provider_type === "gemini_acp"
                             ? "gemini_acp · ACP"
-                            : p.provider_type}
+                            : p.provider_type === "antigravity_acp"
+                              ? "antigravity_acp · ACP"
+                              : p.provider_type}
                       </span>
                       {linkedSecret && (
                         <span className="rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[10px] text-muted">
@@ -1447,10 +1471,12 @@ export function SettingsPanel({
             <option value="high">Reasoning effort: high</option>
           </select>
 
-          {providers.find((p) => p.id === editProviderId)?.provider_type === "gemini_acp" && (
+          {["gemini_acp", "antigravity_acp"].includes(
+            providers.find((p) => p.id === editProviderId)?.provider_type ?? ""
+          ) && (
             <div className="md:col-span-2 rounded-xl border border-accent/30 bg-accent/5 px-3 py-2 text-[11px] text-secondary space-y-2">
               <p>
-                <strong className="text-foreground">Motor Gemini CLI (ACP) activo:</strong> las
+                <strong className="text-foreground">Motor ACP activo:</strong> las
                 sesiones se persisten por conversación y los permisos de herramientas se
                 evalúan según la política ACP elegida.
               </p>

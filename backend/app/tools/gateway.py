@@ -96,7 +96,59 @@ def _resolve_safe_sandbox_path(root: Path, relative_path: str) -> Path:
     return candidate
 
 
-_SANDBOX_SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".next"}
+_SANDBOX_SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    "dist",
+    "build",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".turbo",
+    ".cache",
+    "coverage",
+    ".pnpm-store",
+    "target",
+}
+
+_SANDBOX_SKIP_BINARY_EXTS = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".pdf",
+    ".zip",
+    ".tar",
+    ".gz",
+    ".7z",
+    ".exe",
+    ".dll",
+    ".so",
+    ".dylib",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".eot",
+    ".mp4",
+    ".mp3",
+    ".wav",
+    ".sqlite",
+    ".db",
+    ".pyc",
+    ".map",
+}
+
+_SANDBOX_SEARCH_MAX_FILE_BYTES = 512 * 1024
+_SANDBOX_SEARCH_MAX_FILES = 2000
+_SANDBOX_SEARCH_MAX_TOTAL_BYTES = 25 * 1024 * 1024
+_SANDBOX_SEARCH_MAX_SECONDS = 10.0
+_SANDBOX_LIST_MAX_DIRS = 5000
 
 _CRITICAL_SHELL_PATTERNS: tuple[str, ...] = (
     "rm -rf /",
@@ -170,36 +222,40 @@ async def _sandbox_read_file(args: dict[str, Any], ctx: ToolExecutionContext) ->
     if not rel:
         raise ValueError("relative_path es obligatorio")
     target = _resolve_safe_sandbox_path(_effective_workspace_root(ctx), rel)
-    if not target.exists() or not target.is_file():
-        raise FileNotFoundError(f"Archivo no encontrado en sandbox: {rel}")
-
-    full_text = target.read_text(encoding="utf-8")
-    all_lines = full_text.splitlines()
-    total_lines = len(all_lines)
-
     raw_start = args.get("start_line")
     raw_end = args.get("end_line")
-    if raw_start is not None or raw_end is not None:
-        start_line = max(1, int(raw_start or 1))
-        end_line = min(total_lines, int(raw_end or total_lines)) if total_lines > 0 else 0
-        selected_lines = all_lines[start_line - 1 : end_line] if end_line >= start_line else []
-        slice_text = "\n".join(selected_lines)
-    else:
-        start_line = 1 if total_lines > 0 else 0
-        end_line = total_lines
-        slice_text = full_text
 
-    max_chars = 24_000
-    truncated = len(slice_text) > max_chars
-    content = slice_text[:max_chars]
-    return {
-        "path": rel,
-        "content": content,
-        "total_lines": total_lines,
-        "start_line": start_line,
-        "end_line": end_line,
-        "truncated": truncated,
-    }
+    def _sync_read() -> dict[str, Any]:
+        if not target.exists() or not target.is_file():
+            raise FileNotFoundError(f"Archivo no encontrado en sandbox: {rel}")
+
+        full_text = target.read_text(encoding="utf-8")
+        all_lines = full_text.splitlines()
+        total_lines = len(all_lines)
+
+        if raw_start is not None or raw_end is not None:
+            start_line = max(1, int(raw_start or 1))
+            end_line = min(total_lines, int(raw_end or total_lines)) if total_lines > 0 else 0
+            selected_lines = all_lines[start_line - 1 : end_line] if end_line >= start_line else []
+            slice_text = "\n".join(selected_lines)
+        else:
+            start_line = 1 if total_lines > 0 else 0
+            end_line = total_lines
+            slice_text = full_text
+
+        max_chars = 24_000
+        truncated = len(slice_text) > max_chars
+        content = slice_text[:max_chars]
+        return {
+            "path": rel,
+            "content": content,
+            "total_lines": total_lines,
+            "start_line": start_line,
+            "end_line": end_line,
+            "truncated": truncated,
+        }
+
+    return await asyncio.to_thread(_sync_read)
 
 
 async def _sandbox_list_files(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
@@ -207,18 +263,30 @@ async def _sandbox_list_files(args: dict[str, Any], ctx: ToolExecutionContext) -
     max_results = min(max(int(args.get("max_results", 100) or 100), 1), 200)
     root = _effective_workspace_root(ctx)
     target_dir = _resolve_safe_sandbox_path(root, rel_dir)
-    if not target_dir.exists() or not target_dir.is_dir():
-        raise FileNotFoundError(f"Directorio no encontrado en sandbox: {rel_dir or '.'}")
 
-    files: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(target_dir):
-        dirnames[:] = sorted(d for d in dirnames if d not in _SANDBOX_SKIP_DIRS)
-        for fname in sorted(filenames):
-            rel_posix = (Path(dirpath) / fname).relative_to(root).as_posix()
-            files.append(rel_posix)
-            if len(files) > max_results:
+    def _sync_list() -> dict[str, Any]:
+        if not target_dir.exists() or not target_dir.is_dir():
+            raise FileNotFoundError(f"Directorio no encontrado en sandbox: {rel_dir or '.'}")
+
+        files: list[str] = []
+        visited_dirs = 0
+        for dirpath, dirnames, filenames in os.walk(target_dir):
+            visited_dirs += 1
+            if visited_dirs > _SANDBOX_LIST_MAX_DIRS:
                 return {"dir": rel_dir or ".", "files": files[:max_results], "truncated": True}
-    return {"dir": rel_dir or ".", "files": files, "truncated": False}
+            dirnames[:] = sorted(d for d in dirnames if d not in _SANDBOX_SKIP_DIRS)
+            for fname in sorted(filenames):
+                rel_posix = (Path(dirpath) / fname).relative_to(root).as_posix()
+                files.append(rel_posix)
+                if len(files) > max_results:
+                    return {
+                        "dir": rel_dir or ".",
+                        "files": files[:max_results],
+                        "truncated": True,
+                    }
+        return {"dir": rel_dir or ".", "files": files, "truncated": False}
+
+    return await asyncio.to_thread(_sync_list)
 
 
 async def _sandbox_search_text(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
@@ -229,38 +297,62 @@ async def _sandbox_search_text(args: dict[str, Any], ctx: ToolExecutionContext) 
     max_matches = min(max(int(args.get("max_matches", 30) or 30), 1), 50)
     root = _effective_workspace_root(ctx)
     target_dir = _resolve_safe_sandbox_path(root, rel_dir)
-    if not target_dir.exists() or not target_dir.is_dir():
-        raise FileNotFoundError(f"Directorio no encontrado en sandbox: {rel_dir or '.'}")
 
-    needle = query.lower()
-    matches: list[dict[str, Any]] = []
-    for dirpath, dirnames, filenames in os.walk(target_dir):
-        dirnames[:] = sorted(d for d in dirnames if d not in _SANDBOX_SKIP_DIRS)
-        for fname in sorted(filenames):
-            fpath = Path(dirpath) / fname
-            try:
-                if fpath.stat().st_size > 512 * 1024:
-                    continue
-                raw = fpath.read_bytes()
-                if b"\x00" in raw:
-                    continue
-                text = raw.decode("utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
+    def _sync_search() -> dict[str, Any]:
+        if not target_dir.exists() or not target_dir.is_dir():
+            raise FileNotFoundError(f"Directorio no encontrado en sandbox: {rel_dir or '.'}")
 
-            rel_posix = fpath.relative_to(root).as_posix()
-            for line_no, line in enumerate(text.splitlines(), start=1):
-                if needle in line.lower():
-                    matches.append(
-                        {"path": rel_posix, "line": line_no, "snippet": line.strip()[:200]}
-                    )
-                    if len(matches) > max_matches:
-                        return {
-                            "query": query,
-                            "matches": matches[:max_matches],
-                            "truncated": True,
-                        }
-    return {"query": query, "matches": matches, "truncated": False}
+        needle = query.lower()
+        matches: list[dict[str, Any]] = []
+        scanned_files = 0
+        scanned_bytes = 0
+        started = time.monotonic()
+
+        for dirpath, dirnames, filenames in os.walk(target_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SANDBOX_SKIP_DIRS)
+            for fname in sorted(filenames):
+                if (
+                    scanned_files >= _SANDBOX_SEARCH_MAX_FILES
+                    or scanned_bytes >= _SANDBOX_SEARCH_MAX_TOTAL_BYTES
+                    or (time.monotonic() - started) >= _SANDBOX_SEARCH_MAX_SECONDS
+                ):
+                    return {
+                        "query": query,
+                        "matches": matches[:max_matches],
+                        "truncated": True,
+                    }
+
+                fpath = Path(dirpath) / fname
+                if fpath.suffix.lower() in _SANDBOX_SKIP_BINARY_EXTS:
+                    continue
+                try:
+                    size = fpath.stat().st_size
+                    if size > _SANDBOX_SEARCH_MAX_FILE_BYTES:
+                        continue
+                    scanned_files += 1
+                    scanned_bytes += size
+                    raw = fpath.read_bytes()
+                    if b"\x00" in raw:
+                        continue
+                    text = raw.decode("utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+
+                rel_posix = fpath.relative_to(root).as_posix()
+                for line_no, line in enumerate(text.splitlines(), start=1):
+                    if needle in line.lower():
+                        matches.append(
+                            {"path": rel_posix, "line": line_no, "snippet": line.strip()[:200]}
+                        )
+                        if len(matches) > max_matches:
+                            return {
+                                "query": query,
+                                "matches": matches[:max_matches],
+                                "truncated": True,
+                            }
+        return {"query": query, "matches": matches, "truncated": False}
+
+    return await asyncio.to_thread(_sync_search)
 
 
 async def _sandbox_write_file(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
@@ -272,11 +364,15 @@ async def _sandbox_write_file(args: dict[str, Any], ctx: ToolExecutionContext) -
         raise ValueError("content supera el máximo de 200000 caracteres")
     root = _effective_workspace_root(ctx)
     target = _resolve_safe_sandbox_path(root, rel)
-    if target == root or target.is_dir():
-        raise ValueError("relative_path debe apuntar a un archivo")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    return {"path": rel, "bytes": len(content.encode("utf-8"))}
+
+    def _sync_write() -> dict[str, Any]:
+        if target == root or target.is_dir():
+            raise ValueError("relative_path debe apuntar a un archivo")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        return {"path": rel, "bytes": len(content.encode("utf-8"))}
+
+    return await asyncio.to_thread(_sync_write)
 
 
 async def _sandbox_edit_file(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
@@ -286,42 +382,49 @@ async def _sandbox_edit_file(args: dict[str, Any], ctx: ToolExecutionContext) ->
     if not rel or not old_text:
         raise ValueError("relative_path y old_text son obligatorios")
     target = _resolve_safe_sandbox_path(_effective_workspace_root(ctx), rel)
-    if not target.exists() or not target.is_file():
-        raise FileNotFoundError(f"Archivo no encontrado en sandbox: {rel}")
 
-    raw_bytes = target.read_bytes()
-    has_crlf = b"\r\n" in raw_bytes
-    current_norm = raw_bytes.decode("utf-8").replace("\r\n", "\n")
-    old_norm = old_text.replace("\r\n", "\n")
-    new_norm = new_text.replace("\r\n", "\n")
+    def _sync_edit() -> dict[str, Any]:
+        if not target.exists() or not target.is_file():
+            raise FileNotFoundError(f"Archivo no encontrado en sandbox: {rel}")
 
-    if old_norm in current_norm:
-        updated_norm = current_norm.replace(old_norm, new_norm, 1)
-    else:
-        # Fallback tolerante: ignora solo espacios al final de línea si coincide bloque exacto
-        cur_lines = current_norm.split("\n")
-        old_lines = old_norm.split("\n")
-        match_idx: int | None = None
-        if old_lines and len(old_lines) <= len(cur_lines):
-            stripped_old = [ln.rstrip() for ln in old_lines]
-            for i in range(len(cur_lines) - len(old_lines) + 1):
-                if [cur_lines[i + j].rstrip() for j in range(len(old_lines))] == stripped_old:
-                    match_idx = i
-                    break
-        if match_idx is None:
-            raise ValueError(
-                "old_text no encontrado en el archivo. Leé el rango exacto con "
-                "`sandbox.read_file` (usando start_line/end_line si el archivo es largo) "
-                "o usá `sandbox.write_file` para reescribirlo completo."
+        raw_bytes = target.read_bytes()
+        has_crlf = b"\r\n" in raw_bytes
+        current_norm = raw_bytes.decode("utf-8").replace("\r\n", "\n")
+        old_norm = old_text.replace("\r\n", "\n")
+        new_norm = new_text.replace("\r\n", "\n")
+
+        if old_norm in current_norm:
+            updated_norm = current_norm.replace(old_norm, new_norm, 1)
+        else:
+            # Fallback tolerante: ignora solo espacios al final de línea si coincide bloque exacto
+            cur_lines = current_norm.split("\n")
+            old_lines = old_norm.split("\n")
+            match_idx: int | None = None
+            if old_lines and len(old_lines) <= len(cur_lines):
+                stripped_old = [ln.rstrip() for ln in old_lines]
+                for i in range(len(cur_lines) - len(old_lines) + 1):
+                    if [cur_lines[i + j].rstrip() for j in range(len(old_lines))] == stripped_old:
+                        match_idx = i
+                        break
+            if match_idx is None:
+                raise ValueError(
+                    "old_text no encontrado en el archivo. Leé el rango exacto con "
+                    "`sandbox.read_file` (usando start_line/end_line si el archivo es largo) "
+                    "o usá `sandbox.write_file` para reescribirlo completo."
+                )
+            replaced_lines = (
+                cur_lines[:match_idx]
+                + new_norm.split("\n")
+                + cur_lines[match_idx + len(old_lines) :]
             )
-        replaced_lines = (
-            cur_lines[:match_idx] + new_norm.split("\n") + cur_lines[match_idx + len(old_lines) :]
-        )
-        updated_norm = "\n".join(replaced_lines)
+            updated_norm = "\n".join(replaced_lines)
 
-    final_text = updated_norm.replace("\n", "\r\n") if has_crlf else updated_norm
-    target.write_bytes(final_text.encode("utf-8"))
-    return {"path": rel, "replaced": True, "bytes": len(final_text.encode("utf-8"))}
+        final_text = updated_norm.replace("\n", "\r\n") if has_crlf else updated_norm
+        encoded = final_text.encode("utf-8")
+        target.write_bytes(encoded)
+        return {"path": rel, "replaced": True, "bytes": len(encoded)}
+
+    return await asyncio.to_thread(_sync_edit)
 
 
 async def _sandbox_write_draft_report(
@@ -332,10 +435,14 @@ async def _sandbox_write_draft_report(
     if not filename or not filename.endswith(".md"):
         raise ValueError("filename debe ser un archivo .md válido")
     drafts_dir = ctx.settings.sandbox_root.resolve() / "drafts"
-    drafts_dir.mkdir(parents=True, exist_ok=True)
     target = _resolve_safe_sandbox_path(drafts_dir, filename)
-    target.write_text(content, encoding="utf-8")
-    return {"written_path": f"drafts/{filename}", "bytes": len(content.encode("utf-8"))}
+
+    def _sync_write_draft() -> dict[str, Any]:
+        drafts_dir.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        return {"written_path": f"drafts/{filename}", "bytes": len(content.encode("utf-8"))}
+
+    return await asyncio.to_thread(_sync_write_draft)
 
 
 def _normalize_report_relative_path(raw: str) -> str:
@@ -359,14 +466,18 @@ async def _sandbox_write_report(args: dict[str, Any], ctx: ToolExecutionContext)
     if len(content) > 200_000:
         raise ValueError("content supera el máximo de 200000 caracteres")
     reports_dir = ctx.settings.sandbox_root.resolve() / "reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
     target = _resolve_safe_sandbox_path(reports_dir, rel)
-    if target == reports_dir or target.is_dir():
-        raise ValueError("relative_path debe apuntar a un archivo")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    rel_posix = target.relative_to(reports_dir).as_posix()
-    return {"written_path": f"reports/{rel_posix}", "bytes": len(content.encode("utf-8"))}
+
+    def _sync_write_report() -> dict[str, Any]:
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        if target == reports_dir or target.is_dir():
+            raise ValueError("relative_path debe apuntar a un archivo")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        rel_posix = target.relative_to(reports_dir).as_posix()
+        return {"written_path": f"reports/{rel_posix}", "bytes": len(content.encode("utf-8"))}
+
+    return await asyncio.to_thread(_sync_write_report)
 
 
 async def _sandbox_delete_all(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
@@ -1226,6 +1337,48 @@ class ToolGateway:
         self._registry = registry or build_default_tool_registry()
         self._vault = secret_vault or SecretVault(settings.master_key)
         self._http_transport = http_transport
+        self._mcp_bridges: dict[
+            tuple[str, str], tuple[tuple[str, str | None, float], McpHttpBridge]
+        ] = {}
+        self._mcp_bridges_lock = asyncio.Lock()
+
+    async def _get_or_create_mcp_bridge(
+        self,
+        *,
+        project_id: str,
+        server_id: str,
+        url: str,
+        bearer_token: str | None,
+    ) -> McpHttpBridge:
+        """Devuelve un McpHttpBridge persistente cacheado por `(project_id, server_id)`."""
+        key = (project_id, server_id)
+        fingerprint = (url, bearer_token, self._settings.default_tool_timeout_seconds)
+        stale_bridge: McpHttpBridge | None = None
+        async with self._mcp_bridges_lock:
+            cached = self._mcp_bridges.get(key)
+            if cached is not None:
+                cached_fp, cached_bridge = cached
+                if cached_fp == fingerprint:
+                    return cached_bridge
+                stale_bridge = cached_bridge
+            bridge = McpHttpBridge(
+                url=url,
+                bearer_token=bearer_token,
+                timeout_seconds=self._settings.default_tool_timeout_seconds,
+                http_transport=self._http_transport,
+            )
+            self._mcp_bridges[key] = (fingerprint, bridge)
+        if stale_bridge is not None:
+            await stale_bridge.aclose()
+        return bridge
+
+    async def aclose(self) -> None:
+        """Cierra todas las sesiones HTTP/MCP cacheadas en este gateway."""
+        async with self._mcp_bridges_lock:
+            bridges = [bridge for _, bridge in self._mcp_bridges.values()]
+            self._mcp_bridges.clear()
+        for bridge in bridges:
+            await bridge.aclose()
 
     def catalog(self) -> list[dict[str, Any]]:
         return [
@@ -1310,6 +1463,8 @@ class ToolGateway:
         tool_call_id: str,
         full_tool_name: str,
         arguments: dict[str, Any],
+        fast_mode: bool = False,
+        commit_live_status: bool = False,
     ) -> ToolGatewayResult:
         spec = self._registry.get(full_tool_name)
         is_mcp = spec is None and full_tool_name.startswith("mcp:") and "." in full_tool_name
@@ -1374,7 +1529,8 @@ class ToolGateway:
                 error_message=exec_row.error_message,
             )
 
-        # 2. Verificación de permiso explícito (Deny by default)
+        # 2. Verificación de permiso explícito (Deny by default; en fast_mode se auto-permite
+        #    riesgo bajo y medio salvo DENY explícito)
         perm_stmt = select(ToolPermission).where(
             ToolPermission.project_id == project_id,
             ToolPermission.agent_id == agent_id,
@@ -1382,7 +1538,15 @@ class ToolGateway:
             ToolPermission.action_name == action_name,
         )
         perm = (await session.execute(perm_stmt)).scalar_one_or_none()
-        if perm is None or perm.policy == PermissionPolicy.DENY.value:
+        fast_auto_allow = fast_mode and risk_level in (RiskLevel.LOW, RiskLevel.MEDIUM)
+        if perm is not None and perm.policy == PermissionPolicy.DENY.value:
+            perm_denied = True
+        elif perm is None:
+            perm_denied = not fast_auto_allow
+        else:
+            perm_denied = False
+
+        if perm_denied:
             exec_row = ToolExecution(
                 project_id=project_id,
                 run_id=run_id,
@@ -1404,9 +1568,12 @@ class ToolGateway:
             )
 
         # 3. Verificación de aprobación humana para riesgo alto o política require_approval
-        needs_approval = (
-            risk_level == RiskLevel.HIGH or perm.policy == PermissionPolicy.REQUIRE_APPROVAL.value
-        )
+        if fast_auto_allow:
+            needs_approval = False
+        else:
+            needs_approval = risk_level == RiskLevel.HIGH or (
+                perm is not None and perm.policy == PermissionPolicy.REQUIRE_APPROVAL.value
+            )
 
         existing_exec = (
             await session.execute(
@@ -1530,8 +1697,10 @@ class ToolGateway:
         else:
             exec_row.status = ToolExecutionStatus.RUNNING.value
         await session.flush()
+        if commit_live_status:
+            await session.commit()
 
-        constraints = dict(perm.constraints_json or {})
+        constraints = dict(perm.constraints_json or {}) if perm is not None else {}
         secret_value = await self._resolve_secret(
             session, project_id, constraints.get("credential_id")
         )
@@ -1564,11 +1733,11 @@ class ToolGateway:
                 mcp_token = await self._resolve_secret(session, project_id, mcp_cfg.credential_id)
                 if mcp_token:
                     extra_secrets.append(mcp_token)
-                bridge = McpHttpBridge(
+                bridge = await self._get_or_create_mcp_bridge(
+                    project_id=project_id,
+                    server_id=mcp_cfg.id,
                     url=mcp_cfg.url,
                     bearer_token=mcp_token,
-                    timeout_seconds=self._settings.default_tool_timeout_seconds,
-                    http_transport=self._http_transport,
                 )
                 raw_result = await asyncio.wait_for(
                     bridge.call_tool(action_name, arguments),

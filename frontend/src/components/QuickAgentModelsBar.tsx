@@ -119,7 +119,8 @@ export function QuickAgentModelsBar({
             const currentProv = providers.find((p) => p.id === currentProvId);
             const isCli =
               currentProv?.provider_type === "opencode_cli" ||
-              currentProv?.provider_type === "gemini_acp";
+              currentProv?.provider_type === "gemini_acp" ||
+              currentProv?.provider_type === "antigravity_acp";
             const modelList = currentProvId ? modelsByProvider[currentProvId] ?? [] : [];
             const isLoading = Boolean(currentProvId && loadingProviders[currentProvId]);
             const isSaving = savingAgentId === agent.id;

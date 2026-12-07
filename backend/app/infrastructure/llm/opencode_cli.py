@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -14,6 +16,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from app.core.network import resolve_container_url_for_host
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +165,7 @@ def build_opencode_config_content(
     Permite reutilizar cualquier proveedor OpenCode Go o OpenAI-compatible ya configurado en ADE
     sin escribir archivos de configuración permanentes en disco.
     """
-    clean_url = (base_url or "").strip()
+    clean_url = resolve_container_url_for_host((base_url or "").strip())
     clean_model = (model_id or "default").strip()
     clean_effort = _normalize_reasoning_effort(reasoning_effort)
     headers: dict[str, str] = {}
@@ -312,11 +316,108 @@ def extract_usage(ev: dict[str, Any]) -> tuple[int, int, int, int]:
     return in_tok, out_tok, cached_tok, reasoning_tok
 
 
+@dataclass(slots=True)
+class _OpenCodeServeEntry:
+    proc: subprocess.Popen[str]
+    url: str
+    last_used: float
+
+
+_OPENCODE_SERVERS: dict[tuple[str, str, str], _OpenCodeServeEntry] = {}
+_OPENCODE_SERVE_IDLE_TTL_SECONDS = 600.0
+
+
+def _pick_free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _evict_expired_opencode_servers() -> None:
+    now = time.monotonic()
+    expired = [
+        k
+        for k, entry in _OPENCODE_SERVERS.items()
+        if (
+            entry.proc.poll() is not None
+            or (now - entry.last_used) > _OPENCODE_SERVE_IDLE_TTL_SECONDS
+        )
+    ]
+    for k in expired:
+        entry = _OPENCODE_SERVERS.pop(k, None)
+        if entry is not None:
+            _terminate_process_tree(entry.proc)
+
+
+def close_all_opencode_servers() -> None:
+    """Detiene todos los daemons `opencode serve` cacheados."""
+    entries = list(_OPENCODE_SERVERS.values())
+    _OPENCODE_SERVERS.clear()
+    for entry in entries:
+        _terminate_process_tree(entry.proc)
+
+
+def _ensure_opencode_server(
+    *,
+    binary: str,
+    cwd: Path,
+    env: dict[str, str],
+    config_json: str,
+) -> str | None:
+    """Inicia o reutiliza un daemon `opencode serve` con TTL de inactividad."""
+    _evict_expired_opencode_servers()
+    cfg_hash = hashlib.sha256(config_json.encode("utf-8")).hexdigest()[:16]
+    key = (binary, str(cwd.resolve()), cfg_hash)
+    existing = _OPENCODE_SERVERS.get(key)
+    if existing is not None and existing.proc.poll() is None:
+        existing.last_used = time.monotonic()
+        return existing.url
+
+    port = _pick_free_local_port()
+    cmd = [binary, "serve", "--hostname", "127.0.0.1", "--port", str(port)]
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+    except OSError:
+        return None
+
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return None
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+                url = f"http://127.0.0.1:{port}"
+                _OPENCODE_SERVERS[key] = _OpenCodeServeEntry(
+                    proc=proc, url=url, last_used=time.monotonic()
+                )
+                return url
+        except OSError:
+            time.sleep(0.1)
+
+    _terminate_process_tree(proc)
+    return None
+
+
 class OpenCodeCliAdapter:
     """Ejecuta turnos persistentes de OpenCode CLI con streaming JSONL hacia `DeltaBuffer`."""
 
-    def __init__(self, binary_path: str | None = None) -> None:
+    def __init__(
+        self,
+        binary_path: str | None = None,
+        *,
+        use_server_daemon: bool = True,
+    ) -> None:
         self._binary = binary_path or shutil.which("opencode") or "opencode"
+        self._use_server_daemon = use_server_daemon
 
     async def run_turn(
         self,
@@ -357,17 +458,30 @@ class OpenCodeCliAdapter:
             reasoning_effort=clean_effort,
         )
 
-        cmd = [self._binary, "run", "--format", "json", "--model", cli_model]
+        env = dict(os.environ)
+        env["OPENCODE_CONFIG_CONTENT"] = config_json
+        if api_key:
+            env["OPENCODE_API_KEY"] = api_key
+
+        server_url: str | None = None
+        if self._use_server_daemon:
+            server_url = await asyncio.to_thread(
+                _ensure_opencode_server,
+                binary=self._binary,
+                cwd=cwd,
+                env=env,
+                config_json=config_json,
+            )
+
+        cmd = [self._binary, "run"]
+        if server_url:
+            cmd.extend(["--attach", server_url])
+        cmd.extend(["--format", "json", "--model", cli_model])
         if clean_effort:
             cmd.extend(["--variant", clean_effort])
         if external_session_id:
             cmd.extend(["--session", external_session_id])
         cmd.append(prompt)
-
-        env = dict(os.environ)
-        env["OPENCODE_CONFIG_CONTENT"] = config_json
-        if api_key:
-            env["OPENCODE_API_KEY"] = api_key
 
         started = time.perf_counter()
         ttft_ms: int | None = None

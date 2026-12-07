@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from app.core.network import resolve_container_url_for_host
 from app.domain.enums import RiskLevel
 from app.infrastructure.llm.gemini_acp import (
     AcpPermissionOption,
@@ -15,6 +16,7 @@ from app.infrastructure.llm.gemini_acp import (
     GeminiAcpAdapter,
     GeminiAcpCancelledError,
     GeminiAcpSessionNotResumableError,
+    parse_antigravity_models_output,
 )
 from app.runtime.acp_permissions import (
     AcpPermissionDecision,
@@ -377,3 +379,138 @@ async def test_gemini_acp_adapter_cancellation(tmp_path: Path) -> None:
             should_cancel=should_cancel,
         )
     await asyncio.sleep(0.05)
+
+
+_FAKE_AGY_ACP_SCRIPT = """
+import json, sys
+
+argv = sys.argv[1:]
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        res = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+        sys.stdout.flush()
+    elif method == "session/new":
+        res = {"sessionId": "agy-ses-1"}
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+        sys.stdout.flush()
+    elif method == "session/set_model":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"ok": True}}) + "\\n")
+        sys.stdout.flush()
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        update = {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": f"argv={argv}"},
+                },
+            },
+        }
+        sys.stdout.write(json.dumps(update) + "\\n")
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": mid,
+                    "result": {
+                        "stopReason": "end_turn",
+                        "usage": {"inputTokens": 10, "outputTokens": 4},
+                    },
+                }
+            )
+            + "\\n"
+        )
+        sys.stdout.flush()
+"""
+
+
+@pytest.mark.asyncio
+async def test_antigravity_acp_mode_uses_subcommand_and_session_set_model(tmp_path: Path) -> None:
+    exe = _write_fake_gemini_executable(tmp_path, _FAKE_AGY_ACP_SCRIPT, name="fake_agy")
+    adapter = GeminiAcpAdapter(
+        binary_path=exe,
+        acp_flag="acp",
+        cli_model_flag=False,
+        set_model_via_rpc=True,
+        provider_label="Antigravity CLI",
+    )
+    res = await adapter.run_turn(
+        prompt="Hola",
+        cwd=tmp_path / "ws",
+        model_id="claude-sonnet-5-5-high",
+    )
+    assert res.external_session_id == "agy-ses-1"
+    assert res.model_id == "claude-sonnet-5-5-high"
+    assert "--model" not in res.content
+    assert "['acp']" in res.content
+
+
+@pytest.mark.asyncio
+async def test_acp_process_pool_reuses_live_process_across_turns(tmp_path: Path) -> None:
+    from app.infrastructure.llm.gemini_acp import close_all_acp_sessions
+
+    exe = _write_fake_gemini_executable(tmp_path, _FAKE_AGY_ACP_SCRIPT, name="pool_agy")
+    adapter = GeminiAcpAdapter(
+        binary_path=exe,
+        acp_flag="acp",
+        cli_model_flag=False,
+        set_model_via_rpc=True,
+        provider_label="Antigravity CLI",
+    )
+    try:
+        r1 = await adapter.run_turn(
+            prompt="Turno 1",
+            cwd=tmp_path / "ws",
+            model_id="gemini-4-hydrogen-low",
+            conversation_id="conv-pool-1",
+        )
+        r2 = await adapter.run_turn(
+            prompt="Turno 2",
+            cwd=tmp_path / "ws",
+            model_id="gemini-4-hydrogen-low",
+            external_session_id=r1.external_session_id,
+            conversation_id="conv-pool-1",
+        )
+        assert r1.external_session_id == "agy-ses-1"
+        assert r2.external_session_id == "agy-ses-1"
+    finally:
+        await close_all_acp_sessions()
+
+
+def test_parse_antigravity_models_output_and_host_url_rewrite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = (
+        "Fetching available models...\n"
+        "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+        "claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+        "gemini-4-neon-high\tDuplicado\n"
+    )
+    parsed = parse_antigravity_models_output(raw)
+    assert parsed == [
+        ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+        ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+    ]
+
+    monkeypatch.setattr("app.core.network._is_running_in_container", lambda: False)
+    monkeypatch.setattr("app.core.network._host_resolves", lambda _h: False)
+    assert (
+        resolve_container_url_for_host("http://playwright-mcp:8931/mcp")
+        == "http://127.0.0.1:8931/mcp"
+    )
+    assert (
+        resolve_container_url_for_host("http://host.docker.internal:5081/v1")
+        == "http://127.0.0.1:5081/v1"
+    )
+    assert resolve_container_url_for_host("https://opencode.ai/zen/go/v1") == "https://opencode.ai/zen/go/v1"

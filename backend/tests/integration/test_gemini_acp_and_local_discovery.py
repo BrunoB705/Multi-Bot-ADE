@@ -81,6 +81,20 @@ def test_gemini_acp_provider_models_and_local_discovery(tmp_path: Path) -> None:
         assert "gemini-2.5-pro" in model_ids
         assert "gemini-2.5-flash" in model_ids
 
+        # Proveedor antigravity_acp sin base_url explícito -> normaliza a acp://antigravity-cli
+        agy_res = client.post(
+            f"/api/v1/projects/{pid}/providers",
+            json={"name": "Antigravity CLI", "provider_type": "antigravity_acp", "base_url": ""},
+        )
+        assert agy_res.status_code == 201
+        agy_prov = agy_res.json()
+        assert agy_prov["base_url"] == "acp://antigravity-cli"
+        agy_models_res = client.get(f"/api/v1/projects/{pid}/providers/{agy_prov['id']}/models")
+        assert agy_models_res.status_code == 200
+        agy_model_ids = [m["id"] for m in agy_models_res.json()]
+        assert "gemini-4-neon-high" in agy_model_ids
+        assert "claude-sonnet-5-5-high" in agy_model_ids
+
         # Auto-discovery de Ollama y LM Studio
         disc_res = client.get(f"/api/v1/projects/{pid}/providers/discover-local")
         assert disc_res.status_code == 200

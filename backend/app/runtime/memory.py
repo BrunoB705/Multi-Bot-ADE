@@ -399,10 +399,18 @@ def estimate_model_context_window(model_id: str, override: int | None = None) ->
     if override is not None and override > 0:
         return override
     mid = (model_id or "").lower()
+    if "big-pickle" in mid or ("deepseek" in mid and "free" in mid):
+        return 200_000
     if "gemini" in mid:
         return 1_000_000
     if "claude" in mid:
+        if "-5-" in mid or "5." in mid:
+            return 1_000_000
         return 200_000
+    if "deepseek" in mid and ("v4" in mid or "4.1" in mid):
+        return 1_000_000
+    if "gpt-6" in mid or "-sol" in mid or "glm-5" in mid:
+        return 1_000_000
     if "deepseek" in mid or "qwen" in mid:
         return 128_000
     if "gpt-4o" in mid or "gpt-5" in mid or "o3" in mid or "o4" in mid:

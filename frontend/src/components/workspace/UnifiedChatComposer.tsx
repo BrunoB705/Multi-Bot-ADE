@@ -128,7 +128,8 @@ export function UnifiedChatComposer({
     : null;
   const isSingleCli =
     singleProvider?.provider_type === "opencode_cli" ||
-    singleProvider?.provider_type === "gemini_acp";
+    singleProvider?.provider_type === "gemini_acp" ||
+    singleProvider?.provider_type === "antigravity_acp";
 
   return (
     <div className="shrink-0 w-full">
