@@ -1,14 +1,15 @@
-# Multi-Bot ADE (`mb-ade`)
-
-Plataforma personal de orquestación y operación de agentes de IA persistentes con roles especializados, memoria durable, aprobaciones humanas, ejecución asíncrona verificable, integración MCP (Playwright, GitHub, HTTP) y soporte nativo para `opencode_cli` con Git worktrees aislados.
-
-<p>
-  <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" height="20" />
-  <img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" height="20" />
-  <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=nextdotjs&logoColor=white" alt="Next.js 16" height="20" />
-  <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18" height="20" />
-  <img src="https://img.shields.io/badge/Docker%20Compose-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker Compose" height="20" />
-</p>
+<div align="center">
+  <img src="assets/icon.png" alt="Multi-Bot ADE" width="120" height="120" />
+  <h1>Multi-Bot ADE (<code>mb-ade</code>)</h1>
+  <p>Plataforma personal de orquestación y operación de agentes de IA persistentes con roles especializados, memoria durable, aprobaciones humanas, ejecución asíncrona verificable, integración MCP (Playwright, GitHub, HTTP) y soporte nativo para <code>opencode_cli</code> con Git worktrees aislados.</p>
+  <p>
+    <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" height="20" />
+    <img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" height="20" />
+    <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=nextdotjs&logoColor=white" alt="Next.js 16" height="20" />
+    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18" height="20" />
+    <img src="https://img.shields.io/badge/Docker%20Compose-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker Compose" height="20" />
+  </p>
+</div>
 
 ---
 
@@ -131,7 +132,9 @@ pnpm dev
 ## Estructura del repositorio
 
 ```text
-├── assets/screenshots/   # Capturas de pantalla para documentación
+├── assets/
+│   ├── icon.png          # Icono oficial del proyecto
+│   └── screenshots/      # Capturas de pantalla para documentación
 ├── backend/
 │   ├── app/
 │   │   ├── api/          # Endpoints REST y stream SSE

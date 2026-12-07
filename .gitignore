@@ -41,3 +41,7 @@ mobile/README.md
 frontend/AGENTS.md
 scripts/build-guide-pdf.mjs
 sandbox_workspace/
+
+# Desktop (Rust / Tauri)
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
