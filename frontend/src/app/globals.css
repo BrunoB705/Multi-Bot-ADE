@@ -249,6 +249,23 @@ body {
 }
 
 /* React Flow — integración con temas de Multi-Bot ADE */
+[data-theme="ai-native"] .ade-workflow-canvas {
+  --xy-background-color: #f1f3f6;
+}
+
+[data-theme="swiss-dark"] .ade-workflow-canvas {
+  --xy-background-color: var(--bg-canvas);
+}
+
+[data-theme="aurora"] .ade-workflow-canvas {
+  --xy-background-color: transparent;
+}
+
+.ade-workflow-canvas .react-flow,
+.ade-workflow-canvas .react-flow__background {
+  background-color: var(--xy-background-color, var(--bg-canvas)) !important;
+}
+
 .ade-workflow-canvas .react-flow__node {
   border: none !important;
   background: transparent !important;
