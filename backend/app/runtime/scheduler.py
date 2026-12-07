@@ -156,6 +156,7 @@ async def trigger_routine(
             "routine_id": routine.id,
             "routine_name": routine.name,
             "instruction": routine.instruction,
+            "fast_mode": bool(routine.fast_mode),
         },
     )
     session.add(run)
@@ -173,7 +174,11 @@ async def trigger_routine(
             project_id=routine.project_id,
             run_id=run.id,
             event_type="run_queued",
-            payload_json={"routine_id": routine.id, "routine_name": routine.name},
+            payload_json={
+                "routine_id": routine.id,
+                "routine_name": routine.name,
+                "fast_mode": bool(routine.fast_mode),
+            },
         )
     )
 

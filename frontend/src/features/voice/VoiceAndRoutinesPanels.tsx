@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ChevronRight, Clock, Globe, Mic, Pause, Pencil, Phone, PhoneOff, Play, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Clock, Globe, Mic, Pause, Pencil, Phone, PhoneOff, Play, Trash2, Zap } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { BotAvatar } from "@/components/BotAvatar";
 import { useDialog } from "@/components/ThemedDialog";
@@ -236,8 +236,10 @@ export function RoutinesPanel({
   const [editGlobalName, setEditGlobalName] = useState("");
   const [editGlobalInterval, setEditGlobalInterval] = useState(60);
   const [editGlobalInstruction, setEditGlobalInstruction] = useState("");
+  const [editGlobalFastMode, setEditGlobalFastMode] = useState(false);
   const [savingGlobalEdit, setSavingGlobalEdit] = useState(false);
   const [isGlobalCreate, setIsGlobalCreate] = useState(false);
+  const [fastMode, setFastMode] = useState(false);
   const [name, setName] = useState("");
   const [agentId, setAgentId] = useState("");
   const [scheduleType, setScheduleType] = useState<"interval" | "cron" | "once">("interval");
@@ -258,6 +260,7 @@ export function RoutinesPanel({
   const [editName, setEditName] = useState("");
   const [editIntervalMinutes, setEditIntervalMinutes] = useState(60);
   const [editInstruction, setEditInstruction] = useState("");
+  const [editFastMode, setEditFastMode] = useState(false);
   const [editSaveAsGlobal, setEditSaveAsGlobal] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -312,6 +315,7 @@ export function RoutinesPanel({
             interval_minutes: intervalMinutes,
             cron_expression: effectiveType === "cron" ? cronExpression.trim() : null,
             timezone: timezone.trim() || "UTC",
+            fast_mode: fastMode,
           }),
         });
       } else {
@@ -329,11 +333,13 @@ export function RoutinesPanel({
             timezone: timezone.trim() || "UTC",
             run_at: parsedRunAt,
             disable_after_run: effectiveType === "once",
+            fast_mode: fastMode,
           }),
         });
       }
       setName("");
       setInstruction("");
+      setFastMode(false);
       setCronPreviewRuns([]);
       await loadRoutines();
     } catch (err) {
@@ -362,6 +368,7 @@ export function RoutinesPanel({
     setEditGlobalName(gr.name);
     setEditGlobalInterval(gr.interval_minutes);
     setEditGlobalInstruction(gr.instruction);
+    setEditGlobalFastMode(Boolean(gr.fast_mode));
   }
 
   async function handleSaveGlobalEdit(e: FormEvent, globalId: string) {
@@ -376,6 +383,7 @@ export function RoutinesPanel({
           name: editGlobalName.trim(),
           instruction: editGlobalInstruction.trim(),
           interval_minutes: editGlobalInterval,
+          fast_mode: editGlobalFastMode,
         }),
       });
       setEditingGlobalId(null);
@@ -455,6 +463,7 @@ export function RoutinesPanel({
     setEditName(r.name);
     setEditIntervalMinutes(r.interval_minutes);
     setEditInstruction(r.instruction);
+    setEditFastMode(Boolean(r.fast_mode));
     setEditSaveAsGlobal(false);
   }
 
@@ -470,6 +479,7 @@ export function RoutinesPanel({
           name: editName.trim(),
           instruction: editInstruction.trim(),
           interval_minutes: editIntervalMinutes,
+          fast_mode: editFastMode,
         }),
       });
       if (editSaveAsGlobal) {
@@ -479,6 +489,7 @@ export function RoutinesPanel({
             name: editName.trim(),
             instruction: editInstruction.trim(),
             interval_minutes: editIntervalMinutes,
+            fast_mode: editFastMode,
           }),
         });
       }
@@ -634,6 +645,17 @@ export function RoutinesPanel({
         <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
           <input
             type="checkbox"
+            checked={fastMode}
+            onChange={(e) => setFastMode(e.target.checked)}
+          />
+          <Zap className="h-3.5 w-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+          <span>
+            Modo directo (sin catálogo lazy, sin checkpoints intermedios y auto-permiso low/medium)
+          </span>
+        </label>
+        <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
+          <input
+            type="checkbox"
             checked={isGlobalCreate}
             onChange={(e) => setIsGlobalCreate(e.target.checked)}
           />
@@ -689,7 +711,15 @@ export function RoutinesPanel({
                         <ChevronRight className="h-3.5 w-3.5 text-muted shrink-0 mt-0.5" aria-hidden="true" />
                       )}
                       <div className="min-w-0 space-y-0.5">
-                        <p className="font-semibold text-foreground truncate">{gr.name}</p>
+                        <p className="flex items-center gap-1.5 font-semibold text-foreground truncate">
+                          <span className="truncate">{gr.name}</span>
+                          {gr.fast_mode && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300 shrink-0">
+                              <Zap className="h-2.5 w-2.5" aria-hidden="true" />
+                              Modo directo
+                            </span>
+                          )}
+                        </p>
                         <p className="text-muted">Cada {gr.interval_minutes} min · Global</p>
                       </div>
                     </button>
@@ -753,6 +783,17 @@ export function RoutinesPanel({
                         rows={4}
                         className="w-full min-h-[100px] resize-y rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
                       />
+                      <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editGlobalFastMode}
+                          onChange={(e) => setEditGlobalFastMode(e.target.checked)}
+                        />
+                        <Zap className="h-3.5 w-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                        <span>
+                          Modo directo (sin catálogo lazy, sin checkpoints intermedios y auto-permiso low/medium)
+                        </span>
+                      </label>
                       <div className="flex items-center gap-2">
                         <button
                           type="submit"
@@ -832,7 +873,7 @@ export function RoutinesPanel({
                 }`}
               >
                 <div className="space-y-1">
-                  <p className="flex items-center gap-1.5 font-semibold text-foreground">
+                  <p className="flex flex-wrap items-center gap-1.5 font-semibold text-foreground">
                     <BotAvatar
                       slug={ag?.slug || r.agent_id}
                       name={ag?.name}
@@ -844,6 +885,12 @@ export function RoutinesPanel({
                     <span className={`font-mono ${agColor.text}`}>
                       (@{ag?.slug || r.agent_id.slice(0, 6)})
                     </span>
+                    {r.fast_mode && (
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                        <Zap className="h-2.5 w-2.5" aria-hidden="true" />
+                        Modo directo
+                      </span>
+                    )}
                   </p>
                   <p className="text-muted">
                     {r.schedule_type === "cron"
@@ -933,6 +980,17 @@ export function RoutinesPanel({
                     rows={5}
                     className="w-full min-h-[120px] resize-y rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent"
                   />
+                  <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editFastMode}
+                      onChange={(e) => setEditFastMode(e.target.checked)}
+                    />
+                    <Zap className="h-3.5 w-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                    <span>
+                      Modo directo (sin catálogo lazy, sin checkpoints intermedios y auto-permiso low/medium)
+                    </span>
+                  </label>
                   <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
                     <input
                       type="checkbox"

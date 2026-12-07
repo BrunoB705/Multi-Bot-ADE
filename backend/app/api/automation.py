@@ -44,6 +44,7 @@ class RoutineCreate(BaseModel):
     timezone: str = Field(default="UTC", max_length=64)
     run_at: datetime | None = None
     disable_after_run: bool = False
+    fast_mode: bool = False
     max_consecutive_failures: int = Field(default=3, ge=1, le=20)
     start_immediately: bool = False
 
@@ -57,6 +58,7 @@ class RoutineUpdate(BaseModel):
     timezone: str | None = Field(default=None, max_length=64)
     run_at: datetime | None = None
     disable_after_run: bool | None = None
+    fast_mode: bool | None = None
     is_enabled: bool | None = None
 
 
@@ -73,6 +75,7 @@ class RoutineOut(BaseModel):
     timezone: str = "UTC"
     run_at: datetime | None = None
     disable_after_run: bool = False
+    fast_mode: bool = False
     is_enabled: bool
     max_consecutive_failures: int
     consecutive_failures: int
@@ -176,6 +179,7 @@ async def create_routine(
         timezone=clean_tz,
         run_at=payload.run_at,
         disable_after_run=payload.disable_after_run or payload.schedule_type == "once",
+        fast_mode=payload.fast_mode,
         max_consecutive_failures=payload.max_consecutive_failures,
         next_run_at=next_at,
     )
@@ -329,6 +333,7 @@ class GlobalRoutineCreate(BaseModel):
     cron_expression: str | None = Field(default=None, max_length=120)
     timezone: str = Field(default="UTC", max_length=64)
     max_consecutive_failures: int = Field(default=3, ge=1, le=20)
+    fast_mode: bool = False
 
 
 class GlobalRoutineUpdate(BaseModel):
@@ -338,6 +343,7 @@ class GlobalRoutineUpdate(BaseModel):
     interval_minutes: int | None = Field(default=None, ge=1, le=10080)
     cron_expression: str | None = Field(default=None, max_length=120)
     timezone: str | None = Field(default=None, max_length=64)
+    fast_mode: bool | None = None
 
 
 class GlobalRoutineOut(BaseModel):
@@ -349,6 +355,7 @@ class GlobalRoutineOut(BaseModel):
     cron_expression: str | None = None
     timezone: str = "UTC"
     max_consecutive_failures: int
+    fast_mode: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -357,6 +364,7 @@ class ActivateGlobalRoutineRequest(BaseModel):
     agent_id: str
     conversation_id: str | None = None
     start_immediately: bool = False
+    fast_mode: bool | None = None
 
 
 @router.post(
@@ -406,6 +414,7 @@ async def activate_global_routine_in_project(
         cron_expression=gr.cron_expression,
         timezone=gr.timezone,
         max_consecutive_failures=gr.max_consecutive_failures,
+        fast_mode=payload.fast_mode if payload.fast_mode is not None else gr.fast_mode,
         next_run_at=next_at,
     )
     session.add(routine)
@@ -481,6 +490,7 @@ async def create_global_routine(
         cron_expression=clean_cron,
         timezone=clean_tz,
         max_consecutive_failures=payload.max_consecutive_failures,
+        fast_mode=payload.fast_mode,
     )
     session.add(gr)
     await session.commit()

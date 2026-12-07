@@ -106,6 +106,7 @@ class ActivityRunSummary(BaseModel):
     depth: int
     status: str
     trigger_type: str
+    fast_mode: bool = False
     step_count: int
     input_tokens: int
     output_tokens: int
@@ -117,6 +118,39 @@ class ActivityRunSummary(BaseModel):
     finished_at: datetime | None
     created_at: datetime
     tool_executions: list[dict[str, Any]]
+
+
+_ARG_PREVIEW_KEYS: tuple[str, ...] = (
+    "url",
+    "command",
+    "relative_path",
+    "path",
+    "relative_dir",
+    "query",
+    "element",
+    "ref",
+    "text",
+    "title",
+    "repo",
+    "slug",
+    "name",
+    "target_agent_slug",
+)
+
+
+def _summarize_tool_args(args: dict[str, Any] | None) -> str | None:
+    if not isinstance(args, dict) or not args:
+        return None
+    for key in _ARG_PREVIEW_KEYS:
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            clean = " ".join(val.split())
+            return clean[:97] + "..." if len(clean) > 100 else clean
+    for key, val in args.items():
+        if isinstance(val, (str, int, float, bool)) and str(val).strip():
+            clean = f"{key}: {' '.join(str(val).split())}"
+            return clean[:97] + "..." if len(clean) > 100 else clean
+    return None
 
 
 class ProjectMetricsOut(BaseModel):
@@ -363,6 +397,7 @@ async def get_project_activity(
                     "status": ex.status,
                     "duration_ms": ex.duration_ms,
                     "error_message": ex.error_message,
+                    "args_preview": _summarize_tool_args(ex.redacted_args_json),
                 }
             )
 
@@ -376,6 +411,7 @@ async def get_project_activity(
             depth=r.depth,
             status=r.status,
             trigger_type=r.trigger_type,
+            fast_mode=bool((r.input_json or {}).get("fast_mode", False)),
             step_count=r.step_count,
             input_tokens=r.input_tokens,
             output_tokens=r.output_tokens,

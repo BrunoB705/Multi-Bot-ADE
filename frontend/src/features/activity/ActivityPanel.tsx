@@ -1,6 +1,6 @@
 "use client";
 
-import { Filter, RotateCcw, Search, StopCircle } from "lucide-react";
+import { CheckCircle2, Clock, Filter, Loader2, RotateCcw, Search, StopCircle, XCircle, Zap } from "lucide-react";
 import { useMemo, useState } from "react";
 import { BotAvatar } from "@/components/BotAvatar";
 import { AgentQueuePanel } from "@/features/activity/AgentQueuePanel";
@@ -334,6 +334,8 @@ export function ActivityPanel({
           filteredActivity.map((r) => {
             const ag = agentsById[r.agent_id];
             const agColor = getAgentColor(ag?.slug || r.agent_id);
+            const isRunning = r.status === "running";
+            const hasRunningTool = r.tool_executions.some((te) => te.status === "running");
             const createdLabel = (() => {
               const d = new Date(r.created_at);
               return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
@@ -341,7 +343,11 @@ export function ActivityPanel({
             return (
               <div
                 key={r.id}
-                className="rounded-2xl border border-border-subtle bg-surface p-3.5 shadow-xs space-y-2 text-xs"
+                className={`rounded-2xl border p-3.5 shadow-xs space-y-2 text-xs ${
+                  isRunning
+                    ? "border-accent/50 bg-accent/[0.03]"
+                    : "border-border-subtle bg-surface"
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -356,6 +362,12 @@ export function ActivityPanel({
                       @{ag?.slug || r.agent_id.slice(0, 6)}
                     </span>
                     <span className="text-muted">{r.trigger_type}</span>
+                    {r.fast_mode && (
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                        <Zap className="h-2.5 w-2.5" aria-hidden="true" />
+                        Modo directo
+                      </span>
+                    )}
                     {r.parent_run_id && (
                       <span className="rounded-md bg-indigo-50 dark:bg-indigo-500/20 px-2 py-0.5 font-mono text-xs text-indigo-700 dark:text-indigo-300">
                         Delegada · depth {r.depth}
@@ -376,8 +388,19 @@ export function ActivityPanel({
                     )}
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono uppercase font-medium text-foreground">
+                    <span
+                      className={`inline-flex items-center gap-1.5 font-mono uppercase font-medium ${
+                        isRunning ? "text-accent" : "text-foreground"
+                      }`}
+                    >
+                      {isRunning && (
+                        <span
+                          className="h-2 w-2 rounded-full bg-accent animate-pulse"
+                          aria-hidden="true"
+                        />
+                      )}
                       {r.status}
+                      {isRunning && r.step_count > 0 ? ` · Paso ${r.step_count}` : ""}
                     </span>
                     {CANCELLABLE_STATUSES.has(r.status) && (
                       <button
@@ -397,7 +420,7 @@ export function ActivityPanel({
                     Error: {r.error_message}
                   </p>
                 )}
-                {r.tool_executions.length > 0 && (
+                {(r.tool_executions.length > 0 || isRunning) && (
                   <ul className="space-y-1 border-t border-border-subtle pt-2">
                     {r.tool_executions.map((te) => {
                       const highlighted =
@@ -405,23 +428,77 @@ export function ActivityPanel({
                         toolFilter !== "__with_tools__" &&
                         toolFilter !== "__without_tools__" &&
                         te.tool === toolFilter;
+                      const teRunning = te.status === "running";
+                      const teOk = te.status === "succeeded";
+                      const tePending = te.status === "pending_approval";
                       return (
                         <li
                           key={te.id}
-                          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs ${
-                            highlighted ? "bg-accent/10 border border-accent/30" : ""
+                          className={`rounded-lg px-2 py-1 text-xs space-y-0.5 ${
+                            teRunning
+                              ? "bg-accent/10 border border-accent/35"
+                              : highlighted
+                                ? "bg-accent/10 border border-accent/30"
+                                : ""
                           }`}
                         >
-                          <span className="font-mono text-secondary">
-                            {te.tool} ({te.risk_level})
-                          </span>
-                          <span className="font-mono text-muted">
-                            {te.status}
-                            {te.duration_ms !== null ? ` · ${te.duration_ms}ms` : ""}
-                          </span>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-mono text-secondary min-w-0">
+                              {teRunning ? (
+                                <Loader2
+                                  className="h-3 w-3 animate-spin text-accent shrink-0"
+                                  aria-hidden="true"
+                                />
+                              ) : teOk ? (
+                                <CheckCircle2
+                                  className="h-3 w-3 text-emerald-500 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              ) : tePending ? (
+                                <Clock
+                                  className="h-3 w-3 text-amber-500 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <XCircle
+                                  className="h-3 w-3 text-red-500 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span className="truncate">
+                                {te.tool} ({te.risk_level})
+                              </span>
+                            </span>
+                            <span
+                              className={`font-mono shrink-0 ${
+                                teRunning ? "text-accent font-medium" : "text-muted"
+                              }`}
+                            >
+                              {teRunning ? "En curso..." : te.status}
+                              {te.duration_ms !== null ? ` · ${te.duration_ms}ms` : ""}
+                            </span>
+                          </div>
+                          {te.args_preview && (
+                            <p className="font-mono text-[11px] text-muted truncate pl-4.5">
+                              {te.args_preview}
+                            </p>
+                          )}
+                          {te.error_message && (
+                            <p className="text-[11px] text-red-600 dark:text-red-300 pl-4.5">
+                              {te.error_message}
+                            </p>
+                          )}
                         </li>
                       );
                     })}
+                    {isRunning && !hasRunningTool && (
+                      <li className="flex items-center gap-1.5 rounded-lg bg-elevated/70 px-2 py-1 text-[11px] font-mono text-muted">
+                        <Loader2 className="h-3 w-3 animate-spin text-accent shrink-0" aria-hidden="true" />
+                        <span>
+                          Paso {r.step_count || 1} · Esperando respuesta del modelo...
+                        </span>
+                      </li>
+                    )}
                   </ul>
                 )}
               </div>
