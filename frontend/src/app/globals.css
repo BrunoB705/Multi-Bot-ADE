@@ -250,7 +250,7 @@ body {
 
 /* React Flow — integración con temas de Multi-Bot ADE */
 [data-theme="ai-native"] .ade-workflow-canvas {
-  --xy-background-color: #f1f3f6;
+  --xy-background-color: #e2e5ea;
 }
 
 [data-theme="swiss-dark"] .ade-workflow-canvas {

@@ -52,6 +52,7 @@ import {
   Conversation,
   ProviderItem,
   ProviderModelItem,
+  RoutineItem,
   WorkflowGraph,
   WorkflowItem,
   WorkflowNodeRunItem,
@@ -221,6 +222,7 @@ function WorkflowsStudioInner({
 
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
   const [templates, setTemplates] = useState<WorkflowTemplateItem[]>([]);
+  const [routines, setRoutines] = useState<RoutineItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [activeWorkflowId, setActiveWorkflowId] = useState<string | null>(null);
@@ -253,9 +255,43 @@ function WorkflowsStudioInner({
   const latestNodesRef = useRef<Node[]>(nodes);
   const latestEdgesRef = useRef<Edge[]>(edges);
   const lastRunStatusRef = useRef<string | null>(null);
+  const allMenuRef = useRef<HTMLDivElement | null>(null);
+  const historyMenuRef = useRef<HTMLDivElement | null>(null);
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
 
   latestNodesRef.current = nodes;
   latestEdgesRef.current = edges;
+
+  // Light dismiss (cerrar al hacer click fuera o presionar Escape)
+  useEffect(() => {
+    if (!showAddMenu && !showAllMenu && !showHistory) return;
+    const handlePointerDown = (ev: PointerEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+      if (showAddMenu && addMenuRef.current && !addMenuRef.current.contains(target)) {
+        setShowAddMenu(false);
+      }
+      if (showAllMenu && allMenuRef.current && !allMenuRef.current.contains(target)) {
+        setShowAllMenu(false);
+      }
+      if (showHistory && historyMenuRef.current && !historyMenuRef.current.contains(target)) {
+        setShowHistory(false);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        setShowAddMenu(false);
+        setShowAllMenu(false);
+        setShowHistory(false);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [showAddMenu, showAllMenu, showHistory]);
 
   const activeWorkflow = useMemo(
     () => workflows.find((w) => w.id === activeWorkflowId) ?? null,
@@ -287,12 +323,14 @@ function WorkflowsStudioInner({
   const loadInitialData = useCallback(async () => {
     setLoading(true);
     try {
-      const [wfList, tplList] = await Promise.all([
+      const [wfList, tplList, routineList] = await Promise.all([
         apiFetch<WorkflowItem[]>(`/api/v1/projects/${projectId}/workflows`),
         apiFetch<WorkflowTemplateItem[]>(`/api/v1/projects/${projectId}/workflows/templates`),
+        apiFetch<RoutineItem[]>(`/api/v1/projects/${projectId}/routines`).catch(() => []),
       ]);
       setWorkflows(wfList);
       setTemplates(tplList);
+      setRoutines(routineList);
       if (wfList.length > 0) {
         setActiveWorkflowId((curr) =>
           curr && wfList.some((w) => w.id === curr) ? curr : wfList[0].id
@@ -786,6 +824,7 @@ function WorkflowsStudioInner({
       agents,
       conversations,
       providers,
+      routines,
       modelsByProvider,
       nodeRunsById,
       activeWorkflowRunId: activeRun?.id ?? null,
@@ -804,6 +843,7 @@ function WorkflowsStudioInner({
       agents,
       conversations,
       providers,
+      routines,
       modelsByProvider,
       nodeRunsById,
       activeRun?.id,
@@ -829,7 +869,7 @@ function WorkflowsStudioInner({
         <div className="h-11 shrink-0 border-b border-border-subtle bg-surface/90 px-3 flex items-center justify-between gap-2 z-20">
           <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto scrollbar-thin">
             {/* Selector Todos los flujos */}
-            <div className="relative shrink-0">
+            <div ref={allMenuRef} className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => setShowAllMenu((v) => !v)}
@@ -1006,7 +1046,7 @@ function WorkflowsStudioInner({
                 )}
               </button>
 
-              <div className="relative">
+              <div ref={historyMenuRef} className="relative">
                 <button
                   type="button"
                   onClick={() => (showHistory ? setShowHistory(false) : void loadHistory())}
@@ -1287,7 +1327,7 @@ function WorkflowsStudioInner({
 
               <div className="h-5 w-px bg-border-subtle mx-1" />
 
-              <div className="relative">
+              <div ref={addMenuRef} className="relative">
                 <button
                   type="button"
                   onClick={() => setShowAddMenu((v) => !v)}

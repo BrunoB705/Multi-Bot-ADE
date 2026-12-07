@@ -6,6 +6,7 @@ import {
   Conversation,
   ProviderItem,
   ProviderModelItem,
+  RoutineItem,
   WorkflowNodeRunItem,
 } from "@/lib/api";
 
@@ -85,6 +86,7 @@ export interface WorkflowCanvasContextValue {
   agents: AgentProfile[];
   conversations: Conversation[];
   providers: ProviderItem[];
+  routines: RoutineItem[];
   modelsByProvider: Record<string, ProviderModelItem[]>;
   nodeRunsById: Record<string, WorkflowNodeRunItem>;
   activeWorkflowRunId: string | null;
@@ -105,6 +107,7 @@ export const WorkflowCanvasContext = createContext<WorkflowCanvasContextValue>({
   agents: [],
   conversations: [],
   providers: [],
+  routines: [],
   modelsByProvider: {},
   nodeRunsById: {},
   activeWorkflowRunId: null,

@@ -498,6 +498,7 @@ export function AgentNode({ id, data, selected }: NodeProps) {
   const {
     agents,
     providers,
+    routines,
     modelsByProvider,
     updateNodeData,
     runSingleNode,
@@ -508,6 +509,9 @@ export function AgentNode({ id, data, selected }: NodeProps) {
   } = useWorkflowCanvas();
 
   const selectedAgent = agents.find((a) => a.id === d.agentId) ?? null;
+  const agentRoutines = selectedAgent
+    ? routines.filter((r) => r.agent_id === selectedAgent.id)
+    : [];
   const effectiveProviderId =
     (d.providerConnectionId as string) || selectedAgent?.provider_connection_id || "";
   const effectiveProvider = providers.find((p) => p.id === effectiveProviderId) ?? null;
@@ -535,6 +539,28 @@ export function AgentNode({ id, data, selected }: NodeProps) {
       >
         <div className="space-y-2.5">
           <div className="relative rounded-xl border border-border-subtle bg-elevated/60 p-2">
+            {agentRoutines.length > 0 && (
+              <div className="mb-1.5 pb-1.5 border-b border-border-subtle/80">
+                <select
+                  aria-label="Cargar instrucción desde una rutina"
+                  value=""
+                  onChange={(e) => {
+                    const chosen = agentRoutines.find((r) => r.id === e.target.value);
+                    if (chosen) {
+                      updateNodeData(id, { prompt: chosen.instruction });
+                    }
+                  }}
+                  className="nodrag nopan w-full rounded-lg border border-border-subtle bg-surface px-2 py-1 text-[11px] text-secondary hover:border-border-strong focus:border-accent focus:outline-none cursor-pointer"
+                >
+                  <option value="">Cargar instrucción de rutina...</option>
+                  {agentRoutines.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <textarea
               rows={4}
               aria-label="Prompt del agente"
