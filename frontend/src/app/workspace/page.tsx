@@ -446,9 +446,48 @@ export default function WorkspacePage() {
     }
   }, []);
 
+  const seenNotifEventIdsRef = useRef<Set<string>>(new Set());
+  const lastNotifByKindRef = useRef<Record<string, number>>({});
+
   const triggerWebNotification = useCallback(
-    (title: string, body: string) => {
+    (
+      title: string,
+      body: string,
+      opts?: { kind?: string; eventData?: string }
+    ) => {
       if (typeof window === "undefined") return;
+
+      if (opts?.eventData) {
+        try {
+          const parsed = JSON.parse(opts.eventData) as {
+            id?: string;
+            created_at?: string;
+          };
+          if (parsed.id) {
+            if (seenNotifEventIdsRef.current.has(parsed.id)) return;
+            seenNotifEventIdsRef.current.add(parsed.id);
+            if (seenNotifEventIdsRef.current.size > 500) {
+              const first = seenNotifEventIdsRef.current.values().next().value;
+              if (first) seenNotifEventIdsRef.current.delete(first);
+            }
+          }
+          if (parsed.created_at) {
+            const ageMs = Date.now() - Date.parse(parsed.created_at);
+            // Ignorar replay histórico al conectar/reconectar el stream SSE
+            if (Number.isFinite(ageMs) && ageMs > 60_000) return;
+          }
+        } catch {
+          // Si no es JSON válido, continuar con el cooldown por tipo
+        }
+      }
+
+      if (opts?.kind) {
+        const now = Date.now();
+        const prev = lastNotifByKindRef.current[opts.kind] ?? 0;
+        if (now - prev < 4000) return;
+        lastNotifByKindRef.current[opts.kind] = now;
+      }
+
       const tauri = (
         window as unknown as {
           __TAURI_INTERNALS__?: {
@@ -647,31 +686,34 @@ export default function WorkspacePage() {
     });
     es.addEventListener("delegation_created", scheduleApprovalsRefresh);
     es.addEventListener("delegation_resolved", scheduleApprovalsRefresh);
-    es.addEventListener("input_requested", () => {
+    es.addEventListener("input_requested", (ev) => {
       scheduleApprovalsRefresh();
       void loadActiveInbox();
       triggerWebNotification(
         "Un agente necesita tu respuesta",
-        "Abrí la Bandeja Activa para destrabar el agente."
+        "Abrí la Bandeja Activa para destrabar el agente.",
+        { kind: "input_requested", eventData: (ev as MessageEvent).data }
       );
     });
-    es.addEventListener("approval_requested", () => {
+    es.addEventListener("approval_requested", (ev) => {
       scheduleApprovalsRefresh();
       void loadActiveInbox();
       triggerWebNotification(
         "Aprobación pendiente",
-        "Un agente solicitó tu confirmación en Multi-Bot ADE."
+        "Un agente solicitó tu confirmación en Multi-Bot ADE.",
+        { kind: "approval_requested", eventData: (ev as MessageEvent).data }
       );
     });
     es.addEventListener("approval_decided", () => {
       scheduleApprovalsRefresh();
       void loadActiveInbox();
     });
-    es.addEventListener("worktree_summary_ready", () => {
+    es.addEventListener("worktree_summary_ready", (ev) => {
       void loadActiveInbox();
       triggerWebNotification(
         "Cambios listos en Git Worktree",
-        "Un agente terminó de modificar código y generó el resumen."
+        "Un agente terminó de modificar código y generó el resumen.",
+        { kind: "worktree_summary_ready", eventData: (ev as MessageEvent).data }
       );
     });
     es.addEventListener("memory_proposed", () => void refreshPendingMemory(activeProjectId));
