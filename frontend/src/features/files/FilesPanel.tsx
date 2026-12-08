@@ -77,6 +77,7 @@ function attachIframeScrollGuard(iframe: HTMLIFrameElement): void {
   let savedScrollY = 0;
   let hasSavedScroll = false;
   let clearTimer: number | null = null;
+  let activeCleanup: (() => void) | null = null;
 
   const isCloseHash = (hash: string): boolean => {
     const h = hash.trim().toLowerCase();
@@ -98,19 +99,61 @@ function attachIframeScrollGuard(iframe: HTMLIFrameElement): void {
 
   const restoreScroll = () => {
     if (!hasSavedScroll) return;
+    if (activeCleanup) {
+      activeCleanup();
+      activeCleanup = null;
+    }
+    if (clearTimer !== null) {
+      window.clearTimeout(clearTimer);
+      clearTimer = null;
+    }
+
     const targetX = savedScrollX;
     const targetY = savedScrollY;
-    win.scrollTo(targetX, targetY);
+    const prevBehavior = doc.documentElement.style.scrollBehavior;
+    doc.documentElement.style.scrollBehavior = "auto";
+
+    const snap = () => {
+      win.scrollTo({ left: targetX, top: targetY, behavior: "instant" as ScrollBehavior });
+    };
+    const onScrollGuard = () => {
+      if (win.scrollX !== targetX || win.scrollY !== targetY) {
+        snap();
+      }
+    };
+    const releaseOnUserInput = () => {
+      cleanup(true);
+    };
+    const cleanup = (resetSaved: boolean) => {
+      win.removeEventListener("scroll", onScrollGuard);
+      win.removeEventListener("wheel", releaseOnUserInput);
+      win.removeEventListener("touchstart", releaseOnUserInput);
+      doc.removeEventListener("keydown", releaseOnUserInput);
+      doc.documentElement.style.scrollBehavior = prevBehavior;
+      if (clearTimer !== null) {
+        window.clearTimeout(clearTimer);
+        clearTimer = null;
+      }
+      if (resetSaved) {
+        hasSavedScroll = false;
+      }
+      activeCleanup = null;
+    };
+
+    activeCleanup = () => cleanup(false);
+    win.addEventListener("scroll", onScrollGuard, { passive: true });
+    win.addEventListener("wheel", releaseOnUserInput, { passive: true, once: true });
+    win.addEventListener("touchstart", releaseOnUserInput, { passive: true, once: true });
+    doc.addEventListener("keydown", releaseOnUserInput, { once: true });
+
+    snap();
     win.requestAnimationFrame(() => {
-      win.scrollTo(targetX, targetY);
-      window.setTimeout(() => win.scrollTo(targetX, targetY), 0);
-      window.setTimeout(() => win.scrollTo(targetX, targetY), 50);
+      snap();
+      window.setTimeout(snap, 0);
+      window.setTimeout(snap, 80);
     });
-    if (clearTimer !== null) window.clearTimeout(clearTimer);
-    clearTimer = window.setTimeout(() => {
-      hasSavedScroll = false;
-      clearTimer = null;
-    }, 120);
+
+    clearTimer = window.setTimeout(() => cleanup(true), 250);
   };
 
   doc.addEventListener(
@@ -137,6 +180,8 @@ function attachIframeScrollGuard(iframe: HTMLIFrameElement): void {
       if (!anchor) return;
       const href = (anchor.getAttribute("href") || "").trim();
       if (isCloseHash(href) && hasSavedScroll) {
+        e.preventDefault();
+        win.location.hash = "#_";
         restoreScroll();
       }
     },
