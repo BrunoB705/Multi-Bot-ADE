@@ -80,7 +80,16 @@ function attachIframeScrollGuard(iframe: HTMLIFrameElement): void {
 
   const isCloseHash = (hash: string): boolean => {
     const h = hash.trim().toLowerCase();
-    if (h === "" || h === "#" || h === "#_" || h === "#close" || h === "#cerrar" || h === "#none" || h === "#exit") {
+    if (
+      h === "" ||
+      h === "#" ||
+      h === "#_" ||
+      h === "#top" ||
+      h === "#close" ||
+      h === "#cerrar" ||
+      h === "#none" ||
+      h === "#exit"
+    ) {
       return true;
     }
     const targetId = h.startsWith("#") ? h.slice(1) : h;
