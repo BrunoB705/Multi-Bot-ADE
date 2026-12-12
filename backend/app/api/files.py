@@ -51,6 +51,8 @@ TEXT_PREVIEW_EXTENSIONS: frozenset[str] = frozenset(
 )
 
 MAX_PREVIEW_BYTES = 512_000
+INSTRUCTIONS_DIR_NAME = "instrucciones"
+INSTRUCTION_EXTENSIONS: frozenset[str] = frozenset({".md", ".markdown"})
 
 
 class SandboxFileItem(BaseModel):
@@ -62,6 +64,7 @@ class SandboxFileItem(BaseModel):
     modified_at: datetime
     previewable: bool
     is_report: bool
+    is_instruction: bool = False
 
 
 class SandboxFileContentOut(BaseModel):
@@ -156,6 +159,7 @@ async def list_sandbox_files(
                     modified_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
                     previewable=ext in TEXT_PREVIEW_EXTENSIONS,
                     is_report=rel_posix.startswith("reports/") or rel_posix.startswith("drafts/"),
+                    is_instruction=rel_posix.startswith(f"{INSTRUCTIONS_DIR_NAME}/"),
                 )
             )
 

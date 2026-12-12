@@ -7,6 +7,7 @@ import {
   ProviderItem,
   ProviderModelItem,
   RoutineItem,
+  SandboxFileItem,
   WorkflowNodeRunItem,
 } from "@/lib/api";
 
@@ -52,6 +53,7 @@ export interface AgentNodeData extends Record<string, unknown> {
   providerConnectionId?: string;
   fastMode?: boolean;
   prompt?: string;
+  instructionFilePath?: string;
 }
 
 export interface ConditionNodeData extends Record<string, unknown> {
@@ -87,6 +89,8 @@ export interface WorkflowCanvasContextValue {
   conversations: Conversation[];
   providers: ProviderItem[];
   routines: RoutineItem[];
+  instructionFiles: SandboxFileItem[];
+  loadingInstructionFiles: boolean;
   modelsByProvider: Record<string, ProviderModelItem[]>;
   nodeRunsById: Record<string, WorkflowNodeRunItem>;
   activeWorkflowRunId: string | null;
@@ -98,6 +102,7 @@ export interface WorkflowCanvasContextValue {
   runSingleNode: (nodeId: string) => void;
   decideApprovalNode: (nodeId: string, approved: boolean) => void;
   fetchProviderModels: (providerId: string) => void;
+  refreshInstructionFiles: () => void;
   getUpstreamNodes: (nodeId: string) => Array<{ id: string; label: string; type: string }>;
 }
 
@@ -108,6 +113,8 @@ export const WorkflowCanvasContext = createContext<WorkflowCanvasContextValue>({
   conversations: [],
   providers: [],
   routines: [],
+  instructionFiles: [],
+  loadingInstructionFiles: false,
   modelsByProvider: {},
   nodeRunsById: {},
   activeWorkflowRunId: null,
@@ -119,6 +126,7 @@ export const WorkflowCanvasContext = createContext<WorkflowCanvasContextValue>({
   runSingleNode: noop,
   decideApprovalNode: noop,
   fetchProviderModels: noop,
+  refreshInstructionFiles: noop,
   getUpstreamNodes: () => [],
 });
 

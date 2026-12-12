@@ -12,7 +12,7 @@ from app.core.config import Settings
 from app.core.security import SecretVault
 from app.infrastructure.db.base import utcnow
 from app.infrastructure.db.models import Workflow
-from app.infrastructure.llm.gateway import ModelResponse
+from app.infrastructure.llm.gateway import ModelResponse, ModelToolCall
 from app.main import create_app
 from app.runtime.runner import AgentRuntime
 from app.runtime.workflow_engine import tick_due_workflows
@@ -430,3 +430,248 @@ async def test_workflows_cycle_detection_and_scheduler_tick(tmp_path: Path) -> N
         runs_list = client.get(f"/api/v1/projects/{pid}/workflows/{wf_sched['id']}/runs").json()
         assert len(runs_list) == 1
         assert runs_list[0]["trigger_mode"] == "schedule"
+
+
+@pytest.mark.asyncio
+async def test_workflow_agent_node_reads_live_instruction_md_and_combines_extra_prompt(
+    tmp_path: Path,
+) -> None:
+    app = _make_app(tmp_path)
+    instr_dir = app.state.settings.sandbox_root / "instrucciones"
+    instr_dir.mkdir(parents=True, exist_ok=True)
+    instr_file = instr_dir / "analisis.md"
+    instr_file.write_text(
+        "# Instrucción v1\n\nAnalizá el siguiente tema: {{input}} (fecha {{date}}).",
+        encoding="utf-8",
+    )
+
+    with TestClient(app) as client:
+        pid, agent_id, _conv_id = _login_and_bootstrap(client)
+
+        graph = {
+            "nodes": [
+                {
+                    "id": "trigger-1",
+                    "type": "trigger",
+                    "position": {"x": 0, "y": 0},
+                    "data": {
+                        "label": "Activador",
+                        "triggerKind": "input",
+                        "inputText": "API de pagos",
+                    },
+                },
+                {
+                    "id": "agent-1",
+                    "type": "agent",
+                    "position": {"x": 320, "y": 0},
+                    "data": {
+                        "label": "Agente",
+                        "agentId": agent_id,
+                        "instructionFilePath": "instrucciones/analisis.md",
+                        "prompt": "Priorizá riesgos de seguridad.",
+                        "fastMode": True,
+                    },
+                },
+            ],
+            "edges": [{"id": "e1", "source": "trigger-1", "target": "agent-1"}],
+        }
+        wf = client.post(
+            f"/api/v1/projects/{pid}/workflows",
+            json={"name": "Flujo con .md vivo", "graph_json": graph},
+        ).json()
+
+        # Corrida 1 -> lee versión v1 del archivo
+        gw1 = _ScriptedWorkflowGateway(["Listo v1"])
+        run1 = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/run",
+            json={"trigger_mode": "manual"},
+        ).json()
+        await _drain_worker(app, gw1)
+
+        detail1 = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/runs/{run1['id']}"
+        ).json()
+        assert detail1["status"] == "completed"
+        assert len(gw1.prompts) == 1
+        assert "Instrucción v1" in gw1.prompts[0]
+        assert "API de pagos" in gw1.prompts[0]
+        assert "Priorizá riesgos de seguridad." in gw1.prompts[0]
+        # Como `{{input}}` ya fue interpolado en el .md, no debe duplicarse al final
+        assert "Entrada del paso anterior:" not in gw1.prompts[0]
+        node_run1 = next(nr for nr in detail1["node_runs"] if nr["node_id"] == "agent-1")
+        assert node_run1["metadata_json"]["instruction_file_path"] == "instrucciones/analisis.md"
+
+        # Editar el .md en disco SIN modificar el workflow -> corrida 2 lee v2 automáticamente
+        # y sin `{{input}}`, por lo que debe anexar la entrada del paso anterior
+        instr_file.write_text(
+            "# Instrucción v2 actualizada\n\nGenerá un checklist ejecutivo.",
+            encoding="utf-8",
+        )
+        gw2 = _ScriptedWorkflowGateway(["Listo v2"])
+        run2 = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/run",
+            json={"trigger_mode": "manual"},
+        ).json()
+        await _drain_worker(app, gw2)
+
+        detail2 = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/runs/{run2['id']}"
+        ).json()
+        assert detail2["status"] == "completed"
+        assert "Instrucción v2 actualizada" in gw2.prompts[0]
+        assert "Instrucción v1" not in gw2.prompts[0]
+        assert "Priorizá riesgos de seguridad." in gw2.prompts[0]
+        assert "Entrada del paso anterior:\nAPI de pagos" in gw2.prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_workflow_agent_node_rejects_missing_or_invalid_instruction_file(
+    tmp_path: Path,
+) -> None:
+    app = _make_app(tmp_path)
+    sandbox = app.state.settings.sandbox_root
+    (sandbox / "reports").mkdir(parents=True, exist_ok=True)
+    (sandbox / "reports" / "diario.md").write_text("# Reporte", encoding="utf-8")
+    (sandbox / "instrucciones").mkdir(parents=True, exist_ok=True)
+    (sandbox / "instrucciones" / "script.py").write_text("print(1)", encoding="utf-8")
+
+    with TestClient(app) as client:
+        pid, agent_id, _conv_id = _login_and_bootstrap(client)
+
+        invalid_paths = [
+            "instrucciones/no-existe.md",
+            "reports/diario.md",
+            "../secreto.md",
+            "instrucciones/script.py",
+        ]
+        for idx, bad_path in enumerate(invalid_paths):
+            graph = {
+                "nodes": [
+                    {
+                        "id": "agent-1",
+                        "type": "agent",
+                        "position": {"x": 0, "y": 0},
+                        "data": {
+                            "label": "Agente",
+                            "agentId": agent_id,
+                            "instructionFilePath": bad_path,
+                            "prompt": "",
+                            "fastMode": True,
+                        },
+                    }
+                ],
+                "edges": [],
+            }
+            wf = client.post(
+                f"/api/v1/projects/{pid}/workflows",
+                json={"name": f"Inválido {idx}", "graph_json": graph},
+            ).json()
+            gw = _ScriptedWorkflowGateway(["No debería ejecutarse"])
+            run = client.post(
+                f"/api/v1/projects/{pid}/workflows/{wf['id']}/run",
+                json={"trigger_mode": "manual"},
+            ).json()
+            await _drain_worker(app, gw)
+            detail = client.get(
+                f"/api/v1/projects/{pid}/workflows/{wf['id']}/runs/{run['id']}"
+            ).json()
+            assert detail["status"] == "failed", f"Debía fallar para {bad_path}"
+            assert gw.prompts == [], f"No debía invocar al LLM para {bad_path}"
+            assert detail["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_workflow_agent_node_waits_for_delegated_subrun_and_resumes(tmp_path: Path) -> None:
+    app = _make_app(tmp_path)
+
+    class _DelegationWorkflowGateway:
+        def __init__(self) -> None:
+            self.step = 0
+
+        async def complete(
+            self,
+            *,
+            model_id: str,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]] | None = None,
+            timeout_seconds: float = 60.0,
+            extra_headers: dict[str, str] | None = None,
+        ) -> ModelResponse:
+            del messages, tools, timeout_seconds, extra_headers
+            self.step += 1
+            if self.step == 1:
+                return ModelResponse(
+                    content="Delego a @helper.",
+                    tool_calls=[
+                        ModelToolCall(
+                            id="tc_del_1",
+                            name="orchestrator.delegate_task",
+                            arguments={
+                                "target_agent_slug": "helper",
+                                "objective": "Generar resumen breve",
+                                "relevant_facts": ["Contexto del workflow"],
+                            },
+                        )
+                    ],
+                    model_id=model_id,
+                )
+            if self.step == 2:
+                return ModelResponse(content="Resumen listo desde helper.", model_id=model_id)
+            return ModelResponse(content="Resultado final con subrun.", model_id=model_id)
+
+    with TestClient(app) as client:
+        pid, agent_id, _conv_id = _login_and_bootstrap(client)
+        helper_res = client.post(
+            f"/api/v1/projects/{pid}/agents",
+            json={"slug": "helper", "name": "Helper"},
+        )
+        assert helper_res.status_code == 201
+
+        graph = {
+            "nodes": [
+                {
+                    "id": "agent-1",
+                    "type": "agent",
+                    "position": {"x": 0, "y": 0},
+                    "data": {
+                        "label": "Tester",
+                        "agentId": agent_id,
+                        "prompt": "Delegá a @helper y devolvé el resultado.",
+                        "fastMode": True,
+                    },
+                },
+                {
+                    "id": "output-1",
+                    "type": "output",
+                    "position": {"x": 300, "y": 0},
+                    "data": {
+                        "label": "Nota",
+                        "outputKind": "board_note",
+                        "title": "Flujo con delegación",
+                        "body": "{{input}}",
+                    },
+                },
+            ],
+            "edges": [{"id": "e1", "source": "agent-1", "target": "output-1"}],
+        }
+        wf = client.post(
+            f"/api/v1/projects/{pid}/workflows",
+            json={"name": "Flujo con subrun", "graph_json": graph},
+        ).json()
+
+        gw = _DelegationWorkflowGateway()
+        run = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/run",
+            json={"trigger_mode": "manual"},
+        ).json()
+
+        await _drain_worker(app, gw, max_jobs=15)
+
+        detail = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/runs/{run['id']}"
+        ).json()
+        assert detail["status"] == "completed"
+        by_node = {nr["node_id"]: nr for nr in detail["node_runs"]}
+        assert by_node["agent-1"]["status"] == "completed"
+        assert by_node["agent-1"]["output_text"] == "Resultado final con subrun."
+        assert by_node["output-1"]["status"] == "completed"

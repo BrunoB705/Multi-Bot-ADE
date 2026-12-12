@@ -2,6 +2,7 @@
 
 import { Handle, NodeProps, NodeResizer, Position } from "@xyflow/react";
 import {
+  AlertTriangle,
   Bell,
   Bot,
   Braces,
@@ -17,6 +18,7 @@ import {
   Loader2,
   MessageSquare,
   Play,
+  RefreshCw,
   Send,
   ShieldCheck,
   SkipForward,
@@ -499,10 +501,13 @@ export function AgentNode({ id, data, selected }: NodeProps) {
     agents,
     providers,
     routines,
+    instructionFiles,
+    loadingInstructionFiles,
     modelsByProvider,
     updateNodeData,
     runSingleNode,
     fetchProviderModels,
+    refreshInstructionFiles,
     nodeRunsById,
     runningNodeId,
     isExecutingRun,
@@ -512,6 +517,12 @@ export function AgentNode({ id, data, selected }: NodeProps) {
   const agentRoutines = selectedAgent
     ? routines.filter((r) => r.agent_id === selectedAgent.id)
     : [];
+  const linkedInstructionPath = (d.instructionFilePath || "").trim();
+  const linkedInstructionExists =
+    !linkedInstructionPath ||
+    loadingInstructionFiles ||
+    instructionFiles.some((f) => f.path === linkedInstructionPath);
+  const linkedDisplayName = linkedInstructionPath.replace(/^instrucciones\//, "");
   const effectiveProviderId =
     (d.providerConnectionId as string) || selectedAgent?.provider_connection_id || "";
   const effectiveProvider = providers.find((p) => p.id === effectiveProviderId) ?? null;
@@ -539,34 +550,122 @@ export function AgentNode({ id, data, selected }: NodeProps) {
       >
         <div className="space-y-2.5">
           <div className="relative rounded-xl border border-border-subtle bg-elevated/60 p-2">
-            {agentRoutines.length > 0 && (
-              <div className="mb-1.5 pb-1.5 border-b border-border-subtle/80">
+            <div className="mb-1.5 pb-1.5 border-b border-border-subtle/80 space-y-1.5">
+              <div className="flex items-center gap-1">
                 <select
-                  aria-label="Cargar instrucción desde una rutina"
+                  aria-label="Vincular instrucción .md o cargar rutina"
                   value=""
                   onChange={(e) => {
-                    const chosen = agentRoutines.find((r) => r.id === e.target.value);
-                    if (chosen) {
-                      updateNodeData(id, { prompt: chosen.instruction });
+                    const val = e.target.value;
+                    if (val.startsWith("file:")) {
+                      updateNodeData(id, { instructionFilePath: val.slice(5) });
+                    } else if (val.startsWith("routine:")) {
+                      const rid = val.slice(8);
+                      const chosen = agentRoutines.find((r) => r.id === rid);
+                      if (chosen) {
+                        updateNodeData(id, { prompt: chosen.instruction });
+                      }
                     }
                   }}
-                  className="nodrag nopan w-full rounded-lg border border-border-subtle bg-surface px-2 py-1 text-[11px] text-secondary hover:border-border-strong focus:border-accent focus:outline-none cursor-pointer"
+                  className="nodrag nopan min-w-0 flex-1 rounded-lg border border-border-subtle bg-surface px-2 py-1 text-[11px] text-secondary hover:border-border-strong focus:border-accent focus:outline-none cursor-pointer"
                 >
-                  <option value="">Cargar instrucción de rutina...</option>
-                  {agentRoutines.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
+                  <option value="">
+                    {linkedInstructionPath
+                      ? "Cambiar .md vinculado o cargar rutina..."
+                      : "Vincular .md de Instrucciones o rutina..."}
+                  </option>
+                  {instructionFiles.length > 0 ? (
+                    <optgroup label="Instrucciones (.md en vivo)">
+                      {instructionFiles.map((f) => (
+                        <option key={f.path} value={`file:${f.path}`}>
+                          {f.path.replace(/^instrucciones\//, "")}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : (
+                    <option value="" disabled>
+                      Sin archivos .md en instrucciones/
                     </option>
-                  ))}
+                  )}
+                  {agentRoutines.length > 0 && (
+                    <optgroup label="Rutinas del agente (copia)">
+                      {agentRoutines.map((r) => (
+                        <option key={r.id} value={`routine:${r.id}`}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
+                <button
+                  type="button"
+                  title="Actualizar lista de archivos en instrucciones/"
+                  aria-label="Actualizar lista de instrucciones"
+                  onClick={() => refreshInstructionFiles()}
+                  disabled={loadingInstructionFiles}
+                  className="nodrag nopan inline-flex items-center justify-center rounded-lg border border-border-subtle bg-surface p-1 text-muted hover:text-foreground hover:border-border-strong disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${loadingInstructionFiles ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                </button>
               </div>
-            )}
+
+              {linkedInstructionPath && (
+                <div
+                  title={
+                    linkedInstructionExists
+                      ? `Archivo vinculado (${linkedInstructionPath}): se lee actualizado en cada ejecución.`
+                      : `No se encontró ${linkedInstructionPath} en la carpeta instrucciones/.`
+                  }
+                  className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] ${
+                    linkedInstructionExists
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                      : "border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                  }`}
+                >
+                  {linkedInstructionExists ? (
+                    <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate font-mono text-[10.5px]">
+                    {linkedDisplayName}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1 py-0.25 text-[9.5px] font-semibold uppercase tracking-wide ${
+                      linkedInstructionExists ? "bg-emerald-500/15" : "bg-amber-500/20"
+                    }`}
+                  >
+                    {linkedInstructionExists ? "En vivo" : "Faltante"}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Desvincular archivo de instrucciones"
+                    title="Desvincular archivo .md"
+                    onClick={() => updateNodeData(id, { instructionFilePath: "" })}
+                    className="nodrag nopan rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
             <textarea
               rows={4}
-              aria-label="Prompt del agente"
+              aria-label={
+                linkedInstructionPath
+                  ? "Instrucciones adicionales del agente"
+                  : "Prompt del agente"
+              }
               value={d.prompt || ""}
               onChange={(e) => updateNodeData(id, { prompt: e.target.value })}
-              placeholder="Escribí la instrucción para este agente..."
+              placeholder={
+                linkedInstructionPath
+                  ? "Instrucciones adicionales para este paso (opcional)..."
+                  : "Escribí la instrucción para este agente..."
+              }
               className="nodrag nopan nowheel w-full resize-none bg-transparent text-xs text-foreground placeholder:text-muted focus:outline-none leading-relaxed pr-6"
             />
             <div className="flex items-center justify-between pt-1">

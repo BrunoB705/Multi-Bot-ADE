@@ -104,6 +104,7 @@ ROLE_EXTRA_DEFAULT_TOOLS: dict[str, tuple[tuple[str, str, PermissionPolicy], ...
         ("sandbox", "write_file", PermissionPolicy.ALLOW_AUTO),
         ("sandbox", "edit_file", PermissionPolicy.ALLOW_AUTO),
         ("sandbox", "write_report", PermissionPolicy.ALLOW_AUTO),
+        ("sandbox", "write_instruction", PermissionPolicy.ALLOW_AUTO),
         ("skills", "list", PermissionPolicy.ALLOW_AUTO),
         ("skills", "load", PermissionPolicy.ALLOW_AUTO),
         ("routines", "list", PermissionPolicy.ALLOW_AUTO),

@@ -53,6 +53,7 @@ import {
   ProviderItem,
   ProviderModelItem,
   RoutineItem,
+  SandboxFileItem,
   WorkflowGraph,
   WorkflowItem,
   WorkflowNodeRunItem,
@@ -169,6 +170,7 @@ function makeDefaultNodeData(
         providerConnectionId: firstAgent?.provider_connection_id || "",
         fastMode: true,
         prompt: "",
+        instructionFilePath: "",
       };
     case "condition":
       return {
@@ -223,6 +225,8 @@ function WorkflowsStudioInner({
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
   const [templates, setTemplates] = useState<WorkflowTemplateItem[]>([]);
   const [routines, setRoutines] = useState<RoutineItem[]>([]);
+  const [instructionFiles, setInstructionFiles] = useState<SandboxFileItem[]>([]);
+  const [loadingInstructionFiles, setLoadingInstructionFiles] = useState(false);
   const [loading, setLoading] = useState(true);
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [activeWorkflowId, setActiveWorkflowId] = useState<string | null>(null);
@@ -320,17 +324,42 @@ function WorkflowsStudioInner({
     [projectId, modelsByProvider]
   );
 
+  const filterMarkdownInstructions = useCallback((files: SandboxFileItem[]): SandboxFileItem[] => {
+    return files.filter((f) => {
+      const ext = (f.extension || "").toLowerCase();
+      return ext === ".md" || ext === ".markdown";
+    });
+  }, []);
+
+  const refreshInstructionFiles = useCallback(async () => {
+    setLoadingInstructionFiles(true);
+    try {
+      const list = await apiFetch<SandboxFileItem[]>(
+        `/api/v1/projects/${projectId}/files?folder=instrucciones`
+      );
+      setInstructionFiles(filterMarkdownInstructions(list));
+    } catch {
+      // Silencioso: no interrumpir la edición del flujo si falla el refresco puntual
+    } finally {
+      setLoadingInstructionFiles(false);
+    }
+  }, [projectId, filterMarkdownInstructions]);
+
   const loadInitialData = useCallback(async () => {
     setLoading(true);
     try {
-      const [wfList, tplList, routineList] = await Promise.all([
+      const [wfList, tplList, routineList, instrList] = await Promise.all([
         apiFetch<WorkflowItem[]>(`/api/v1/projects/${projectId}/workflows`),
         apiFetch<WorkflowTemplateItem[]>(`/api/v1/projects/${projectId}/workflows/templates`),
         apiFetch<RoutineItem[]>(`/api/v1/projects/${projectId}/routines`).catch(() => []),
+        apiFetch<SandboxFileItem[]>(
+          `/api/v1/projects/${projectId}/files?folder=instrucciones`
+        ).catch(() => []),
       ]);
       setWorkflows(wfList);
       setTemplates(tplList);
       setRoutines(routineList);
+      setInstructionFiles(filterMarkdownInstructions(instrList));
       if (wfList.length > 0) {
         setActiveWorkflowId((curr) =>
           curr && wfList.some((w) => w.id === curr) ? curr : wfList[0].id
@@ -350,7 +379,7 @@ function WorkflowsStudioInner({
     } finally {
       setLoading(false);
     }
-  }, [projectId, onError]);
+  }, [projectId, onError, filterMarkdownInstructions]);
 
   useEffect(() => {
     loadedWorkflowIdRef.current = null;
@@ -825,6 +854,8 @@ function WorkflowsStudioInner({
       conversations,
       providers,
       routines,
+      instructionFiles,
+      loadingInstructionFiles,
       modelsByProvider,
       nodeRunsById,
       activeWorkflowRunId: activeRun?.id ?? null,
@@ -837,6 +868,7 @@ function WorkflowsStudioInner({
       decideApprovalNode: (nid: string, approved: boolean) =>
         void decideApprovalNode(nid, approved),
       fetchProviderModels: (pid: string) => void fetchProviderModels(pid),
+      refreshInstructionFiles: () => void refreshInstructionFiles(),
       getUpstreamNodes,
     }),
     [
@@ -844,6 +876,8 @@ function WorkflowsStudioInner({
       conversations,
       providers,
       routines,
+      instructionFiles,
+      loadingInstructionFiles,
       modelsByProvider,
       nodeRunsById,
       activeRun?.id,
@@ -854,6 +888,7 @@ function WorkflowsStudioInner({
       triggerExecution,
       decideApprovalNode,
       fetchProviderModels,
+      refreshInstructionFiles,
       getUpstreamNodes,
     ]
   );

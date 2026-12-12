@@ -31,7 +31,7 @@ interface FilesPanelProps {
   onCountChange?: (count: number) => void;
 }
 
-type FileFilterKind = "all" | "reports" | "md" | "html";
+type FileFilterKind = "all" | "instructions" | "reports" | "md" | "html";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -350,9 +350,13 @@ export function FilesPanel({
     }
   }
 
+  const isInstructionFile = (f: SandboxFileItem): boolean =>
+    Boolean(f.is_instruction || f.path.startsWith("instrucciones/"));
+
   const visibleFiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return files.filter((f) => {
+      if (filterKind === "instructions" && !isInstructionFile(f)) return false;
       if (filterKind === "reports" && !f.is_report) return false;
       if (filterKind === "md" && !isMarkdownExt(f.extension)) return false;
       if (filterKind === "html" && !isHtmlExt(f.extension)) return false;
@@ -403,6 +407,10 @@ export function FilesPanel({
           {(
             [
               { id: "all", label: `Todos (${files.length})` },
+              {
+                id: "instructions",
+                label: `Instrucciones (${files.filter(isInstructionFile).length})`,
+              },
               {
                 id: "reports",
                 label: `Reportes (${files.filter((f) => f.is_report).length})`,

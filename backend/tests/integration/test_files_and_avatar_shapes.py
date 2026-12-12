@@ -267,3 +267,155 @@ async def test_write_report_tool_and_routine_context_and_avatar_shapes(tmp_path:
             assert trunc_result.error_message is not None
             assert "Argumentos JSON inválidos o truncados" in trunc_result.error_message
             assert "relative_path es obligatorio" not in trunc_result.error_message
+
+
+async def test_sandbox_write_instruction_and_files_flag(tmp_path: Path) -> None:
+    settings, app = _make_app(tmp_path)
+    repo_dir = settings.sandbox_root / "repos" / "demo_repo_instr"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Tester"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.email", "t@local.dev"], cwd=repo_dir, check=True)
+    (repo_dir / "README.md").write_text("# Demo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "Init"], cwd=repo_dir, check=True, capture_output=True)
+
+    gateway = ToolGateway(settings)
+
+    with TestClient(app) as client:  # type: ignore[arg-type]
+        _login(client)
+        pid = client.post("/api/v1/projects", json={"name": "Instrucciones Project"}).json()["id"]
+
+        attach_res = client.post(
+            f"/api/v1/projects/{pid}/git/attach",
+            json={"local_relative_path": "repos/demo_repo_instr", "default_branch": "main"},
+        )
+        assert attach_res.status_code == 200
+
+        # Verificar preset `instructor`
+        presets_res = client.get(f"/api/v1/projects/{pid}/agents/presets")
+        assert presets_res.status_code == 200
+        instructor_preset = next(
+            (p for p in presets_res.json() if p["slug"] == "instructor"), None
+        )
+        assert instructor_preset is not None
+        assert "sandbox.write_instruction" in instructor_preset["recommended_tools"]
+        assert "instrucciones/" in instructor_preset["system_instructions"]
+
+        create_res = client.post(
+            f"/api/v1/projects/{pid}/agents",
+            json={
+                "slug": "instructor",
+                "name": "Arquitecto de Instrucciones",
+                "grant_default_tools": True,
+            },
+        )
+        assert create_res.status_code == 201
+        agent_id = create_res.json()["id"]
+
+        perms_res = client.get(f"/api/v1/projects/{pid}/agents/{agent_id}/permissions")
+        assert perms_res.status_code == 200
+        assert any(
+            p["tool_name"] == "sandbox"
+            and p["action_name"] == "write_instruction"
+            and p["policy"] == "allow_auto"
+            for p in perms_res.json()
+        )
+
+        async with app.state.session_factory() as session:
+            run = AgentRun(
+                project_id=pid,
+                agent_id=agent_id,
+                trigger_type=RunTriggerType.MENTION.value,
+                input_json={"instruction": "Creá la instrucción de Buscojobs."},
+            )
+            session.add(run)
+            await session.commit()
+
+            # 1. Sin extensión -> agrega `.md` y escribe en sandbox_root/instrucciones/
+            res_no_ext = await gateway.execute(
+                session,
+                project_id=pid,
+                agent_id=agent_id,
+                run_id=run.id,
+                step_index=1,
+                tool_call_id="tc_write_instr_1",
+                full_tool_name="sandbox.write_instruction",
+                arguments={
+                    "relative_path": "buscojobs-ti",
+                    "content": "# Buscojobs TI\n\nRelevar ofertas.",
+                },
+            )
+            assert res_no_ext.status == ToolExecutionStatus.SUCCEEDED
+            assert "instrucciones/buscojobs-ti.md" in (res_no_ext.output_text or "")
+
+            # 2. Prefijos repetidos y extensión `.markdown` -> normaliza
+            res_prefixed = await gateway.execute(
+                session,
+                project_id=pid,
+                agent_id=agent_id,
+                run_id=run.id,
+                step_index=2,
+                tool_call_id="tc_write_instr_2",
+                full_tool_name="sandbox.write_instruction",
+                arguments={
+                    "relative_path": "archivos/instrucciones/sub/guia.markdown",
+                    "content": "# Guía\n\nPasos.",
+                },
+            )
+            assert res_prefixed.status == ToolExecutionStatus.SUCCEEDED
+            assert "instrucciones/sub/guia.markdown" in (res_prefixed.output_text or "")
+
+            # 3. Extensión no-Markdown -> rechazada
+            res_bad_ext = await gateway.execute(
+                session,
+                project_id=pid,
+                agent_id=agent_id,
+                run_id=run.id,
+                step_index=3,
+                tool_call_id="tc_write_instr_3",
+                full_tool_name="sandbox.write_instruction",
+                arguments={
+                    "relative_path": "mal.txt",
+                    "content": "no es markdown",
+                },
+            )
+            assert res_bad_ext.status == ToolExecutionStatus.FAILED
+
+            # 4. Reporte para contrastar flags
+            res_rep = await gateway.execute(
+                session,
+                project_id=pid,
+                agent_id=agent_id,
+                run_id=run.id,
+                step_index=4,
+                tool_call_id="tc_write_rep_contrast",
+                full_tool_name="sandbox.write_report",
+                arguments={
+                    "relative_path": "diario.md",
+                    "content": "# Diario",
+                },
+            )
+            assert res_rep.status == ToolExecutionStatus.SUCCEEDED
+            await session.commit()
+
+        assert (settings.sandbox_root / "instrucciones" / "buscojobs-ti.md").exists()
+        assert not (repo_dir / "instrucciones" / "buscojobs-ti.md").exists()
+
+        only_instr = client.get(
+            f"/api/v1/projects/{pid}/files", params={"folder": "instrucciones"}
+        )
+        assert only_instr.status_code == 200
+        instr_items = only_instr.json()
+        assert {item["path"] for item in instr_items} == {
+            "instrucciones/buscojobs-ti.md",
+            "instrucciones/sub/guia.markdown",
+        }
+        assert all(
+            item["is_instruction"] is True and item["is_report"] is False for item in instr_items
+        )
+
+        all_files = client.get(f"/api/v1/projects/{pid}/files").json()
+        report_item = next(item for item in all_files if item["path"] == "reports/diario.md")
+        assert report_item["is_report"] is True
+        assert report_item["is_instruction"] is False

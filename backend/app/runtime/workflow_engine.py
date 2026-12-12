@@ -7,10 +7,16 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.files import _resolve_safe_file_path
+from app.api.files import (
+    INSTRUCTION_EXTENSIONS,
+    INSTRUCTIONS_DIR_NAME,
+    MAX_PREVIEW_BYTES,
+    _resolve_safe_file_path,
+)
 from app.core.security import canonical_args_sha256, generate_uuidv7
 from app.domain.enums import (
     ApprovalStatus,
@@ -651,6 +657,42 @@ def render_template(
     return _TEMPLATE_NODE_REF_RE.sub(_replace_node_ref, rendered)
 
 
+def _load_linked_instruction_file(sandbox_root: Path, raw_path: str) -> tuple[str, str]:
+    """Lee un archivo `.md` vinculado dentro de `sandbox_root/instrucciones/`."""
+    try:
+        target_path, rel_posix = _resolve_safe_file_path(sandbox_root, raw_path)
+    except HTTPException as exc:
+        raise ValueError(
+            f"Ruta de archivo de instrucciones inválida ('{raw_path}'): {exc.detail}"
+        ) from exc
+
+    if not rel_posix.startswith(f"{INSTRUCTIONS_DIR_NAME}/"):
+        raise ValueError(
+            f"El archivo de instrucciones debe estar dentro de '{INSTRUCTIONS_DIR_NAME}/': "
+            f"'{rel_posix}'."
+        )
+    if target_path.suffix.lower() not in INSTRUCTION_EXTENSIONS:
+        raise ValueError(
+            f"El archivo de instrucciones debe ser Markdown (.md o .markdown): '{rel_posix}'."
+        )
+    if not target_path.exists() or not target_path.is_file():
+        raise FileNotFoundError(
+            f"No se encontró el archivo de instrucciones vinculado: '{rel_posix}'."
+        )
+
+    raw_bytes = target_path.read_bytes()
+    if len(raw_bytes) > MAX_PREVIEW_BYTES:
+        raise ValueError(
+            f"El archivo de instrucciones '{rel_posix}' supera el límite de "
+            f"{MAX_PREVIEW_BYTES // 1024} KB."
+        )
+    if b"\x00" in raw_bytes:
+        raise ValueError(
+            f"El archivo de instrucciones '{rel_posix}' es binario y no se puede leer."
+        )
+    return rel_posix, raw_bytes.decode("utf-8")
+
+
 def _extract_first_number(text: str) -> float | None:
     match = _NUMBER_TOKEN_RE.search(text or "")
     if not match:
@@ -1152,17 +1194,53 @@ async def execute_workflow_run(
                 last_agent_id = agent.id
 
                 raw_prompt = str(data.get("prompt") or "").strip()
+                raw_instr_path = str(data.get("instructionFilePath") or "").strip()
+                linked_file_rel: str | None = None
+                raw_file_text = ""
+
+                if raw_instr_path:
+                    settings = getattr(runtime, "_settings", None)
+                    sandbox_root = (
+                        Path(settings.sandbox_root) if settings else Path("sandbox_workspace")
+                    )
+                    linked_file_rel, raw_file_text = _load_linked_instruction_file(
+                        sandbox_root, raw_instr_path
+                    )
+
+                rendered_file = (
+                    render_template(
+                        raw_file_text.strip(),
+                        input_text=input_text,
+                        node_outputs=node_outputs,
+                    )
+                    if raw_file_text.strip()
+                    else ""
+                )
                 rendered_prompt = render_template(
                     raw_prompt, input_text=input_text, node_outputs=node_outputs
                 )
-                if input_text and "{{input}}" not in raw_prompt and "{{node." not in raw_prompt:
+
+                if rendered_file and rendered_prompt:
+                    base_instruction = (
+                        f"{rendered_file}\n\nInstrucciones adicionales del paso:\n{rendered_prompt}"
+                    )
+                else:
+                    base_instruction = rendered_file or rendered_prompt
+
+                used_upstream_placeholder = (
+                    "{{input}}" in raw_prompt
+                    or "{{node." in raw_prompt
+                    or "{{input}}" in raw_file_text
+                    or "{{node." in raw_file_text
+                )
+                if input_text and not used_upstream_placeholder:
                     instruction = (
-                        f"{rendered_prompt}\n\nEntrada del paso anterior:\n{input_text}"
-                        if rendered_prompt
+                        f"{base_instruction}\n\nEntrada del paso anterior:\n{input_text}"
+                        if base_instruction
                         else input_text
                     )
                 else:
-                    instruction = rendered_prompt or input_text or "Ejecutá este paso del flujo."
+                    instruction = base_instruction or input_text or "Ejecutá este paso del flujo."
 
                 run_input: dict[str, Any] = {
                     "workflow_id": wf_run.workflow_id,
@@ -1172,6 +1250,8 @@ async def execute_workflow_run(
                     "instruction": instruction,
                     "fast_mode": bool(data.get("fastMode", True)),
                 }
+                if linked_file_rel:
+                    run_input["instruction_file_path"] = linked_file_rel
                 model_override = str(data.get("modelOverride") or "").strip()
                 if model_override:
                     run_input["model_override"] = model_override
@@ -1179,22 +1259,63 @@ async def execute_workflow_run(
                 if provider_override:
                     run_input["provider_connection_override"] = provider_override
 
-                agent_run = AgentRun(
-                    id=generate_uuidv7(),
-                    project_id=wf_run.project_id,
-                    agent_id=agent.id,
-                    conversation_id=None,
-                    status=RunStatus.QUEUED.value,
-                    trigger_type=RunTriggerType.WORKFLOW_NODE.value,
-                    input_json=run_input,
-                )
-                session.add(agent_run)
-                await session.flush()
-                nr.agent_run_id = agent_run.id
-                await session.commit()
+                agent_run: AgentRun | None = None
+                if nr.agent_run_id:
+                    agent_run = await session.get(AgentRun, nr.agent_run_id)
 
-                await runtime.execute_run(session, agent_run.id)
-                await session.refresh(agent_run)
+                if agent_run is None:
+                    agent_run = AgentRun(
+                        id=generate_uuidv7(),
+                        project_id=wf_run.project_id,
+                        agent_id=agent.id,
+                        conversation_id=None,
+                        status=RunStatus.QUEUED.value,
+                        trigger_type=RunTriggerType.WORKFLOW_NODE.value,
+                        input_json=run_input,
+                    )
+                    session.add(agent_run)
+                    await session.flush()
+                    nr.agent_run_id = agent_run.id
+                    await session.commit()
+                    await runtime.execute_run(session, agent_run.id)
+                    await session.refresh(agent_run)
+                elif agent_run.status == RunStatus.QUEUED.value:
+                    await runtime.execute_run(session, agent_run.id)
+                    await session.refresh(agent_run)
+
+                if agent_run.status in (
+                    RunStatus.AWAITING_SUBRUN.value,
+                    RunStatus.AWAITING_APPROVAL.value,
+                    RunStatus.AWAITING_INPUT.value,
+                    RunStatus.QUEUED.value,
+                    RunStatus.RUNNING.value,
+                ):
+                    ctx["node_outputs"] = node_outputs
+                    ctx["node_branches"] = node_branches
+                    wf_run.context_json = ctx
+                    is_approval_wait = agent_run.status == RunStatus.AWAITING_APPROVAL.value
+                    nr.status = (
+                        WorkflowNodeRunStatus.AWAITING_APPROVAL.value
+                        if is_approval_wait
+                        else WorkflowNodeRunStatus.RUNNING.value
+                    )
+                    nr.metadata_json = {
+                        **(nr.metadata_json or {}),
+                        "paused_on_agent_run": True,
+                        "agent_run_status": agent_run.status,
+                    }
+                    wf_run.status = (
+                        WorkflowRunStatus.AWAITING_APPROVAL.value
+                        if is_approval_wait
+                        else WorkflowRunStatus.RUNNING.value
+                    )
+                    if wf is not None:
+                        wf.last_status = wf_run.status
+                    await _emit_workflow_event(
+                        session, runtime, event_type="workflow_updated", wf_run=wf_run
+                    )
+                    await session.commit()
+                    return wf_run
 
                 if agent_run.status != RunStatus.COMPLETED.value:
                     raise RuntimeError(
@@ -1210,6 +1331,7 @@ async def execute_workflow_run(
                     "model_id": agent_run.model_id,
                     "input_tokens": agent_run.input_tokens,
                     "output_tokens": agent_run.output_tokens,
+                    **({"instruction_file_path": linked_file_rel} if linked_file_rel else {}),
                 }
                 nr.status = WorkflowNodeRunStatus.COMPLETED.value
                 nr.finished_at = utcnow()
@@ -1603,3 +1725,50 @@ async def resolve_workflow_approval(
     )
     await session.flush()
     return wf_run
+
+
+async def maybe_resume_workflow_after_agent_run(
+    session: AsyncSession, agent_run: AgentRun
+) -> None:
+    """Reanuda el `WorkflowRun` si un nodo de agente pausado (`awaiting_subrun`) ya terminó."""
+    if agent_run.trigger_type != RunTriggerType.WORKFLOW_NODE.value:
+        return
+    meta = agent_run.input_json or {}
+    wf_run_id = str(meta.get("workflow_run_id") or "").strip()
+    node_id = str(meta.get("workflow_node_id") or "").strip()
+    if not wf_run_id or not node_id:
+        return
+
+    wf_run = await session.get(WorkflowRun, wf_run_id)
+    if wf_run is None or wf_run.status not in (
+        WorkflowRunStatus.RUNNING.value,
+        WorkflowRunStatus.AWAITING_APPROVAL.value,
+    ):
+        return
+
+    nr = (
+        await session.execute(
+            select(WorkflowNodeRun).where(
+                WorkflowNodeRun.workflow_run_id == wf_run_id,
+                WorkflowNodeRun.node_id == node_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if nr is None or nr.agent_run_id != agent_run.id:
+        return
+    if not (nr.metadata_json or {}).get("paused_on_agent_run"):
+        return
+    if nr.status not in (
+        WorkflowNodeRunStatus.RUNNING.value,
+        WorkflowNodeRunStatus.AWAITING_APPROVAL.value,
+    ):
+        return
+
+    nr.metadata_json = {**(nr.metadata_json or {}), "paused_on_agent_run": False}
+    wf_run.status = WorkflowRunStatus.QUEUED.value
+    await enqueue_job(
+        session,
+        job_type="resume_workflow_run",
+        payload={"workflow_run_id": wf_run.id},
+    )
+    await session.flush()

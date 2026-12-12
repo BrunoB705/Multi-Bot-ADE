@@ -77,6 +77,7 @@ from app.runtime.context_builder import BuiltContext, build_agent_context
 from app.runtime.delegation_service import validate_delegation
 from app.runtime.delta_buffer import DeltaBuffer
 from app.runtime.scheduler import finalize_routine_execution
+from app.runtime.workflow_engine import maybe_resume_workflow_after_agent_run
 from app.tools.catalog_discovery import (
     describe_deferred_tools,
     prepare_tool_surface,
@@ -3086,6 +3087,7 @@ class AgentRuntime:
                     )
                     await finalize_routine_execution(session, run)
                     await self._notify_parent_if_delegated(session, run, agent.slug)
+                    await maybe_resume_workflow_after_agent_run(session, run)
                     await session.commit()
                     return run
 
@@ -3201,6 +3203,7 @@ class AgentRuntime:
                 )
                 await finalize_routine_execution(session, run)
                 await self._notify_parent_if_delegated(session, run, agent.slug)
+                await maybe_resume_workflow_after_agent_run(session, run)
                 await session.commit()
                 return run
 
@@ -3310,6 +3313,7 @@ class AgentRuntime:
                 )
                 await finalize_routine_execution(session, run)
                 await self._notify_parent_if_delegated(session, run, agent.slug)
+                await maybe_resume_workflow_after_agent_run(session, run)
 
                 # FIX CRÍTICO DE LATENCIA: hacer commit ANTES de evaluar handoffs o compactación
                 # para que el usuario vea el mensaje finalizado sin esperar al router/director.
@@ -3488,5 +3492,6 @@ class AgentRuntime:
             run.checkpoint_json = {"messages": list(messages)}
         await self._emit_event(session, run, "run_failed", {"reason": "max_steps_exceeded"})
         await self._notify_parent_if_delegated(session, run, agent.slug)
+        await maybe_resume_workflow_after_agent_run(session, run)
         await session.commit()
         return run

@@ -480,6 +480,56 @@ async def _sandbox_write_report(args: dict[str, Any], ctx: ToolExecutionContext)
     return await asyncio.to_thread(_sync_write_report)
 
 
+def _normalize_instruction_relative_path(raw: str) -> str:
+    clean = raw.strip().replace("\\", "/").lstrip("/")
+    while clean.startswith("./"):
+        clean = clean[2:]
+    lower = clean.lower()
+    for prefix in ("archivos/instrucciones/", "archivos/", "instrucciones/", "instructions/"):
+        if lower.startswith(prefix):
+            clean = clean[len(prefix) :]
+            break
+    clean = clean.lstrip("/")
+    if not clean:
+        return ""
+    suffix = Path(clean).suffix.lower()
+    if not suffix:
+        clean = f"{clean}.md"
+    elif suffix not in (".md", ".markdown"):
+        raise ValueError(
+            "Las instrucciones deben guardarse en formato Markdown (.md o .markdown)."
+        )
+    return clean
+
+
+async def _sandbox_write_instruction(
+    args: dict[str, Any], ctx: ToolExecutionContext
+) -> dict[str, Any]:
+    raw_rel = str(args.get("relative_path") or args.get("filename") or "").strip()
+    rel = _normalize_instruction_relative_path(raw_rel)
+    if not rel:
+        raise ValueError("relative_path es obligatorio")
+    content = str(args.get("content", ""))
+    if len(content) > 200_000:
+        raise ValueError("content supera el máximo de 200000 caracteres")
+    instructions_dir = ctx.settings.sandbox_root.resolve() / "instrucciones"
+    target = _resolve_safe_sandbox_path(instructions_dir, rel)
+
+    def _sync_write_instruction() -> dict[str, Any]:
+        instructions_dir.mkdir(parents=True, exist_ok=True)
+        if target == instructions_dir or target.is_dir():
+            raise ValueError("relative_path debe apuntar a un archivo .md")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        rel_posix = target.relative_to(instructions_dir).as_posix()
+        return {
+            "written_path": f"instrucciones/{rel_posix}",
+            "bytes": len(content.encode("utf-8")),
+        }
+
+    return await asyncio.to_thread(_sync_write_instruction)
+
+
 async def _sandbox_delete_all(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
     raise PermissionError("Operación crítica bloqueada por política")
 
@@ -1024,6 +1074,24 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
                 "required": ["relative_path", "content"],
             },
             handler=_sandbox_write_report,
+        ),
+        ToolSpec(
+            tool_name="sandbox",
+            action_name="write_instruction",
+            description=(
+                "Guarda un archivo de instrucciones Markdown (.md) en sandbox/instrucciones "
+                "para verlo en la pestaña Archivos y vincularlo en tarjetas de Agente de Flujos."
+            ),
+            risk_level=RiskLevel.MEDIUM,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "relative_path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["relative_path", "content"],
+            },
+            handler=_sandbox_write_instruction,
         ),
         ToolSpec(
             tool_name="sandbox",

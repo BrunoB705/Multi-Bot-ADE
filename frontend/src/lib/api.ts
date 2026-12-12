@@ -462,6 +462,7 @@ export interface SandboxFileItem {
   modified_at: string;
   previewable: boolean;
   is_report: boolean;
+  is_instruction?: boolean;
 }
 
 export interface SandboxFileContent {
