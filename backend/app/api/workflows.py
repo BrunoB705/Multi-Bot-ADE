@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import copy
 from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db_session
@@ -15,6 +16,7 @@ from app.infrastructure.db.base import utcnow
 from app.infrastructure.db.models import (
     AgentProfile,
     Conversation,
+    ProviderConnection,
     User,
     Workflow,
     WorkflowNodeRun,
@@ -27,6 +29,7 @@ from app.runtime.workflow_engine import (
     get_workflow_template,
     list_workflow_templates,
     resolve_workflow_approval,
+    validate_workflow_graph,
 )
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/workflows", tags=["workflows"])
@@ -110,6 +113,26 @@ class WorkflowRunTriggerRequest(BaseModel):
 class WorkflowApprovalDecisionRequest(BaseModel):
     approved: bool
     note: str | None = Field(default=None, max_length=1000)
+
+
+class WorkflowPortablePayload(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=2000)
+    graph_json: dict[str, Any]
+
+
+class WorkflowExportOut(BaseModel):
+    schema_version: int = 1
+    exported_at: datetime
+    workflow: WorkflowPortablePayload
+
+
+class WorkflowImportRequest(BaseModel):
+    schema_version: int | None = None
+    workflow: WorkflowPortablePayload | None = None
+    name: str | None = Field(default=None, max_length=160)
+    description: str | None = Field(default=None, max_length=2000)
+    graph_json: dict[str, Any] | None = None
 
 
 async def _serialize_workflow_run(
@@ -250,6 +273,150 @@ async def create_workflow(
     await session.commit()
     await session.refresh(wf)
     return await _serialize_workflow(session, wf)
+
+
+@router.post("/import", response_model=WorkflowOut, status_code=status.HTTP_201_CREATED)
+async def import_workflow(
+    project_id: str,
+    payload: WorkflowImportRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowOut:
+    await get_owned_project(project_id, current_user, session)
+    src = payload.workflow
+    raw_name = (src.name if src is not None else payload.name) or "Flujo importado"
+    raw_desc = (src.description if src is not None else payload.description) or ""
+    raw_graph = src.graph_json if src is not None else payload.graph_json
+    if raw_graph is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El JSON importado debe incluir `graph_json` o `workflow.graph_json`.",
+        )
+
+    try:
+        validate_workflow_graph(raw_graph)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    graph = copy.deepcopy(raw_graph)
+    project_agents = (
+        (
+            await session.execute(
+                select(AgentProfile).where(AgentProfile.project_id == project_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    agents_by_id = {ag.id: ag for ag in project_agents}
+    agents_by_slug = {ag.slug.lower(): ag for ag in project_agents}
+
+    valid_provider_ids = set(
+        (
+            await session.execute(
+                select(ProviderConnection.id).where(
+                    or_(
+                        ProviderConnection.project_id == project_id,
+                        ProviderConnection.project_id.is_(None),
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    valid_conv_ids = set(
+        (
+            await session.execute(
+                select(Conversation.id).where(Conversation.project_id == project_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    for node in graph.get("nodes", []):
+        if not isinstance(node, dict):
+            continue
+        ntype = str(node.get("type") or "")
+        data = node.get("data")
+        if not isinstance(data, dict):
+            continue
+        if ntype == "agent":
+            aid = str(data.get("agentId") or "").strip()
+            hint_slug = str(data.pop("_agentSlug", "") or "").strip().lower()
+            data.pop("_agentName", None)
+            if aid not in agents_by_id:
+                remapped = agents_by_slug.get(hint_slug) if hint_slug else None
+                data["agentId"] = remapped.id if remapped is not None else ""
+            pid = str(data.get("providerConnectionId") or "").strip()
+            if pid and pid not in valid_provider_ids:
+                data["providerConnectionId"] = ""
+        elif ntype == "output":
+            cid = str(data.get("conversationId") or "").strip()
+            if cid and cid not in valid_conv_ids:
+                data["conversationId"] = ""
+
+    wf = Workflow(
+        project_id=project_id,
+        name=raw_name.strip()[:160] or "Flujo importado",
+        description=raw_desc.strip()[:2000],
+        template_key=None,
+        is_enabled=False,
+        graph_json=graph,
+        next_run_at=None,
+    )
+    session.add(wf)
+    await session.commit()
+    await session.refresh(wf)
+    return await _serialize_workflow(session, wf)
+
+
+@router.get("/{workflow_id}/export", response_model=WorkflowExportOut)
+async def export_workflow(
+    project_id: str,
+    workflow_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowExportOut:
+    await get_owned_project(project_id, current_user, session)
+    wf = await session.get(Workflow, workflow_id)
+    if wf is None or wf.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Flujo de trabajo no encontrado"
+        )
+
+    portable_graph = copy.deepcopy(wf.graph_json or {"nodes": [], "edges": []})
+    project_agents = (
+        (
+            await session.execute(
+                select(AgentProfile).where(AgentProfile.project_id == project_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    agents_by_id = {ag.id: ag for ag in project_agents}
+
+    for node in portable_graph.get("nodes", []):
+        if not isinstance(node, dict):
+            continue
+        if str(node.get("type") or "") == "agent" and isinstance(node.get("data"), dict):
+            aid = str(node["data"].get("agentId") or "").strip()
+            ag = agents_by_id.get(aid)
+            if ag is not None:
+                node["data"]["_agentSlug"] = ag.slug
+                node["data"]["_agentName"] = ag.name
+
+    return WorkflowExportOut(
+        schema_version=1,
+        exported_at=utcnow(),
+        workflow=WorkflowPortablePayload(
+            name=wf.name,
+            description=wf.description,
+            graph_json=portable_graph,
+        ),
+    )
 
 
 @router.get("/{workflow_id}", response_model=WorkflowOut)

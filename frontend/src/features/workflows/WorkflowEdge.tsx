@@ -17,11 +17,13 @@ export function WorkflowEdge({
   targetY,
   sourcePosition,
   targetPosition,
+  sourceHandleId,
   selected,
   animated,
   style,
 }: EdgeProps) {
   const { setEdges } = useReactFlow();
+  const isErrorEdge = sourceHandleId === "error";
   const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
@@ -42,7 +44,9 @@ export function WorkflowEdge({
             ? "var(--accent)"
             : animated
               ? "#38bdf8"
-              : "color-mix(in srgb, var(--text-muted) 65%, transparent)",
+              : isErrorEdge
+                ? "rgba(244, 63, 94, 0.72)"
+                : "color-mix(in srgb, var(--text-muted) 65%, transparent)",
           strokeDasharray: "5 4",
           ...style,
         }}

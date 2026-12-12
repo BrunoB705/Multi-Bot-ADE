@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
+  Eye,
   FileText,
   GitBranch,
   LayoutGrid,
@@ -20,6 +21,7 @@ import {
   Play,
   RefreshCw,
   Send,
+  ShieldAlert,
   ShieldCheck,
   SkipForward,
   StickyNote,
@@ -32,6 +34,7 @@ import {
 import { ReactNode, useEffect, useState } from "react";
 import { BotAvatar } from "@/components/BotAvatar";
 import { WorkflowNodeRunItem } from "@/lib/api";
+import { formatDurationMs } from "@/lib/datetime";
 import {
   AgentNodeData,
   ApprovalNodeData,
@@ -171,16 +174,23 @@ function NodeCardShell({
   isRunningLocally?: boolean;
   children: ReactNode;
 }) {
-  const { deleteNode } = useWorkflowCanvas();
+  const { deleteNode, onInspectNode, inspectedNodeId } = useWorkflowCanvas();
   const effectiveStatus = isRunningLocally ? "running" : nodeRun?.status;
   const badge = effectiveStatus ? STATUS_BADGE[effectiveStatus] : undefined;
   const BadgeIcon = badge?.icon;
+  const durationLabel =
+    typeof nodeRun?.metadata_json?.duration_ms === "number"
+      ? formatDurationMs(nodeRun.metadata_json.duration_ms)
+      : "";
+  const attemptsCount =
+    typeof nodeRun?.metadata_json?.attempts === "number" ? nodeRun.metadata_json.attempts : 1;
+  const isInspected = inspectedNodeId === nodeId;
 
   return (
     <div className="group/node relative">
       {/* Encabezado externo sutil estilo OpenBot */}
       <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-secondary">
+        <div className="flex items-center gap-1.5 min-w-0 flex-wrap text-[11px] font-medium text-secondary">
           <span className="text-muted">{headerIcon}</span>
           <span>{headerTitle}</span>
           {badge && BadgeIcon && (
@@ -194,25 +204,53 @@ function NodeCardShell({
               <span>{badge.label}</span>
             </span>
           )}
+          {durationLabel && (
+            <span className="font-mono text-[10px] text-muted">{durationLabel}</span>
+          )}
+          {attemptsCount > 1 && (
+            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-amber-400">
+              {attemptsCount}×
+            </span>
+          )}
         </div>
-        <button
-          type="button"
-          aria-label={`Eliminar nodo ${headerTitle}`}
-          title="Eliminar nodo"
-          onClick={(e) => {
-            e.stopPropagation();
-            deleteNode(nodeId);
-          }}
-          className="nodrag nopan rounded-md p-1 text-muted opacity-0 group-hover/node:opacity-100 focus:opacity-100 hover:text-danger hover:bg-surface transition-all cursor-pointer"
-        >
-          <Trash2 className="h-3 w-3" aria-hidden="true" />
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          {nodeRun && (
+            <button
+              type="button"
+              aria-label={`Inspeccionar ejecución de ${headerTitle}`}
+              title="Inspeccionar entrada, salida y métricas"
+              onClick={(e) => {
+                e.stopPropagation();
+                onInspectNode(nodeId);
+              }}
+              className={`nodrag nopan rounded-md p-1 transition-all cursor-pointer ${
+                isInspected
+                  ? "bg-accent/20 text-accent opacity-100"
+                  : "text-muted opacity-75 hover:opacity-100 hover:text-foreground hover:bg-surface"
+              }`}
+            >
+              <Eye className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={`Eliminar nodo ${headerTitle}`}
+            title="Eliminar nodo"
+            onClick={(e) => {
+              e.stopPropagation();
+              deleteNode(nodeId);
+            }}
+            className="nodrag nopan rounded-md p-1 text-muted opacity-0 group-hover/node:opacity-100 focus:opacity-100 hover:text-danger hover:bg-surface transition-all cursor-pointer"
+          >
+            <Trash2 className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {/* Tarjeta principal */}
       <div
         className={`rounded-2xl border bg-surface/95 p-3 shadow-xl transition-all ${
-          selected
+          selected || isInspected
             ? "border-accent ring-2 ring-accent/30"
             : `${accentBorderClass} hover:border-border-strong`
         }`}
@@ -220,6 +258,122 @@ function NodeCardShell({
         {children}
         <NodeExecutionDrawer nodeRun={nodeRun} />
       </div>
+    </div>
+  );
+}
+
+function ResilienceConfigSection({
+  nodeId,
+  maxRetries,
+  retryDelaySeconds,
+  timeoutSeconds,
+  continueOnError,
+}: {
+  nodeId: string;
+  maxRetries?: number;
+  retryDelaySeconds?: number;
+  timeoutSeconds?: number;
+  continueOnError?: boolean;
+}) {
+  const { updateNodeData } = useWorkflowCanvas();
+  const [open, setOpen] = useState(false);
+
+  const retries = typeof maxRetries === "number" ? maxRetries : 0;
+  const delay = typeof retryDelaySeconds === "number" ? retryDelaySeconds : 5;
+  const timeout = typeof timeoutSeconds === "number" ? timeoutSeconds : 300;
+  const hasCustom =
+    retries > 0 ||
+    (typeof timeoutSeconds === "number" && timeoutSeconds !== 300) ||
+    Boolean(continueOnError);
+
+  return (
+    <div className="nodrag nopan rounded-xl border border-border-subtle/80 bg-elevated/40 text-[11px]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-muted hover:text-foreground cursor-pointer"
+      >
+        <span className="inline-flex items-center gap-1.5 truncate">
+          <ShieldAlert className="h-3 w-3 text-rose-400/90 shrink-0" aria-hidden="true" />
+          <span>Resiliencia y errores</span>
+          {hasCustom && (
+            <span className="rounded bg-rose-500/15 px-1.5 py-0.25 font-mono text-[9.5px] text-rose-300">
+              {retries > 0 ? `${retries}r` : ""}
+              {timeout !== 300 ? ` ${timeout}s` : ""}
+              {continueOnError ? " cont" : ""}
+            </span>
+          )}
+        </span>
+        {open ? (
+          <ChevronUp className="h-3 w-3 shrink-0" aria-hidden="true" />
+        ) : (
+          <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+        )}
+      </button>
+
+      {open && (
+        <div className="border-t border-border-subtle/70 px-2.5 py-2 space-y-2">
+          <div className="grid grid-cols-3 gap-1.5">
+            <label className="space-y-0.5">
+              <span className="block text-[10px] text-muted">Reintentos</span>
+              <input
+                type="number"
+                min={0}
+                max={3}
+                aria-label="Reintentos máximos"
+                value={retries}
+                onChange={(e) =>
+                  updateNodeData(nodeId, {
+                    maxRetries: Math.max(0, Math.min(3, Number(e.target.value) || 0)),
+                  })
+                }
+                className={`${CONTROL_FIELD} w-full py-1 px-1.5 font-mono text-[11px]`}
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[10px] text-muted">Espera (s)</span>
+              <input
+                type="number"
+                min={0}
+                max={60}
+                aria-label="Espera entre reintentos en segundos"
+                value={delay}
+                onChange={(e) =>
+                  updateNodeData(nodeId, {
+                    retryDelaySeconds: Math.max(0, Math.min(60, Number(e.target.value) || 0)),
+                  })
+                }
+                className={`${CONTROL_FIELD} w-full py-1 px-1.5 font-mono text-[11px]`}
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[10px] text-muted">Timeout (s)</span>
+              <input
+                type="number"
+                min={5}
+                max={900}
+                aria-label="Timeout en segundos"
+                value={timeout}
+                onChange={(e) =>
+                  updateNodeData(nodeId, {
+                    timeoutSeconds: Math.max(5, Math.min(900, Number(e.target.value) || 300)),
+                  })
+                }
+                className={`${CONTROL_FIELD} w-full py-1 px-1.5 font-mono text-[11px]`}
+              />
+            </label>
+          </div>
+          <label className="inline-flex items-center gap-1.5 text-[10.5px] text-secondary cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(continueOnError)}
+              onChange={(e) => updateNodeData(nodeId, { continueOnError: e.target.checked })}
+              className="rounded border-border-strong accent-rose-500"
+            />
+            <span>Continuar flujo si falla (sin rama &quot;!&quot;)</span>
+          </label>
+        </div>
+      )}
     </div>
   );
 }
@@ -760,6 +914,14 @@ export function AgentNode({ id, data, selected }: NodeProps) {
             </div>
           </div>
 
+          <ResilienceConfigSection
+            nodeId={id}
+            maxRetries={d.maxRetries}
+            retryDelaySeconds={d.retryDelaySeconds}
+            timeoutSeconds={d.timeoutSeconds}
+            continueOnError={d.continueOnError}
+          />
+
           <button
             type="button"
             disabled={isExecutingRun}
@@ -772,7 +934,15 @@ export function AgentNode({ id, data, selected }: NodeProps) {
         </div>
       </NodeCardShell>
 
-      <TextPortHandle type="source" position={Position.Right} />
+      <TextPortHandle type="source" position={Position.Right} style={{ top: "38%" }} />
+      <TextPortHandle
+        type="source"
+        id="error"
+        position={Position.Right}
+        badge="!"
+        toneClass="border-rose-400/80 bg-rose-950/90 text-rose-200"
+        style={{ top: "74%" }}
+      />
     </div>
   );
 }
@@ -1096,6 +1266,14 @@ export function OutputNode({ id, data, selected }: NodeProps) {
             />
           </div>
 
+          <ResilienceConfigSection
+            nodeId={id}
+            maxRetries={d.maxRetries}
+            retryDelaySeconds={d.retryDelaySeconds}
+            timeoutSeconds={d.timeoutSeconds}
+            continueOnError={d.continueOnError}
+          />
+
           <button
             type="button"
             disabled={isExecutingRun}
@@ -1107,6 +1285,15 @@ export function OutputNode({ id, data, selected }: NodeProps) {
           </button>
         </div>
       </NodeCardShell>
+
+      <TextPortHandle
+        type="source"
+        id="error"
+        position={Position.Right}
+        badge="!"
+        toneClass="border-rose-400/80 bg-rose-950/90 text-rose-200"
+        style={{ top: "74%" }}
+      />
     </div>
   );
 }

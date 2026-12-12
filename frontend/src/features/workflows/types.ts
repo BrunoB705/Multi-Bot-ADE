@@ -54,6 +54,10 @@ export interface AgentNodeData extends Record<string, unknown> {
   fastMode?: boolean;
   prompt?: string;
   instructionFilePath?: string;
+  maxRetries?: number;
+  retryDelaySeconds?: number;
+  timeoutSeconds?: number;
+  continueOnError?: boolean;
 }
 
 export interface ConditionNodeData extends Record<string, unknown> {
@@ -77,6 +81,10 @@ export interface OutputNodeData extends Record<string, unknown> {
   conversationId?: string;
   filePath?: string;
   boardKind?: "finding" | "decision" | "blocker" | "progress";
+  maxRetries?: number;
+  retryDelaySeconds?: number;
+  timeoutSeconds?: number;
+  continueOnError?: boolean;
 }
 
 export interface StickyNoteNodeData extends Record<string, unknown> {
@@ -95,12 +103,14 @@ export interface WorkflowCanvasContextValue {
   nodeRunsById: Record<string, WorkflowNodeRunItem>;
   activeWorkflowRunId: string | null;
   runningNodeId: string | null;
+  inspectedNodeId: string | null;
   isExecutingRun: boolean;
   updateNodeData: (nodeId: string, patch: Record<string, unknown>) => void;
   deleteNode: (nodeId: string) => void;
   runFromTrigger: (nodeId: string) => void;
   runSingleNode: (nodeId: string) => void;
   decideApprovalNode: (nodeId: string, approved: boolean) => void;
+  onInspectNode: (nodeId: string) => void;
   fetchProviderModels: (providerId: string) => void;
   refreshInstructionFiles: () => void;
   getUpstreamNodes: (nodeId: string) => Array<{ id: string; label: string; type: string }>;
@@ -119,12 +129,14 @@ export const WorkflowCanvasContext = createContext<WorkflowCanvasContextValue>({
   nodeRunsById: {},
   activeWorkflowRunId: null,
   runningNodeId: null,
+  inspectedNodeId: null,
   isExecutingRun: false,
   updateNodeData: noop,
   deleteNode: noop,
   runFromTrigger: noop,
   runSingleNode: noop,
   decideApprovalNode: noop,
+  onInspectNode: noop,
   fetchProviderModels: noop,
   refreshInstructionFiles: noop,
   getUpstreamNodes: () => [],

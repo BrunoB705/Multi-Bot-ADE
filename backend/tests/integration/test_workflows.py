@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -675,3 +676,296 @@ async def test_workflow_agent_node_waits_for_delegated_subrun_and_resumes(tmp_pa
         assert by_node["agent-1"]["status"] == "completed"
         assert by_node["agent-1"]["output_text"] == "Resultado final con subrun."
         assert by_node["output-1"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_workflow_node_retry_and_timeout_resilience(tmp_path: Path) -> None:
+    app = _make_app(tmp_path)
+
+    class _FlakyGateway:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete(
+            self,
+            *,
+            model_id: str,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]] | None = None,
+            timeout_seconds: float = 60.0,
+            extra_headers: dict[str, str] | None = None,
+        ) -> ModelResponse:
+            del messages, tools, timeout_seconds, extra_headers
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("Fallo transitorio de red")
+            return ModelResponse(content="Recuperado en intento 2.", model_id=model_id)
+
+    class _SlowGateway:
+        async def complete(
+            self,
+            *,
+            model_id: str,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]] | None = None,
+            timeout_seconds: float = 60.0,
+            extra_headers: dict[str, str] | None = None,
+        ) -> ModelResponse:
+            del model_id, messages, tools, timeout_seconds, extra_headers
+            await asyncio.sleep(0.4)
+            return ModelResponse(content="Tarde", model_id="mock")
+
+    with TestClient(app) as client:
+        pid, agent_id, _conv_id = _login_and_bootstrap(client)
+
+        # 1. Reintento automático exitoso
+        wf_retry = client.post(
+            f"/api/v1/projects/{pid}/workflows",
+            json={
+                "name": "Flujo con reintentos",
+                "graph_json": {
+                    "nodes": [
+                        {
+                            "id": "agent-1",
+                            "type": "agent",
+                            "position": {"x": 0, "y": 0},
+                            "data": {
+                                "label": "Resiliente",
+                                "agentId": agent_id,
+                                "prompt": "Intentá hasta lograrlo.",
+                                "fastMode": True,
+                                "maxRetries": 2,
+                                "retryDelaySeconds": 0,
+                                "timeoutSeconds": 10,
+                            },
+                        }
+                    ],
+                    "edges": [],
+                },
+            },
+        ).json()
+        flaky_gw = _FlakyGateway()
+        run_retry = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf_retry['id']}/run",
+            json={"trigger_mode": "manual"},
+        ).json()
+        await _drain_worker(app, flaky_gw)
+
+        detail_retry = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf_retry['id']}/runs/{run_retry['id']}"
+        ).json()
+        assert detail_retry["status"] == "completed"
+        assert flaky_gw.calls == 2
+        nr_retry = detail_retry["node_runs"][0]
+        assert nr_retry["output_text"] == "Recuperado en intento 2."
+        assert nr_retry["metadata_json"]["attempts"] == 2
+        assert len(nr_retry["metadata_json"]["attempts_log"]) == 1
+        assert isinstance(nr_retry["metadata_json"]["duration_ms"], int)
+
+        # 2. Timeout de nodo
+        wf_timeout = client.post(
+            f"/api/v1/projects/{pid}/workflows",
+            json={
+                "name": "Flujo con timeout",
+                "graph_json": {
+                    "nodes": [
+                        {
+                            "id": "agent-1",
+                            "type": "agent",
+                            "position": {"x": 0, "y": 0},
+                            "data": {
+                                "label": "Lento",
+                                "agentId": agent_id,
+                                "prompt": "Demorá.",
+                                "fastMode": True,
+                                "maxRetries": 0,
+                                "timeoutSeconds": 0.05,
+                            },
+                        }
+                    ],
+                    "edges": [],
+                },
+            },
+        ).json()
+        run_to = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf_timeout['id']}/run",
+            json={"trigger_mode": "manual"},
+        ).json()
+        await _drain_worker(app, _SlowGateway())
+
+        detail_to = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf_timeout['id']}/runs/{run_to['id']}"
+        ).json()
+        assert detail_to["status"] == "failed"
+        assert "tiempo agotado" in (detail_to["error_message"] or "").lower()
+        assert detail_to["node_runs"][0]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_workflow_error_branch_routes_failure_to_fallback_output(tmp_path: Path) -> None:
+    app = _make_app(tmp_path)
+
+    class _AlwaysFailGateway:
+        async def complete(
+            self,
+            *,
+            model_id: str,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]] | None = None,
+            timeout_seconds: float = 60.0,
+            extra_headers: dict[str, str] | None = None,
+        ) -> ModelResponse:
+            del model_id, messages, tools, timeout_seconds, extra_headers
+            raise RuntimeError("API remota caída 503")
+
+    with TestClient(app) as client:
+        pid, agent_id, _conv_id = _login_and_bootstrap(client)
+        graph = {
+            "nodes": [
+                {
+                    "id": "agent-1",
+                    "type": "agent",
+                    "position": {"x": 0, "y": 0},
+                    "data": {
+                        "label": "Paso principal",
+                        "agentId": agent_id,
+                        "prompt": "Consultá la API.",
+                        "fastMode": True,
+                        "maxRetries": 0,
+                    },
+                },
+                {
+                    "id": "out-ok",
+                    "type": "output",
+                    "position": {"x": 350, "y": -80},
+                    "data": {
+                        "label": "Camino feliz",
+                        "outputKind": "board_note",
+                        "title": "Todo bien",
+                    },
+                },
+                {
+                    "id": "out-err",
+                    "type": "output",
+                    "position": {"x": 350, "y": 120},
+                    "data": {
+                        "label": "Alerta de error",
+                        "outputKind": "board_note",
+                        "boardKind": "blocker",
+                        "title": "Fallo capturado",
+                        "template": "Motivo: {{input}}",
+                    },
+                },
+            ],
+            "edges": [
+                {"id": "e-ok", "source": "agent-1", "target": "out-ok"},
+                {
+                    "id": "e-err",
+                    "source": "agent-1",
+                    "sourceHandle": "error",
+                    "target": "out-err",
+                },
+            ],
+        }
+        wf = client.post(
+            f"/api/v1/projects/{pid}/workflows",
+            json={"name": "Flujo con rama error", "graph_json": graph},
+        ).json()
+        run = client.post(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/run",
+            json={"trigger_mode": "manual"},
+        ).json()
+        await _drain_worker(app, _AlwaysFailGateway())
+
+        detail = client.get(
+            f"/api/v1/projects/{pid}/workflows/{wf['id']}/runs/{run['id']}"
+        ).json()
+        assert detail["status"] == "completed"
+        by_node = {nr["node_id"]: nr for nr in detail["node_runs"]}
+        assert by_node["agent-1"]["status"] == "failed"
+        assert by_node["agent-1"]["metadata_json"]["handled_by_error_branch"] is True
+        assert by_node["out-ok"]["status"] == "skipped"
+        assert by_node["out-err"]["status"] == "completed"
+        assert "503" in (by_node["out-err"]["output_text"] or "")
+
+
+@pytest.mark.asyncio
+async def test_workflow_export_and_import_remaps_agents_and_validates_cycles(
+    tmp_path: Path,
+) -> None:
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        pid1, agent1_id, conv1_id = _login_and_bootstrap(client)
+
+        # Crear segundo proyecto con un agente de mismo slug ("tester") pero distinto ID
+        p2 = client.post("/api/v1/projects", json={"name": "Proyecto Destino"}).json()
+        pid2 = p2["id"]
+        agent2 = client.post(
+            f"/api/v1/projects/{pid2}/agents",
+            json={"slug": "tester", "name": "Worker Bot Destino"},
+        ).json()
+
+        wf_src = client.post(
+            f"/api/v1/projects/{pid1}/workflows",
+            json={
+                "name": "Flujo Portable",
+                "description": "Exportable entre proyectos",
+                "is_enabled": True,
+                "graph_json": {
+                    "nodes": [
+                        {
+                            "id": "agent-1",
+                            "type": "agent",
+                            "position": {"x": 0, "y": 0},
+                            "data": {"label": "Bot", "agentId": agent1_id, "prompt": "Hola"},
+                        },
+                        {
+                            "id": "out-1",
+                            "type": "output",
+                            "position": {"x": 300, "y": 0},
+                            "data": {
+                                "label": "Chat",
+                                "outputKind": "chat",
+                                "conversationId": conv1_id,
+                            },
+                        },
+                    ],
+                    "edges": [{"id": "e1", "source": "agent-1", "target": "out-1"}],
+                },
+            },
+        ).json()
+
+        exp_res = client.get(f"/api/v1/projects/{pid1}/workflows/{wf_src['id']}/export")
+        assert exp_res.status_code == 200
+        exported = exp_res.json()
+        assert exported["schema_version"] == 1
+        assert exported["workflow"]["graph_json"]["nodes"][0]["data"]["_agentSlug"] == "tester"
+
+        imp_res = client.post(f"/api/v1/projects/{pid2}/workflows/import", json=exported)
+        assert imp_res.status_code == 201
+        imported = imp_res.json()
+        assert imported["project_id"] == pid2
+        assert imported["is_enabled"] is False
+        imp_nodes = {n["id"]: n for n in imported["graph_json"]["nodes"]}
+        assert imp_nodes["agent-1"]["data"]["agentId"] == agent2["id"]
+        assert "_agentSlug" not in imp_nodes["agent-1"]["data"]
+        assert imp_nodes["out-1"]["data"]["conversationId"] == ""
+
+        # Rechazar JSON con ciclo al importar
+        bad_res = client.post(
+            f"/api/v1/projects/{pid2}/workflows/import",
+            json={
+                "name": "Cíclico",
+                "graph_json": {
+                    "nodes": [
+                        {"id": "a", "type": "condition", "data": {}},
+                        {"id": "b", "type": "condition", "data": {}},
+                    ],
+                    "edges": [
+                        {"id": "e1", "source": "a", "target": "b"},
+                        {"id": "e2", "source": "b", "target": "a"},
+                    ],
+                },
+            },
+        )
+        assert bad_res.status_code == 400

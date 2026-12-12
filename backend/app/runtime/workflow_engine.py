@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import re
+import time
 from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -581,7 +583,7 @@ def _cron_from_trigger_data(data: dict[str, Any]) -> tuple[str, int, str | None,
     if schedule_mode == "interval":
         mins = data.get("intervalMinutes")
         try:
-            interval_minutes = max(1, min(10080, int(mins)))
+            interval_minutes = max(1, min(10080, int(mins if mins is not None else 60)))
         except (TypeError, ValueError):
             interval_minutes = 60
         return "interval", interval_minutes, None, tz_name
@@ -803,6 +805,45 @@ def _topological_order(
     return order
 
 
+def validate_workflow_graph(graph_json: dict[str, Any] | None) -> None:
+    """Valida que el grafo tenga estructura válida (`nodes`/`edges`) y no contenga ciclos."""
+    if not isinstance(graph_json, dict):
+        raise ValueError("`graph_json` debe ser un objeto JSON válido.")
+    raw_nodes = graph_json.get("nodes", [])
+    raw_edges = graph_json.get("edges", [])
+    if not isinstance(raw_nodes, list) or not isinstance(raw_edges, list):
+        raise ValueError("`graph_json.nodes` y `graph_json.edges` deben ser listas.")
+    nodes_by_id, edges = _functional_nodes_and_edges(graph_json)
+    _topological_order(nodes_by_id, edges)
+
+
+def _parse_node_resilience(data: dict[str, Any]) -> tuple[int, float, float, bool]:
+    """Extrae `(max_retries, retry_delay_s, timeout_s, continue_on_error)` acotados."""
+    raw_retries = data.get("maxRetries")
+    try:
+        max_retries = int(raw_retries) if raw_retries not in (None, "") else 0
+    except (TypeError, ValueError):
+        max_retries = 0
+    max_retries = max(0, min(max_retries, 3))
+
+    raw_delay = data.get("retryDelaySeconds")
+    try:
+        retry_delay = float(raw_delay) if raw_delay not in (None, "") else 5.0
+    except (TypeError, ValueError):
+        retry_delay = 5.0
+    retry_delay = max(0.0, min(retry_delay, 60.0))
+
+    raw_timeout = data.get("timeoutSeconds")
+    try:
+        timeout_s = float(raw_timeout) if raw_timeout not in (None, "") else 300.0
+    except (TypeError, ValueError):
+        timeout_s = 300.0
+    timeout_s = max(0.05, min(timeout_s, 900.0))
+
+    continue_on_error = bool(data.get("continueOnError", False))
+    return max_retries, retry_delay, timeout_s, continue_on_error
+
+
 def _reachable_subgraph(
     start_node_id: str,
     edges: list[dict[str, Any]],
@@ -977,7 +1018,146 @@ def _edge_matches_branch(
     if src_type == "approval":
         expected = handle if handle in ("approved", "rejected") else "approved"
         return (branch or "approved") == expected
+    if src_type in ("agent", "output"):
+        if branch == "error":
+            return handle == "error"
+        return handle != "error"
     return True
+
+
+async def _execute_output_node_action(
+    session: AsyncSession,
+    *,
+    runtime: Any,
+    wf_run: WorkflowRun,
+    workflow_name: str,
+    nid: str,
+    out_kind: str,
+    title: str,
+    body: str,
+    data: dict[str, Any],
+    input_text: str,
+    node_outputs: dict[str, str],
+) -> dict[str, Any]:
+    """Ejecuta la acción concreta de un nodo Salida y devuelve su metadata."""
+    meta: dict[str, Any] = {"output_kind": out_kind, "title": title}
+
+    if out_kind == "notification":
+        sent_count = await notify_project_owner_push(
+            session,
+            project_id=wf_run.project_id,
+            title=title[:120],
+            body=(body or title)[:240],
+            data={
+                "type": "workflow_notification",
+                "project_id": wf_run.project_id,
+                "workflow_id": wf_run.workflow_id,
+                "workflow_run_id": wf_run.id,
+            },
+        )
+        meta["push_sent"] = sent_count
+        await _emit_workflow_event(
+            session,
+            runtime,
+            event_type="workflow_notification",
+            wf_run=wf_run,
+            extra={"title": title, "body": (body or title)[:500]},
+        )
+
+    elif out_kind == "chat":
+        conv_id = str(data.get("conversationId") or "").strip()
+        conv = await session.get(Conversation, conv_id) if conv_id else None
+        if conv is None or conv.project_id != wf_run.project_id:
+            conv = (
+                await session.execute(
+                    select(Conversation)
+                    .where(Conversation.project_id == wf_run.project_id)
+                    .order_by(Conversation.updated_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        if conv is None:
+            raise ValueError(
+                "No hay una sala de conversación disponible para la salida de Chat."
+            )
+        next_seq = (
+            int(
+                (
+                    await session.execute(
+                        select(func.coalesce(func.max(Message.sequence), 0)).where(
+                            Message.conversation_id == conv.id
+                        )
+                    )
+                ).scalar_one()
+            )
+            + 1
+        )
+        msg_content = (
+            f"**{title}**\n\n{body}".strip() if title and body else (body or title)
+        )
+        msg = Message(
+            id=generate_uuidv7(),
+            conversation_id=conv.id,
+            sequence=next_seq,
+            sender_type=MessageSenderType.SYSTEM.value,
+            sender_id=None,
+            message_type=MessageType.RESULT.value,
+            content=msg_content or "(sin contenido)",
+            metadata_json={
+                "workflow_id": wf_run.workflow_id,
+                "workflow_run_id": wf_run.id,
+                "workflow_node_id": nid,
+            },
+        )
+        session.add(msg)
+        conv.updated_at = utcnow()
+        await session.flush()
+        meta["conversation_id"] = conv.id
+        meta["message_id"] = msg.id
+        await _emit_workflow_event(
+            session,
+            runtime,
+            event_type="message_created",
+            wf_run=wf_run,
+            extra={"conversation_id": conv.id, "message_id": msg.id},
+        )
+
+    elif out_kind == "file":
+        raw_path = render_template(
+            str(data.get("filePath") or "reports/flujo-{{date}}.md").strip()
+            or "reports/flujo-{{date}}.md",
+            input_text=input_text,
+            node_outputs=node_outputs,
+        )
+        settings = getattr(runtime, "_settings", None)
+        sandbox_root = Path(settings.sandbox_root) if settings else Path("sandbox_workspace")
+        sandbox_root.mkdir(parents=True, exist_ok=True)
+        target_path, rel_posix = _resolve_safe_file_path(sandbox_root, raw_path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(body or title or "", encoding="utf-8")
+        meta["file_path"] = rel_posix
+
+    elif out_kind == "board_note":
+        raw_kind = str(data.get("boardKind") or BoardNoteKind.PROGRESS.value).strip()
+        valid_kinds = {k.value for k in BoardNoteKind}
+        note_kind = raw_kind if raw_kind in valid_kinds else BoardNoteKind.PROGRESS.value
+        note = BoardNote(
+            id=generate_uuidv7(),
+            project_id=wf_run.project_id,
+            kind=note_kind,
+            title=title[:200] or "Nota de flujo",
+            content=body or title or "(sin contenido)",
+            author_type="system",
+            author_id=None,
+        )
+        session.add(note)
+        await session.flush()
+        meta["board_note_id"] = note.id
+
+    else:
+        raise ValueError(f"Tipo de salida no soportado: '{out_kind}'")
+
+    return meta
 
 
 def _compose_upstream_input(
@@ -1139,9 +1319,17 @@ async def execute_workflow_run(
         data = node.get("data") or {}
         nr = await _get_or_create_node_run(session, wf_run=wf_run, node_id=nid, node_type=ntype)
 
-        # Si ya completó en un paso previo antes de una pausa por aprobación, conservar estado
-        if nr.status == WorkflowNodeRunStatus.COMPLETED.value:
-            if ntype == "agent" and data.get("agentId"):
+        # Si ya completó (o falló pero ya fue manejado por rama on_error/continueOnError) antes
+        # de una pausa por aprobación, conservar estado y propagar ramas activas.
+        if nr.status == WorkflowNodeRunStatus.COMPLETED.value or (
+            nr.status == WorkflowNodeRunStatus.FAILED.value
+            and node_branches.get(nid) in ("error", "ok")
+        ):
+            if (
+                nr.status == WorkflowNodeRunStatus.COMPLETED.value
+                and ntype == "agent"
+                and data.get("agentId")
+            ):
                 last_agent_id = str(data.get("agentId"))
             if nid in node_outputs or nr.output_text is not None:
                 node_outputs[nid] = node_outputs.get(nid, nr.output_text or "")
@@ -1174,6 +1362,10 @@ async def execute_workflow_run(
         )
         await session.commit()
 
+        node_t0 = time.monotonic()
+        attempts_used = 1
+        attempts_log: list[dict[str, Any]] = []
+
         try:
             if ntype == "trigger":
                 t_kind = str(data.get("triggerKind") or "manual")
@@ -1182,7 +1374,10 @@ async def execute_workflow_run(
                 else:
                     out_text = initial_input or str(data.get("payloadText") or "").strip()
                 nr.output_text = out_text
-                nr.metadata_json = {"trigger_kind": t_kind}
+                nr.metadata_json = {
+                    "trigger_kind": t_kind,
+                    "duration_ms": int((time.monotonic() - node_t0) * 1000),
+                }
                 nr.status = WorkflowNodeRunStatus.COMPLETED.value
                 nr.finished_at = utcnow()
 
@@ -1259,78 +1454,142 @@ async def execute_workflow_run(
                 if provider_override:
                     run_input["provider_connection_override"] = provider_override
 
-                agent_run: AgentRun | None = None
-                if nr.agent_run_id:
-                    agent_run = await session.get(AgentRun, nr.agent_run_id)
+                max_retries, retry_delay_s, timeout_s, _ = _parse_node_resilience(data)
+                completed_agent_run: AgentRun | None = None
+                last_err: Exception | None = None
 
-                if agent_run is None:
-                    agent_run = AgentRun(
-                        id=generate_uuidv7(),
-                        project_id=wf_run.project_id,
-                        agent_id=agent.id,
-                        conversation_id=None,
-                        status=RunStatus.QUEUED.value,
-                        trigger_type=RunTriggerType.WORKFLOW_NODE.value,
-                        input_json=run_input,
-                    )
-                    session.add(agent_run)
-                    await session.flush()
-                    nr.agent_run_id = agent_run.id
-                    await session.commit()
-                    await runtime.execute_run(session, agent_run.id)
-                    await session.refresh(agent_run)
-                elif agent_run.status == RunStatus.QUEUED.value:
-                    await runtime.execute_run(session, agent_run.id)
-                    await session.refresh(agent_run)
+                for attempt in range(1, max_retries + 2):
+                    attempts_used = attempt
+                    if attempt > 1:
+                        if retry_delay_s > 0:
+                            await asyncio.sleep(retry_delay_s)
+                        await session.refresh(wf_run)
+                        if wf_run.status == WorkflowRunStatus.CANCELLED.value:
+                            return wf_run
+                        nr.agent_run_id = None
 
-                if agent_run.status in (
-                    RunStatus.AWAITING_SUBRUN.value,
-                    RunStatus.AWAITING_APPROVAL.value,
-                    RunStatus.AWAITING_INPUT.value,
-                    RunStatus.QUEUED.value,
-                    RunStatus.RUNNING.value,
-                ):
-                    ctx["node_outputs"] = node_outputs
-                    ctx["node_branches"] = node_branches
-                    wf_run.context_json = ctx
-                    is_approval_wait = agent_run.status == RunStatus.AWAITING_APPROVAL.value
-                    nr.status = (
-                        WorkflowNodeRunStatus.AWAITING_APPROVAL.value
-                        if is_approval_wait
-                        else WorkflowNodeRunStatus.RUNNING.value
-                    )
-                    nr.metadata_json = {
-                        **(nr.metadata_json or {}),
-                        "paused_on_agent_run": True,
-                        "agent_run_status": agent_run.status,
-                    }
-                    wf_run.status = (
-                        WorkflowRunStatus.AWAITING_APPROVAL.value
-                        if is_approval_wait
-                        else WorkflowRunStatus.RUNNING.value
-                    )
-                    if wf is not None:
-                        wf.last_status = wf_run.status
-                    await _emit_workflow_event(
-                        session, runtime, event_type="workflow_updated", wf_run=wf_run
-                    )
-                    await session.commit()
-                    return wf_run
+                    agent_run: AgentRun | None = None
+                    if attempt == 1 and nr.agent_run_id:
+                        agent_run = await session.get(AgentRun, nr.agent_run_id)
 
-                if agent_run.status != RunStatus.COMPLETED.value:
-                    raise RuntimeError(
+                    if agent_run is None:
+                        agent_run = AgentRun(
+                            id=generate_uuidv7(),
+                            project_id=wf_run.project_id,
+                            agent_id=agent.id,
+                            conversation_id=None,
+                            status=RunStatus.QUEUED.value,
+                            trigger_type=RunTriggerType.WORKFLOW_NODE.value,
+                            input_json=run_input,
+                        )
+                        session.add(agent_run)
+                        await session.flush()
+                        nr.agent_run_id = agent_run.id
+                        await session.commit()
+
+                    if agent_run.status == RunStatus.QUEUED.value:
+                        try:
+                            await asyncio.wait_for(
+                                runtime.execute_run(session, agent_run.id),
+                                timeout=timeout_s,
+                            )
+                        except TimeoutError:
+                            await session.refresh(agent_run)
+                            agent_run.status = RunStatus.FAILED.value
+                            agent_run.error_message = f"Tiempo agotado tras {timeout_s:g}s"
+                            agent_run.finished_at = utcnow()
+                            await session.commit()
+                            last_err = TimeoutError(agent_run.error_message)
+                            attempts_log.append(
+                                {"attempt": attempt, "error": agent_run.error_message}
+                            )
+                            continue
+                        except Exception as run_exc:
+                            await session.refresh(agent_run)
+                            if agent_run.status in (
+                                RunStatus.QUEUED.value,
+                                RunStatus.RUNNING.value,
+                            ):
+                                agent_run.status = RunStatus.FAILED.value
+                                agent_run.error_message = str(run_exc)[:2000]
+                                agent_run.finished_at = utcnow()
+                                await session.commit()
+                            last_err = run_exc
+                            attempts_log.append(
+                                {"attempt": attempt, "error": str(run_exc)[:500]}
+                            )
+                            continue
+                        await session.refresh(agent_run)
+
+                    if agent_run.status in (
+                        RunStatus.AWAITING_SUBRUN.value,
+                        RunStatus.AWAITING_APPROVAL.value,
+                        RunStatus.AWAITING_INPUT.value,
+                        RunStatus.QUEUED.value,
+                        RunStatus.RUNNING.value,
+                    ):
+                        ctx["node_outputs"] = node_outputs
+                        ctx["node_branches"] = node_branches
+                        wf_run.context_json = ctx
+                        is_approval_wait = agent_run.status == RunStatus.AWAITING_APPROVAL.value
+                        nr.status = (
+                            WorkflowNodeRunStatus.AWAITING_APPROVAL.value
+                            if is_approval_wait
+                            else WorkflowNodeRunStatus.RUNNING.value
+                        )
+                        nr.metadata_json = {
+                            **(nr.metadata_json or {}),
+                            "paused_on_agent_run": True,
+                            "agent_run_status": agent_run.status,
+                            "attempts": attempts_used,
+                            "attempts_log": attempts_log,
+                        }
+                        wf_run.status = (
+                            WorkflowRunStatus.AWAITING_APPROVAL.value
+                            if is_approval_wait
+                            else WorkflowRunStatus.RUNNING.value
+                        )
+                        if wf is not None:
+                            wf.last_status = wf_run.status
+                        await _emit_workflow_event(
+                            session, runtime, event_type="workflow_updated", wf_run=wf_run
+                        )
+                        await session.commit()
+                        return wf_run
+
+                    if agent_run.status == RunStatus.COMPLETED.value:
+                        completed_agent_run = agent_run
+                        break
+
+                    await session.refresh(wf_run)
+                    if wf_run.status == WorkflowRunStatus.CANCELLED.value:
+                        return wf_run
+
+                    err_msg = (
                         agent_run.error_message
                         or f"La ejecución del agente finalizó con estado '{agent_run.status}'."
                     )
-                cp_text = (agent_run.checkpoint_json or {}).get("final_text")
-                out_text = str(cp_text if cp_text is not None else (agent_run.result_text or ""))
+                    last_err = RuntimeError(err_msg)
+                    attempts_log.append({"attempt": attempt, "error": err_msg[:500]})
+
+                if completed_agent_run is None:
+                    raise last_err or RuntimeError("La ejecución del agente falló.")
+
+                cp_text = (completed_agent_run.checkpoint_json or {}).get("final_text")
+                out_text = str(
+                    cp_text if cp_text is not None else (completed_agent_run.result_text or "")
+                )
                 nr.output_text = out_text
                 nr.metadata_json = {
                     "agent_id": agent.id,
                     "agent_slug": agent.slug,
-                    "model_id": agent_run.model_id,
-                    "input_tokens": agent_run.input_tokens,
-                    "output_tokens": agent_run.output_tokens,
+                    "model_id": completed_agent_run.model_id,
+                    "input_tokens": completed_agent_run.input_tokens,
+                    "output_tokens": completed_agent_run.output_tokens,
+                    "duration_ms": int((time.monotonic() - node_t0) * 1000),
+                    "attempts": attempts_used,
+                    "attempts_log": attempts_log,
+                    "resolved_prompt": instruction[:4000],
                     **({"instruction_file_path": linked_file_rel} if linked_file_rel else {}),
                 }
                 nr.status = WorkflowNodeRunStatus.COMPLETED.value
@@ -1344,7 +1603,12 @@ async def execute_workflow_run(
                 branch = "true" if matched else "false"
                 node_branches[nid] = branch
                 nr.output_text = input_text
-                nr.metadata_json = {"matched": matched, "branch": branch, "operator": op}
+                nr.metadata_json = {
+                    "matched": matched,
+                    "branch": branch,
+                    "operator": op,
+                    "duration_ms": int((time.monotonic() - node_t0) * 1000),
+                }
                 nr.status = WorkflowNodeRunStatus.COMPLETED.value
                 nr.finished_at = utcnow()
 
@@ -1465,6 +1729,7 @@ async def execute_workflow_run(
                     "approved": approved,
                     "branch": branch,
                     "note": decision_info.get("note") or "",
+                    "duration_ms": int((time.monotonic() - node_t0) * 1000),
                 }
                 nr.status = WorkflowNodeRunStatus.COMPLETED.value
                 nr.finished_at = utcnow()
@@ -1482,124 +1747,50 @@ async def execute_workflow_run(
                     if raw_tpl
                     else input_text
                 )
-                meta: dict[str, Any] = {"output_kind": out_kind, "title": title}
+                max_retries, retry_delay_s, timeout_s, _ = _parse_node_resilience(data)
+                meta: dict[str, Any] | None = None
+                last_out_err: Exception | None = None
 
-                if out_kind == "notification":
-                    sent_count = await notify_project_owner_push(
-                        session,
-                        project_id=wf_run.project_id,
-                        title=title[:120],
-                        body=(body or title)[:240],
-                        data={
-                            "type": "workflow_notification",
-                            "project_id": wf_run.project_id,
-                            "workflow_id": wf_run.workflow_id,
-                            "workflow_run_id": wf_run.id,
-                        },
-                    )
-                    meta["push_sent"] = sent_count
-                    await _emit_workflow_event(
-                        session,
-                        runtime,
-                        event_type="workflow_notification",
-                        wf_run=wf_run,
-                        extra={"title": title, "body": (body or title)[:500]},
-                    )
-
-                elif out_kind == "chat":
-                    conv_id = str(data.get("conversationId") or "").strip()
-                    conv = await session.get(Conversation, conv_id) if conv_id else None
-                    if conv is None or conv.project_id != wf_run.project_id:
-                        conv = (
-                            await session.execute(
-                                select(Conversation)
-                                .where(Conversation.project_id == wf_run.project_id)
-                                .order_by(Conversation.updated_at.desc())
-                                .limit(1)
-                            )
-                        ).scalar_one_or_none()
-                    if conv is None:
-                        raise ValueError(
-                            "No hay una sala de conversación disponible para la salida de Chat."
+                for attempt in range(1, max_retries + 2):
+                    attempts_used = attempt
+                    if attempt > 1:
+                        if retry_delay_s > 0:
+                            await asyncio.sleep(retry_delay_s)
+                        await session.refresh(wf_run)
+                        if wf_run.status == WorkflowRunStatus.CANCELLED.value:
+                            return wf_run
+                    try:
+                        meta = await asyncio.wait_for(
+                            _execute_output_node_action(
+                                session,
+                                runtime=runtime,
+                                wf_run=wf_run,
+                                workflow_name=workflow_name,
+                                nid=nid,
+                                out_kind=out_kind,
+                                title=title,
+                                body=body,
+                                data=data,
+                                input_text=input_text,
+                                node_outputs=node_outputs,
+                            ),
+                            timeout=timeout_s,
                         )
-                    next_seq = (
-                        int(
-                            (
-                                await session.execute(
-                                    select(func.coalesce(func.max(Message.sequence), 0)).where(
-                                        Message.conversation_id == conv.id
-                                    )
-                                )
-                            ).scalar_one()
-                        )
-                        + 1
-                    )
-                    msg_content = (
-                        f"**{title}**\n\n{body}".strip() if title and body else (body or title)
-                    )
-                    msg = Message(
-                        id=generate_uuidv7(),
-                        conversation_id=conv.id,
-                        sequence=next_seq,
-                        sender_type=MessageSenderType.SYSTEM.value,
-                        sender_id=None,
-                        message_type=MessageType.RESULT.value,
-                        content=msg_content or "(sin contenido)",
-                        metadata_json={
-                            "workflow_id": wf_run.workflow_id,
-                            "workflow_run_id": wf_run.id,
-                            "workflow_node_id": nid,
-                        },
-                    )
-                    session.add(msg)
-                    conv.updated_at = utcnow()
-                    await session.flush()
-                    meta["conversation_id"] = conv.id
-                    meta["message_id"] = msg.id
-                    await _emit_workflow_event(
-                        session,
-                        runtime,
-                        event_type="message_created",
-                        wf_run=wf_run,
-                        extra={"conversation_id": conv.id, "message_id": msg.id},
-                    )
+                        break
+                    except TimeoutError:
+                        err_msg = f"Tiempo agotado tras {timeout_s:g}s"
+                        last_out_err = TimeoutError(err_msg)
+                        attempts_log.append({"attempt": attempt, "error": err_msg})
+                    except Exception as out_exc:
+                        last_out_err = out_exc
+                        attempts_log.append({"attempt": attempt, "error": str(out_exc)[:500]})
 
-                elif out_kind == "file":
-                    raw_path = render_template(
-                        str(data.get("filePath") or "reports/flujo-{{date}}.md").strip()
-                        or "reports/flujo-{{date}}.md",
-                        input_text=input_text,
-                        node_outputs=node_outputs,
-                    )
-                    settings = getattr(runtime, "_settings", None)
-                    sandbox_root = (
-                        Path(settings.sandbox_root) if settings else Path("sandbox_workspace")
-                    )
-                    sandbox_root.mkdir(parents=True, exist_ok=True)
-                    target_path, rel_posix = _resolve_safe_file_path(sandbox_root, raw_path)
-                    target_path.parent.mkdir(parents=True, exist_ok=True)
-                    target_path.write_text(body or title or "", encoding="utf-8")
-                    meta["file_path"] = rel_posix
+                if meta is None:
+                    raise last_out_err or RuntimeError("Falló la ejecución del nodo Salida.")
 
-                elif out_kind == "board_note":
-                    raw_kind = str(data.get("boardKind") or BoardNoteKind.PROGRESS.value).strip()
-                    valid_kinds = {k.value for k in BoardNoteKind}
-                    note_kind = (
-                        raw_kind if raw_kind in valid_kinds else BoardNoteKind.PROGRESS.value
-                    )
-                    note = BoardNote(
-                        id=generate_uuidv7(),
-                        project_id=wf_run.project_id,
-                        kind=note_kind,
-                        title=title[:200] or "Nota de flujo",
-                        content=body or title or "(sin contenido)",
-                        author_type="system",
-                        author_id=None,
-                    )
-                    session.add(note)
-                    await session.flush()
-                    meta["board_note_id"] = note.id
-
+                meta["duration_ms"] = int((time.monotonic() - node_t0) * 1000)
+                meta["attempts"] = attempts_used
+                meta["attempts_log"] = attempts_log
                 nr.output_text = body or title
                 nr.metadata_json = meta
                 nr.status = WorkflowNodeRunStatus.COMPLETED.value
@@ -1607,6 +1798,9 @@ async def execute_workflow_run(
 
             else:
                 raise ValueError(f"Tipo de nodo no soportado: '{ntype}'")
+
+            if ntype in ("agent", "output"):
+                node_branches[nid] = "ok"
 
             node_outputs[nid] = nr.output_text or ""
             ctx["node_outputs"] = node_outputs
@@ -1634,6 +1828,72 @@ async def execute_workflow_run(
             nr.status = WorkflowNodeRunStatus.FAILED.value
             nr.error_message = str(exc)[:2000]
             nr.finished_at = utcnow()
+            nr.metadata_json = {
+                **(nr.metadata_json or {}),
+                "duration_ms": int((time.monotonic() - node_t0) * 1000),
+                "attempts": attempts_used,
+                "attempts_log": attempts_log,
+            }
+
+            error_edges = [
+                e
+                for e in edges
+                if str(e["source"]) == nid
+                and str(e.get("sourceHandle") or "").strip().lower() == "error"
+            ]
+            if enforce_edge_activation and ntype in ("agent", "output") and error_edges:
+                node_branches[nid] = "error"
+                node_outputs[nid] = str(exc)[:2000]
+                ctx["node_outputs"] = node_outputs
+                ctx["node_branches"] = node_branches
+                ctx["approval_decisions"] = approval_decisions
+                wf_run.context_json = ctx
+                for e in error_edges:
+                    active_nodes.add(str(e["target"]))
+                nr.metadata_json = {
+                    **(nr.metadata_json or {}),
+                    "handled_by_error_branch": True,
+                }
+                await session.commit()
+                await _emit_workflow_event(
+                    session,
+                    runtime,
+                    event_type="workflow_updated",
+                    wf_run=wf_run,
+                    extra={"node_id": nid, "node_status": nr.status},
+                )
+                await session.commit()
+                continue
+
+            if (
+                enforce_edge_activation
+                and ntype in ("agent", "output")
+                and bool(data.get("continueOnError", False))
+            ):
+                node_branches[nid] = "ok"
+                node_outputs[nid] = f"[ERROR] {str(exc)[:1900]}"
+                ctx["node_outputs"] = node_outputs
+                ctx["node_branches"] = node_branches
+                ctx["approval_decisions"] = approval_decisions
+                wf_run.context_json = ctx
+                for e in edges:
+                    if str(e["source"]) == nid and _edge_matches_branch(e, node, "ok"):
+                        active_nodes.add(str(e["target"]))
+                nr.metadata_json = {
+                    **(nr.metadata_json or {}),
+                    "continued_on_error": True,
+                }
+                await session.commit()
+                await _emit_workflow_event(
+                    session,
+                    runtime,
+                    event_type="workflow_updated",
+                    wf_run=wf_run,
+                    extra={"node_id": nid, "node_status": nr.status},
+                )
+                await session.commit()
+                continue
+
             await session.commit()
             return await _fail_workflow_run(session, runtime, wf_run, wf, str(exc))
 

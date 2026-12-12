@@ -19,10 +19,12 @@ import {
 import "@xyflow/react/dist/style.css";
 import {
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   Clock,
   Copy,
+  Download,
   GitBranch,
   Hand,
   History,
@@ -41,10 +43,11 @@ import {
   Square,
   StickyNote,
   Trash2,
+  Upload,
   X,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDialog } from "@/components/ThemedDialog";
 import {
   AgentProfile,
@@ -64,6 +67,7 @@ import { WORKFLOW_NODE_TYPES } from "./WorkflowCanvasNodes";
 import { WorkflowEdge } from "./WorkflowEdge";
 import { WorkflowTemplatesGallery } from "./WorkflowTemplatesGallery";
 import { WorkflowCanvasContext, WorkflowNodeKind } from "./types";
+import { formatDurationMs } from "@/lib/datetime";
 
 interface WorkflowsStudioProps {
   projectId: string;
@@ -248,6 +252,9 @@ function WorkflowsStudioInner({
 
   const [activeRun, setActiveRun] = useState<WorkflowRunItem | null>(null);
   const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
+  const [inspectedNodeId, setInspectedNodeId] = useState<string | null>(null);
+  const [copiedBlock, setCopiedBlock] = useState<string | null>(null);
+  const [showRawMeta, setShowRawMeta] = useState(false);
   const [modelsByProvider, setModelsByProvider] = useState<Record<string, ProviderModelItem[]>>(
     {}
   );
@@ -262,6 +269,7 @@ function WorkflowsStudioInner({
   const allMenuRef = useRef<HTMLDivElement | null>(null);
   const historyMenuRef = useRef<HTMLDivElement | null>(null);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   latestNodesRef.current = nodes;
   latestEdgesRef.current = edges;
@@ -398,6 +406,8 @@ function WorkflowsStudioInner({
     setNodes(toRfNodes(activeWorkflow.graph_json?.nodes));
     setEdges(toRfEdges(activeWorkflow.graph_json?.edges));
     setActiveRun(activeWorkflow.latest_run ?? null);
+    setInspectedNodeId(null);
+    setShowRawMeta(false);
     lastRunStatusRef.current = activeWorkflow.latest_run?.status ?? null;
     setSaveState("saved");
     setTimeout(() => {
@@ -719,6 +729,67 @@ function WorkflowsStudioInner({
     }
   };
 
+  async function handleExportWorkflow(wf: WorkflowItem) {
+    if (wf.id === activeWorkflow?.id && saveState !== "saved") {
+      await persistGraphNow(wf.id, latestNodesRef.current, latestEdgesRef.current);
+    }
+    try {
+      const payload = await apiFetch<Record<string, unknown>>(
+        `/api/v1/projects/${projectId}/workflows/${wf.id}/export`
+      );
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const safeName = wf.name
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      a.href = url;
+      a.download = `${safeName || "flujo"}.workflow.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`Flujo "${wf.name}" exportado a JSON.`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo exportar el flujo");
+    }
+  }
+
+  async function handleImportWorkflowFile(ev: ChangeEvent<HTMLInputElement>) {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    onError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const created = await apiFetch<WorkflowItem>(
+        `/api/v1/projects/${projectId}/workflows/import`,
+        {
+          method: "POST",
+          body: JSON.stringify(parsed),
+        }
+      );
+      setWorkflows((prev) => [created, ...prev]);
+      loadedWorkflowIdRef.current = null;
+      selectWorkflow(created.id);
+      showToast(`Flujo "${created.name}" importado.`);
+    } catch (err) {
+      onError(
+        err instanceof Error ? err.message : "El archivo JSON no tiene un formato de flujo válido"
+      );
+    }
+  }
+
+  const copyText = (key: string, text: string) => {
+    if (!navigator.clipboard) return;
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopiedBlock(key);
+      setTimeout(() => setCopiedBlock((prev) => (prev === key ? null : prev)), 1800);
+    });
+  };
+
   const onConnect: OnConnect = useCallback(
     (connection: Connection) => {
       if (!connection.source || !connection.target || connection.source === connection.target) {
@@ -848,6 +919,11 @@ function WorkflowsStudioInner({
     return map;
   }, [activeRun]);
 
+  const onInspectNode = useCallback((nodeId: string) => {
+    setShowRawMeta(false);
+    setInspectedNodeId((prev) => (prev === nodeId ? null : nodeId));
+  }, []);
+
   const contextValue = useMemo(
     () => ({
       agents,
@@ -860,6 +936,7 @@ function WorkflowsStudioInner({
       nodeRunsById,
       activeWorkflowRunId: activeRun?.id ?? null,
       runningNodeId,
+      inspectedNodeId,
       isExecutingRun: isRunActive,
       updateNodeData,
       deleteNode,
@@ -867,6 +944,7 @@ function WorkflowsStudioInner({
       runSingleNode: (nid: string) => void triggerExecution("single_node", nid),
       decideApprovalNode: (nid: string, approved: boolean) =>
         void decideApprovalNode(nid, approved),
+      onInspectNode,
       fetchProviderModels: (pid: string) => void fetchProviderModels(pid),
       refreshInstructionFiles: () => void refreshInstructionFiles(),
       getUpstreamNodes,
@@ -882,11 +960,13 @@ function WorkflowsStudioInner({
       nodeRunsById,
       activeRun?.id,
       runningNodeId,
+      inspectedNodeId,
       isRunActive,
       updateNodeData,
       deleteNode,
       triggerExecution,
       decideApprovalNode,
+      onInspectNode,
       fetchProviderModels,
       refreshInstructionFiles,
       getUpstreamNodes,
@@ -897,8 +977,24 @@ function WorkflowsStudioInner({
     .map((id) => workflows.find((w) => w.id === id))
     .filter((w): w is WorkflowItem => Boolean(w));
 
+  const inspectedNode = inspectedNodeId
+    ? nodes.find((n) => n.id === inspectedNodeId) ?? null
+    : null;
+  const inspectedNodeRun = inspectedNodeId ? nodeRunsById[inspectedNodeId] ?? null : null;
+  const isViewingHistoricalRun = Boolean(
+    activeRun && activeWorkflow?.latest_run && activeRun.id !== activeWorkflow.latest_run.id
+  );
+
   return (
     <WorkflowCanvasContext.Provider value={contextValue}>
+      <input
+        ref={importInputRef}
+        type="file"
+        accept="application/json,.json"
+        aria-label="Importar flujo desde archivo JSON"
+        onChange={(e) => void handleImportWorkflowFile(e)}
+        className="hidden"
+      />
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-canvas text-foreground">
         {/* Barra superior de flujos estilo OpenBot */}
         <div className="h-11 shrink-0 border-b border-border-subtle bg-surface/90 px-3 flex items-center justify-between gap-2 z-20">
@@ -931,6 +1027,17 @@ function WorkflowsStudioInner({
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Nuevo flujo desde plantilla...</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAllMenu(false);
+                      importInputRef.current?.click();
+                    }}
+                    className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-secondary hover:text-foreground hover:bg-surface transition-colors cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Importar flujo (.json)...</span>
                   </button>
                   <div className="border-t border-border-subtle my-1" />
                   {workflows.length === 0 ? (
@@ -965,6 +1072,17 @@ function WorkflowsStudioInner({
                             className="rounded p-1 text-muted hover:text-foreground opacity-0 group-hover:opacity-100 cursor-pointer"
                           >
                             <Pencil className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Exportar JSON"
+                            onClick={() => {
+                              setShowAllMenu(false);
+                              void handleExportWorkflow(wf);
+                            }}
+                            className="rounded p-1 text-muted hover:text-foreground opacity-0 group-hover:opacity-100 cursor-pointer"
+                          >
+                            <Download className="h-3 w-3" aria-hidden="true" />
                           </button>
                           <button
                             type="button"
@@ -1081,6 +1199,17 @@ function WorkflowsStudioInner({
                 )}
               </button>
 
+              <button
+                type="button"
+                onClick={() => void handleExportWorkflow(activeWorkflow)}
+                title="Exportar flujo como JSON"
+                aria-label="Exportar flujo como JSON"
+                className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-elevated px-2.5 py-1 text-xs text-secondary hover:text-foreground hover:border-border-strong cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden xl:inline">Exportar</span>
+              </button>
+
               <div ref={historyMenuRef} className="relative">
                 <button
                   type="button"
@@ -1097,13 +1226,28 @@ function WorkflowsStudioInner({
                       <span className="text-xs font-semibold text-foreground">
                         Últimas ejecuciones
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowHistory(false)}
-                        className="rounded p-1 text-muted hover:text-foreground cursor-pointer"
-                      >
-                        <X className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        {isViewingHistoricalRun && activeWorkflow.latest_run && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveRun(activeWorkflow.latest_run);
+                              setInspectedNodeId(null);
+                              setShowHistory(false);
+                            }}
+                            className="rounded px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-surface cursor-pointer"
+                          >
+                            Ir al último
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowHistory(false)}
+                          className="rounded p-1 text-muted hover:text-foreground cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                     {runsHistory.length === 0 ? (
                       <p className="text-xs text-muted py-2">Sin ejecuciones registradas.</p>
@@ -1114,15 +1258,28 @@ function WorkflowsStudioInner({
                             label: r.status,
                             dot: "bg-zinc-400",
                           };
+                          const isSelectedRun = activeRun?.id === r.id;
+                          const runDur =
+                            r.finished_at && r.started_at
+                              ? formatDurationMs(
+                                  new Date(r.finished_at).getTime() -
+                                    new Date(r.started_at).getTime()
+                                )
+                              : "";
                           return (
                             <button
                               key={r.id}
                               type="button"
                               onClick={() => {
                                 setActiveRun(r);
+                                setInspectedNodeId(null);
                                 setShowHistory(false);
                               }}
-                              className="w-full flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface/80 px-2.5 py-2 text-left text-xs hover:border-border-strong cursor-pointer"
+                              className={`w-full flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-xs cursor-pointer ${
+                                isSelectedRun
+                                  ? "border-accent bg-accent/10"
+                                  : "border-border-subtle bg-surface/80 hover:border-border-strong"
+                              }`}
                             >
                               <div className="flex items-center gap-2 min-w-0">
                                 <span className={`h-2 w-2 rounded-full shrink-0 ${meta.dot}`} />
@@ -1135,9 +1292,10 @@ function WorkflowsStudioInner({
                                   </div>
                                 </div>
                               </div>
-                              <span className="font-mono text-[10px] text-muted shrink-0">
-                                {r.node_runs.length} pasos
-                              </span>
+                              <div className="text-right font-mono text-[10px] text-muted shrink-0">
+                                <div>{r.node_runs.length} pasos</div>
+                                {runDur && <div>{runDur}</div>}
+                              </div>
                             </button>
                           );
                         })}
@@ -1247,6 +1405,18 @@ function WorkflowsStudioInner({
                     <span className="font-medium text-foreground">
                       {(RUN_STATUS_META[activeRun.status] || { label: activeRun.status }).label}
                     </span>
+                    {isViewingHistoricalRun && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveRun(activeWorkflow.latest_run ?? null);
+                          setInspectedNodeId(null);
+                        }}
+                        className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/25 cursor-pointer"
+                      >
+                        Histórico · Volver al último
+                      </button>
+                    )}
                     {activeRun.error_message && (
                       <span className="max-w-xs truncate text-red-400">
                         · {activeRun.error_message}
@@ -1260,6 +1430,224 @@ function WorkflowsStudioInner({
                   </div>
                 )}
               </div>
+            )}
+
+            {/* Drawer lateral de inspección de nodo */}
+            {inspectedNodeId && inspectedNodeRun && (
+              <aside
+                aria-label="Inspector de ejecución del nodo"
+                className="absolute top-3 right-3 bottom-20 z-30 w-80 sm:w-96 flex flex-col rounded-2xl border border-border-strong bg-surface/95 shadow-2xl backdrop-blur-sm overflow-hidden"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-foreground truncate">
+                      {String(
+                        (inspectedNode?.data as Record<string, unknown> | undefined)?.label ||
+                          inspectedNodeRun.node_id
+                      )}
+                    </div>
+                    <div className="font-mono text-[10px] text-muted truncate">
+                      {inspectedNodeRun.node_type} · {inspectedNodeRun.node_id}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Cerrar inspector"
+                    onClick={() => setInspectedNodeId(null)}
+                    className="rounded-lg p-1 text-muted hover:text-foreground hover:bg-elevated cursor-pointer"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-3.5 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full border border-border-subtle bg-elevated px-2 py-0.5 text-[10.5px] font-medium text-foreground">
+                      {inspectedNodeRun.status}
+                    </span>
+                    {typeof inspectedNodeRun.metadata_json?.duration_ms === "number" && (
+                      <span className="rounded-full border border-border-subtle bg-elevated px-2 py-0.5 font-mono text-[10.5px] text-secondary">
+                        {formatDurationMs(inspectedNodeRun.metadata_json.duration_ms)}
+                      </span>
+                    )}
+                    {typeof inspectedNodeRun.metadata_json?.attempts === "number" &&
+                      inspectedNodeRun.metadata_json.attempts > 1 && (
+                        <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10.5px] text-amber-300">
+                          {inspectedNodeRun.metadata_json.attempts} intentos
+                        </span>
+                      )}
+                    {typeof inspectedNodeRun.metadata_json?.model_id === "string" &&
+                      inspectedNodeRun.metadata_json.model_id && (
+                        <span className="rounded-full border border-border-subtle bg-elevated px-2 py-0.5 font-mono text-[10px] text-muted truncate max-w-full">
+                          {inspectedNodeRun.metadata_json.model_id}
+                        </span>
+                      )}
+                  </div>
+
+                  {(typeof inspectedNodeRun.metadata_json?.input_tokens === "number" ||
+                    typeof inspectedNodeRun.metadata_json?.output_tokens === "number") && (
+                    <div className="grid grid-cols-2 gap-2 rounded-xl border border-border-subtle bg-elevated/60 px-2.5 py-2 font-mono text-[10.5px] text-secondary">
+                      <div>
+                        In:{" "}
+                        {Number(inspectedNodeRun.metadata_json?.input_tokens || 0).toLocaleString()}
+                      </div>
+                      <div>
+                        Out:{" "}
+                        {Number(
+                          inspectedNodeRun.metadata_json?.output_tokens || 0
+                        ).toLocaleString()}
+                      </div>
+                    </div>
+                  )}
+
+                  {inspectedNodeRun.error_message && (
+                    <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-2.5 space-y-1">
+                      <div className="flex items-center justify-between text-[10.5px] font-semibold text-red-400">
+                        <span>Error</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText("err", inspectedNodeRun.error_message || "")
+                          }
+                          className="inline-flex items-center gap-1 text-[10px] hover:underline cursor-pointer"
+                        >
+                          {copiedBlock === "err" ? (
+                            <Check className="h-3 w-3" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>{copiedBlock === "err" ? "Copiado" : "Copiar"}</span>
+                        </button>
+                      </div>
+                      <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-red-200 max-h-36 overflow-y-auto scrollbar-thin">
+                        {inspectedNodeRun.error_message}
+                      </pre>
+                    </div>
+                  )}
+
+                  {Array.isArray(inspectedNodeRun.metadata_json?.attempts_log) &&
+                    inspectedNodeRun.metadata_json.attempts_log.length > 0 && (
+                      <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-2.5 space-y-1">
+                        <div className="text-[10.5px] font-semibold text-amber-300">
+                          Reintentos previos
+                        </div>
+                        <div className="space-y-1 text-[11px] text-secondary">
+                          {(
+                            inspectedNodeRun.metadata_json.attempts_log as Array<{
+                              attempt?: number;
+                              error?: string;
+                            }>
+                          ).map((item, idx) => (
+                            <div key={idx} className="font-mono text-[10.5px]">
+                              #{item.attempt}: {item.error}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                  {inspectedNodeRun.input_text !== null &&
+                    inspectedNodeRun.input_text !== "" && (
+                      <div className="rounded-xl border border-border-subtle bg-elevated/50 p-2.5 space-y-1">
+                        <div className="flex items-center justify-between text-[10.5px] font-semibold text-secondary">
+                          <span>Entrada</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyText("input", inspectedNodeRun.input_text || "")
+                            }
+                            className="inline-flex items-center gap-1 text-[10px] text-muted hover:text-foreground cursor-pointer"
+                          >
+                            {copiedBlock === "input" ? (
+                              <Check className="h-3 w-3" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            <span>{copiedBlock === "input" ? "Copiado" : "Copiar"}</span>
+                          </button>
+                        </div>
+                        <pre className="whitespace-pre-wrap break-words text-[11px] text-foreground max-h-40 overflow-y-auto scrollbar-thin">
+                          {inspectedNodeRun.input_text}
+                        </pre>
+                      </div>
+                    )}
+
+                  {typeof inspectedNodeRun.metadata_json?.resolved_prompt === "string" &&
+                    inspectedNodeRun.metadata_json.resolved_prompt && (
+                      <div className="rounded-xl border border-border-subtle bg-elevated/50 p-2.5 space-y-1">
+                        <div className="flex items-center justify-between text-[10.5px] font-semibold text-secondary">
+                          <span>Prompt resuelto</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyText(
+                                "prompt",
+                                String(inspectedNodeRun.metadata_json.resolved_prompt || "")
+                              )
+                            }
+                            className="inline-flex items-center gap-1 text-[10px] text-muted hover:text-foreground cursor-pointer"
+                          >
+                            {copiedBlock === "prompt" ? (
+                              <Check className="h-3 w-3" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            <span>{copiedBlock === "prompt" ? "Copiado" : "Copiar"}</span>
+                          </button>
+                        </div>
+                        <pre className="whitespace-pre-wrap break-words text-[11px] text-foreground max-h-40 overflow-y-auto scrollbar-thin">
+                          {inspectedNodeRun.metadata_json.resolved_prompt}
+                        </pre>
+                      </div>
+                    )}
+
+                  {inspectedNodeRun.output_text !== null &&
+                    inspectedNodeRun.output_text !== "" && (
+                      <div className="rounded-xl border border-border-subtle bg-elevated/50 p-2.5 space-y-1">
+                        <div className="flex items-center justify-between text-[10.5px] font-semibold text-secondary">
+                          <span>Salida</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyText("output", inspectedNodeRun.output_text || "")
+                            }
+                            className="inline-flex items-center gap-1 text-[10px] text-muted hover:text-foreground cursor-pointer"
+                          >
+                            {copiedBlock === "output" ? (
+                              <Check className="h-3 w-3" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            <span>{copiedBlock === "output" ? "Copiado" : "Copiar"}</span>
+                          </button>
+                        </div>
+                        <pre className="whitespace-pre-wrap break-words text-[11px] text-foreground max-h-56 overflow-y-auto scrollbar-thin">
+                          {inspectedNodeRun.output_text}
+                        </pre>
+                      </div>
+                    )}
+
+                  <div className="rounded-xl border border-border-subtle bg-elevated/30 p-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowRawMeta((v) => !v)}
+                      className="w-full flex items-center justify-between text-[10.5px] font-semibold text-muted hover:text-foreground cursor-pointer"
+                    >
+                      <span>Metadata JSON</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${
+                          showRawMeta ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+                    {showRawMeta && (
+                      <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-[10px] text-secondary max-h-48 overflow-y-auto scrollbar-thin">
+                        {JSON.stringify(inspectedNodeRun.metadata_json || {}, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                </div>
+              </aside>
             )}
 
             {/* Controles abajo a la izquierda */}

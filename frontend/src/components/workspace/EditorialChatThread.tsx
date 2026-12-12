@@ -5,6 +5,12 @@ import { RefObject, useState } from "react";
 import { BotAvatar } from "@/components/BotAvatar";
 import { ChatMarkdown } from "@/components/ChatMarkdown";
 import {
+  formatDayDivider,
+  formatMessageFullTimestamp,
+  formatMessageTime,
+  getLocalDayKey,
+} from "@/lib/datetime";
+import {
   ActivityRunSummary,
   AgentProfile,
   ApprovalItem,
@@ -108,15 +114,48 @@ export function EditorialChatThread({
           </div>
         )}
 
-        {visibleMessagesWithSteps.map(({ message: m, steps }) => {
+        {visibleMessagesWithSteps.map(({ message: m, steps }, idx) => {
+          const currentDayKey = getLocalDayKey(m.created_at);
+          const prevDayKey =
+            idx > 0 ? getLocalDayKey(visibleMessagesWithSteps[idx - 1].message.created_at) : "";
+          const dayLabel =
+            currentDayKey && currentDayKey !== prevDayKey ? formatDayDivider(m.created_at) : "";
+          const timeLabel = formatMessageTime(m.created_at);
+          const fullTimeTitle = formatMessageFullTimestamp(m.created_at);
+
+          const dayDivider = dayLabel ? (
+            <div
+              role="separator"
+              aria-label={`Mensajes del ${dayLabel}`}
+              className="flex items-center gap-3 py-1"
+            >
+              <div className="h-px flex-1 bg-border-subtle/70" />
+              <span className="rounded-full border border-border-subtle bg-surface/80 px-2.5 py-0.5 text-[10px] font-medium text-muted">
+                {dayLabel}
+              </span>
+              <div className="h-px flex-1 bg-border-subtle/70" />
+            </div>
+          ) : null;
+
           if (m.sender_type === "system") {
             return (
-              <div
-                key={m.id}
-                role="status"
-                className="mx-auto max-w-xl rounded-xl border border-border-subtle bg-surface/80 px-3.5 py-2 text-center text-xs text-secondary"
-              >
-                {m.content}
+              <div key={m.id} className="space-y-4">
+                {dayDivider}
+                <div
+                  role="status"
+                  className="mx-auto max-w-xl rounded-xl border border-border-subtle bg-surface/80 px-3.5 py-2 text-center text-xs text-secondary space-y-1"
+                >
+                  <div>{m.content}</div>
+                  {timeLabel && (
+                    <time
+                      dateTime={m.created_at}
+                      title={fullTimeTitle}
+                      className="block font-mono text-[10px] text-muted"
+                    >
+                      {timeLabel}
+                    </time>
+                  )}
+                </div>
               </div>
             );
           }
@@ -135,18 +174,30 @@ export function EditorialChatThread({
 
           if (m.sender_type === "user") {
             return (
-              <div key={m.id} className="flex flex-col items-end">
-                <div className="max-w-[85%] sm:max-w-[76%] rounded-2xl bg-user-bubble border border-border-subtle/70 px-4 py-2.5 text-sm text-foreground space-y-1.5">
-                  {quotedMsg && (
-                    <div className="border-l-2 border-border-strong pl-2.5 text-xs text-muted">
-                      <span className="font-mono font-medium text-secondary">
-                        {quotedAuthor}
-                        {quotedMsg.sequence ? ` #${quotedMsg.sequence}` : ""}:
-                      </span>{" "}
-                      <span className="line-clamp-1">{quotedMsg.content}</span>
-                    </div>
+              <div key={m.id} className="space-y-4">
+                {dayDivider}
+                <div className="flex flex-col items-end">
+                  <div className="max-w-[85%] sm:max-w-[76%] rounded-2xl bg-user-bubble border border-border-subtle/70 px-4 py-2.5 text-sm text-foreground space-y-1.5">
+                    {quotedMsg && (
+                      <div className="border-l-2 border-border-strong pl-2.5 text-xs text-muted">
+                        <span className="font-mono font-medium text-secondary">
+                          {quotedAuthor}
+                          {quotedMsg.sequence ? ` #${quotedMsg.sequence}` : ""}:
+                        </span>{" "}
+                        <span className="line-clamp-1">{quotedMsg.content}</span>
+                      </div>
+                    )}
+                    <ChatMarkdown content={m.content} agentSlugs={agentSlugs} />
+                  </div>
+                  {timeLabel && (
+                    <time
+                      dateTime={m.created_at}
+                      title={fullTimeTitle}
+                      className="mt-1 px-1 font-mono text-[10px] text-muted"
+                    >
+                      {timeLabel}
+                    </time>
                   )}
-                  <ChatMarkdown content={m.content} agentSlugs={agentSlugs} />
                 </div>
               </div>
             );
@@ -154,85 +205,115 @@ export function EditorialChatThread({
 
           if (m.message_type === "progress_ack" && senderAgent) {
             return (
-              <div
-                key={m.id}
-                className="flex items-start gap-2.5 pl-1 text-xs text-muted italic"
-              >
-                <BotAvatar
-                  slug={senderAgent.slug}
-                  name={senderAgent.name}
-                  color={senderAgent.avatar_color}
-                  shape={senderAgent.avatar_shape}
-                  size="xs"
-                  className="mt-0.5"
-                />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <span className="font-mono text-[11px] not-italic text-secondary">
-                    @{senderAgent.slug}
-                  </span>{" "}
-                  <span>{m.content}</span>
+              <div key={m.id} className="space-y-4">
+                {dayDivider}
+                <div className="flex items-start gap-2.5 pl-1 text-xs text-muted italic">
+                  <BotAvatar
+                    slug={senderAgent.slug}
+                    name={senderAgent.name}
+                    color={senderAgent.avatar_color}
+                    shape={senderAgent.avatar_shape}
+                    size="xs"
+                    className="mt-0.5"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <span className="font-mono text-[11px] not-italic text-secondary">
+                      @{senderAgent.slug}
+                    </span>{" "}
+                    <span>{m.content}</span>
+                    {timeLabel && (
+                      <time
+                        dateTime={m.created_at}
+                        title={fullTimeTitle}
+                        className="ml-2 font-mono text-[10px] not-italic text-muted"
+                      >
+                        {timeLabel}
+                      </time>
+                    )}
+                  </div>
                 </div>
               </div>
             );
           }
 
           return (
-            <article key={m.id} className="group space-y-2">
-              {senderAgent && (
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <BotAvatar
-                      slug={senderAgent.slug}
-                      name={senderAgent.name}
-                      color={senderAgent.avatar_color}
-                      shape={senderAgent.avatar_shape}
-                      status={m.isStreaming ? "working" : undefined}
-                      size="sm"
-                    />
-                    <span className="text-[13px] font-semibold text-foreground truncate">
-                      {senderAgent.name}
-                    </span>
-                    <span className="font-mono text-[11px] text-muted truncate">
-                      @{senderAgent.slug}
-                    </span>
-                    {m.sequence ? (
-                      <span className="font-mono text-[10px] text-muted">#{m.sequence}</span>
-                    ) : null}
-                    {m.isStreaming && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[10px] font-medium text-secondary animate-pulse">
-                        escribiendo...
+            <div key={m.id} className="space-y-4">
+              {dayDivider}
+              <article className="group space-y-2">
+                {senderAgent ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <BotAvatar
+                        slug={senderAgent.slug}
+                        name={senderAgent.name}
+                        color={senderAgent.avatar_color}
+                        shape={senderAgent.avatar_shape}
+                        status={m.isStreaming ? "working" : undefined}
+                        size="sm"
+                      />
+                      <span className="text-[13px] font-semibold text-foreground truncate">
+                        {senderAgent.name}
                       </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                    <button
-                      type="button"
-                      aria-expanded={!isCollapsed}
-                      aria-label={isCollapsed ? "Expandir mensaje" : "Minimizar mensaje"}
-                      title={isCollapsed ? "Expandir mensaje" : "Minimizar mensaje"}
-                      onClick={() => onToggleCollapse(m.id)}
-                      className="inline-flex items-center justify-center rounded-lg p-1 text-muted hover:text-foreground hover:bg-surface transition-colors cursor-pointer"
-                    >
-                      {isCollapsed ? (
-                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="font-mono text-[11px] text-muted truncate">
+                        @{senderAgent.slug}
+                      </span>
+                      {m.sequence ? (
+                        <span className="font-mono text-[10px] text-muted">#{m.sequence}</span>
+                      ) : null}
+                      {timeLabel && (
+                        <time
+                          dateTime={m.created_at}
+                          title={fullTimeTitle}
+                          className="font-mono text-[10px] text-muted shrink-0"
+                        >
+                          {timeLabel}
+                        </time>
                       )}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Responder a @${senderAgent.slug}`}
-                      title={`Responder a @${senderAgent.slug}`}
-                      onClick={() => onReplyToMessage(m)}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-muted hover:text-foreground hover:bg-surface transition-colors cursor-pointer"
-                    >
-                      <Reply className="h-3 w-3" aria-hidden="true" />
-                      <span>Responder</span>
-                    </button>
+                      {m.isStreaming && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[10px] font-medium text-secondary animate-pulse">
+                          escribiendo...
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                      <button
+                        type="button"
+                        aria-expanded={!isCollapsed}
+                        aria-label={isCollapsed ? "Expandir mensaje" : "Minimizar mensaje"}
+                        title={isCollapsed ? "Expandir mensaje" : "Minimizar mensaje"}
+                        onClick={() => onToggleCollapse(m.id)}
+                        className="inline-flex items-center justify-center rounded-lg p-1 text-muted hover:text-foreground hover:bg-surface transition-colors cursor-pointer"
+                      >
+                        {isCollapsed ? (
+                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Responder a @${senderAgent.slug}`}
+                        title={`Responder a @${senderAgent.slug}`}
+                        onClick={() => onReplyToMessage(m)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-muted hover:text-foreground hover:bg-surface transition-colors cursor-pointer"
+                      >
+                        <Reply className="h-3 w-3" aria-hidden="true" />
+                        <span>Responder</span>
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
+                ) : timeLabel ? (
+                  <div className="flex items-center justify-between gap-2 pl-8">
+                    <time
+                      dateTime={m.created_at}
+                      title={fullTimeTitle}
+                      className="font-mono text-[10px] text-muted"
+                    >
+                      {timeLabel}
+                    </time>
+                  </div>
+                ) : null}
 
               <div className="pl-8 space-y-2">
                 {(() => {
@@ -338,6 +419,7 @@ export function EditorialChatThread({
                 )}
               </div>
             </article>
+            </div>
           );
         })}
 
