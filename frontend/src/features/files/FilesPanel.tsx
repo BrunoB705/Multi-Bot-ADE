@@ -177,9 +177,27 @@ function attachIframeScrollGuard(iframe: HTMLIFrameElement): void {
     (e) => {
       const target = e.target as Element | null;
       const anchor = target?.closest("a[href^='#']") as HTMLAnchorElement | null;
-      if (!anchor) return;
-      const href = (anchor.getAttribute("href") || "").trim();
-      if (isCloseHash(href) && hasSavedScroll) {
+      if (anchor) {
+        const href = (anchor.getAttribute("href") || "").trim();
+        if (isCloseHash(href) && hasSavedScroll) {
+          e.preventDefault();
+          win.location.hash = "#_";
+          restoreScroll();
+        }
+        return;
+      }
+
+      const activeTarget = doc.querySelector(":target");
+      if (!activeTarget) return;
+      const style = win.getComputedStyle(activeTarget);
+      const isFixedImageLightbox =
+        style.position === "fixed" &&
+        (activeTarget.tagName === "IMG" || activeTarget.querySelector("img") !== null);
+      if (!isFixedImageLightbox) return;
+
+      const clickedImg = target?.closest("img");
+      const clickedExternalLink = target?.closest("a[href]");
+      if (!clickedImg && !clickedExternalLink) {
         e.preventDefault();
         win.location.hash = "#_";
         restoreScroll();
