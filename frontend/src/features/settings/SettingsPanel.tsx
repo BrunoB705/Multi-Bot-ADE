@@ -127,7 +127,13 @@ export function SettingsPanel({
   const [worktreeRefreshTick, setWorktreeRefreshTick] = useState(0);
 
   const [mcpName, setMcpName] = useState("");
+  const [mcpTransport, setMcpTransport] = useState<"streamable_http" | "stdio">("streamable_http");
   const [mcpUrl, setMcpUrl] = useState("");
+  const [mcpCommand, setMcpCommand] = useState("npx");
+  const [mcpArgs, setMcpArgs] = useState("");
+  const [mcpEnvText, setMcpEnvText] = useState("");
+  const [mcpSecretEnvKey, setMcpSecretEnvKey] = useState("");
+  const [mcpSecretCredId, setMcpSecretCredId] = useState("");
   const [mcpCredId, setMcpCredId] = useState("");
 
   const [permAgentId, setPermAgentId] = useState("");
@@ -458,20 +464,68 @@ export function SettingsPanel({
 
   async function handleCreateMcp(e: FormEvent) {
     e.preventDefault();
-    if (!mcpName.trim() || !mcpUrl.trim()) return;
+    if (!mcpName.trim()) return;
+    if (mcpTransport === "streamable_http" && !mcpUrl.trim()) return;
+    if (mcpTransport === "stdio" && !mcpCommand.trim()) return;
     onError(null);
+
+    const parsedArgs: string[] = [];
+    if (mcpTransport === "stdio" && mcpArgs.trim()) {
+      const matches = mcpArgs.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+      for (const tok of matches) {
+        const unquoted =
+          (tok.startsWith('"') && tok.endsWith('"')) ||
+          (tok.startsWith("'") && tok.endsWith("'"))
+            ? tok.slice(1, -1)
+            : tok;
+        if (unquoted) parsedArgs.push(unquoted);
+      }
+    }
+
+    const parsedEnv: Record<string, string> = {};
+    if (mcpTransport === "stdio" && mcpEnvText.trim()) {
+      for (const line of mcpEnvText.split(/\r?\n/)) {
+        const idx = line.indexOf("=");
+        if (idx > 0) {
+          const k = line.slice(0, idx).trim();
+          const v = line.slice(idx + 1).trim();
+          if (k) parsedEnv[k] = v;
+        }
+      }
+    }
+
+    const envSecretRefs: Record<string, string> = {};
+    if (mcpTransport === "stdio" && mcpSecretEnvKey.trim() && mcpSecretCredId) {
+      envSecretRefs[mcpSecretEnvKey.trim()] = mcpSecretCredId;
+    }
+
     try {
       await apiFetch(`/api/v1/projects/${projectId}/mcp-servers`, {
         method: "POST",
-        body: JSON.stringify({
-          name: mcpName.trim().toLowerCase(),
-          transport: "streamable_http",
-          url: mcpUrl.trim(),
-          credential_id: mcpCredId || null,
-        }),
+        body: JSON.stringify(
+          mcpTransport === "stdio"
+            ? {
+                name: mcpName.trim().toLowerCase(),
+                transport: "stdio",
+                command: mcpCommand.trim(),
+                args_json: parsedArgs,
+                env_json: parsedEnv,
+                env_secret_refs_json: envSecretRefs,
+              }
+            : {
+                name: mcpName.trim().toLowerCase(),
+                transport: "streamable_http",
+                url: mcpUrl.trim(),
+                credential_id: mcpCredId || null,
+              }
+        ),
       });
       setMcpName("");
       setMcpUrl("");
+      setMcpArgs("");
+      setMcpEnvText("");
+      setMcpSecretEnvKey("");
+      setMcpSecretCredId("");
       await loadSettings();
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo registrar el servidor MCP");
@@ -1152,33 +1206,99 @@ export function SettingsPanel({
           Se comparten automáticamente entre todos tus proyectos.
         </p>
         <form onSubmit={handleCreateMcp} className="space-y-2">
-          <input
-            aria-label="Slug del servidor MCP"
-            value={mcpName}
-            onChange={(e) => setMcpName(e.target.value)}
-            placeholder="Slug servidor (ej: docs)"
-            className={inputClass}
-          />
-          <input
-            aria-label="URL del servidor MCP"
-            value={mcpUrl}
-            onChange={(e) => setMcpUrl(e.target.value)}
-            placeholder="URL Streamable HTTP (https://...)"
-            className={inputClass}
-          />
-          <select
-            aria-label="Token Bearer para servidor MCP"
-            value={mcpCredId}
-            onChange={(e) => setMcpCredId(e.target.value)}
-            className={selectClass}
-          >
-            <option value="">Sin token Bearer</option>
-            {secrets.map((s) => (
-              <option key={s.id} value={s.id}>
-                Token: {s.name}
-              </option>
-            ))}
-          </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input
+              aria-label="Slug del servidor MCP"
+              value={mcpName}
+              onChange={(e) => setMcpName(e.target.value)}
+              placeholder="Slug servidor (ej: filesystem)"
+              className={inputClass}
+            />
+            <select
+              aria-label="Transporte del servidor MCP"
+              value={mcpTransport}
+              onChange={(e) => setMcpTransport(e.target.value as "streamable_http" | "stdio")}
+              className={selectClass}
+            >
+              <option value="streamable_http">Streamable HTTP (URL)</option>
+              <option value="stdio">Stdio local (npx / uvx / python)</option>
+            </select>
+          </div>
+
+          {mcpTransport === "streamable_http" ? (
+            <>
+              <input
+                aria-label="URL del servidor MCP"
+                value={mcpUrl}
+                onChange={(e) => setMcpUrl(e.target.value)}
+                placeholder="URL Streamable HTTP (https://...)"
+                className={inputClass}
+              />
+              <select
+                aria-label="Token Bearer para servidor MCP"
+                value={mcpCredId}
+                onChange={(e) => setMcpCredId(e.target.value)}
+                className={selectClass}
+              >
+                <option value="">Sin token Bearer</option>
+                {secrets.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    Token: {s.name}
+                  </option>
+                ))}
+              </select>
+            </>
+          ) : (
+            <div className="space-y-2 rounded-xl border border-border-subtle bg-elevated/50 p-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  aria-label="Comando MCP stdio"
+                  value={mcpCommand}
+                  onChange={(e) => setMcpCommand(e.target.value)}
+                  placeholder="Binario (npx, uvx, node, python)"
+                  className={inputClass}
+                />
+                <input
+                  aria-label="Argumentos MCP stdio"
+                  value={mcpArgs}
+                  onChange={(e) => setMcpArgs(e.target.value)}
+                  placeholder="Args (ej: -y @modelcontextprotocol/server-filesystem .)"
+                  className={`${inputClass} sm:col-span-2`}
+                />
+              </div>
+              <textarea
+                rows={2}
+                aria-label="Variables de entorno MCP stdio"
+                value={mcpEnvText}
+                onChange={(e) => setMcpEnvText(e.target.value)}
+                placeholder="Variables no sensibles opcionales (una por línea: CLAVE=valor)"
+                className={`${inputClass} font-mono text-[11px]`}
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  aria-label="Variable env para secreto Vault"
+                  value={mcpSecretEnvKey}
+                  onChange={(e) => setMcpSecretEnvKey(e.target.value)}
+                  placeholder="Env secreto (ej: NOTION_API_KEY)"
+                  className={`${inputClass} font-mono text-[11px]`}
+                />
+                <select
+                  aria-label="Secreto del Vault para MCP stdio"
+                  value={mcpSecretCredId}
+                  onChange={(e) => setMcpSecretCredId(e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="">Sin secreto del Vault</option>
+                  {secrets.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      Secreto: {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
           <button
             type="submit"
             className="rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
@@ -1193,8 +1313,17 @@ export function SettingsPanel({
               className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-elevated px-3 py-2"
             >
               <div className="min-w-0 flex-1">
-                <span className="font-mono font-medium text-foreground">mcp:{m.name}</span>{" "}
-                <span className="text-muted truncate block">{m.url}</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono font-medium text-foreground">mcp:{m.name}</span>
+                  <span className="rounded border border-border-subtle bg-surface px-1.5 py-0.25 font-mono text-[9.5px] uppercase text-muted">
+                    {m.transport === "stdio" ? "stdio" : "http"}
+                  </span>
+                </div>
+                <span className="text-muted truncate block font-mono text-[11px]">
+                  {m.transport === "stdio"
+                    ? `${m.command || ""} ${(m.args_json || []).join(" ")}`.trim()
+                    : m.url || ""}
+                </span>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 <button

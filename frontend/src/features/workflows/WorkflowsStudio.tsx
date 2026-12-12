@@ -790,6 +790,46 @@ function WorkflowsStudioInner({
     });
   };
 
+  const onRotateWebhookToken = useCallback(async () => {
+    if (!activeWorkflow) return null;
+    try {
+      const res = await apiFetch<{
+        workflow_id: string;
+        webhook_enabled: boolean;
+        webhook_url: string;
+        token: string;
+      }>(`/api/v1/projects/${projectId}/workflows/${activeWorkflow.id}/webhook-token`, {
+        method: "POST",
+      });
+      setWorkflows((prev) =>
+        prev.map((w) =>
+          w.id === activeWorkflow.id
+            ? { ...w, webhook_enabled: true, has_webhook_token: true }
+            : w
+        )
+      );
+      showToast("Token de webhook generado y activado.");
+      return { webhook_url: res.webhook_url, token: res.token };
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo generar el token de webhook");
+      return null;
+    }
+  }, [activeWorkflow, projectId, onError, showToast]);
+
+  const onDisableWebhook = useCallback(async () => {
+    if (!activeWorkflow) return;
+    try {
+      const updated = await apiFetch<WorkflowItem>(
+        `/api/v1/projects/${projectId}/workflows/${activeWorkflow.id}/webhook-token`,
+        { method: "DELETE" }
+      );
+      setWorkflows((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      showToast("Webhook desactivado.");
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo desactivar el webhook");
+    }
+  }, [activeWorkflow, projectId, onError, showToast]);
+
   const onConnect: OnConnect = useCallback(
     (connection: Connection) => {
       if (!connection.source || !connection.target || connection.source === connection.target) {
@@ -934,6 +974,9 @@ function WorkflowsStudioInner({
       loadingInstructionFiles,
       modelsByProvider,
       nodeRunsById,
+      activeWorkflowId: activeWorkflow?.id ?? null,
+      activeWorkflowWebhookEnabled: Boolean(activeWorkflow?.webhook_enabled),
+      activeWorkflowHasWebhookToken: Boolean(activeWorkflow?.has_webhook_token),
       activeWorkflowRunId: activeRun?.id ?? null,
       runningNodeId,
       inspectedNodeId,
@@ -944,6 +987,8 @@ function WorkflowsStudioInner({
       runSingleNode: (nid: string) => void triggerExecution("single_node", nid),
       decideApprovalNode: (nid: string, approved: boolean) =>
         void decideApprovalNode(nid, approved),
+      onRotateWebhookToken,
+      onDisableWebhook,
       onInspectNode,
       fetchProviderModels: (pid: string) => void fetchProviderModels(pid),
       refreshInstructionFiles: () => void refreshInstructionFiles(),
@@ -958,6 +1003,9 @@ function WorkflowsStudioInner({
       loadingInstructionFiles,
       modelsByProvider,
       nodeRunsById,
+      activeWorkflow?.id,
+      activeWorkflow?.webhook_enabled,
+      activeWorkflow?.has_webhook_token,
       activeRun?.id,
       runningNodeId,
       inspectedNodeId,
@@ -966,6 +1014,8 @@ function WorkflowsStudioInner({
       deleteNode,
       triggerExecution,
       decideApprovalNode,
+      onRotateWebhookToken,
+      onDisableWebhook,
       onInspectNode,
       fetchProviderModels,
       refreshInstructionFiles,

@@ -20,6 +20,8 @@ dependencies = [
     "croniter>=6.0.0",
     "tzdata>=2024.2",
     "python-multipart>=0.0.18",
+    "pypdf>=5.0.0",
+    "pgvector>=0.3.6",
 ]
 
 [dependency-groups]

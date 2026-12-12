@@ -15,7 +15,7 @@ from app.api.projects import get_owned_project
 from app.core.config import Settings
 from app.core.security import SecretVault
 from app.infrastructure.db.models import McpServerConfig, SecretCredential, User
-from app.tools.mcp_bridge import McpHttpBridge
+from app.tools.mcp_bridge import McpBridge, build_mcp_bridge
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/browser", tags=["browser"])
 
@@ -69,16 +69,26 @@ async def _build_bridge(
     vault: SecretVault,
     settings: Settings,
     request: Request,
-) -> McpHttpBridge:
+) -> McpBridge:
     token: str | None = None
     if cfg.credential_id:
         cred = await session.get(SecretCredential, cfg.credential_id)
         if cred is not None:
             token = vault.decrypt(cred.encrypted_value)
+    merged_env = {str(k): str(v) for k, v in (cfg.env_json or {}).items()}
+    for env_var, cred_id in (cfg.env_secret_refs_json or {}).items():
+        cred = await session.get(SecretCredential, cred_id)
+        if cred is not None:
+            merged_env[str(env_var)] = vault.decrypt(cred.encrypted_value)
     transport = getattr(request.app.state, "mcp_http_transport", None)
-    return McpHttpBridge(
+    return build_mcp_bridge(
+        transport=cfg.transport,
         url=cfg.url,
+        command=cfg.command,
+        args=list(cfg.args_json or []),
+        env=merged_env,
         bearer_token=token,
+        allowed_stdio_binaries=settings.mcp_stdio_allowed_binary_set,
         timeout_seconds=min(12.0, settings.default_tool_timeout_seconds),
         http_transport=transport,
     )

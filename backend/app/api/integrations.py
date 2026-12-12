@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -20,7 +20,7 @@ from app.core.config import Settings
 from app.core.security import SecretVault
 from app.infrastructure.db.models import McpServerConfig, SecretCredential, User
 from app.tools.gateway import ToolGateway
-from app.tools.mcp_bridge import McpClientError, McpHttpBridge
+from app.tools.mcp_bridge import McpClientError, build_mcp_bridge, validate_stdio_command
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["integrations"])
 
@@ -35,8 +35,12 @@ class ToolCatalogItem(BaseModel):
 
 class McpServerCreate(BaseModel):
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,62}$")
-    transport: str = Field(default="streamable_http", max_length=32)
-    url: str = Field(min_length=4, max_length=512)
+    transport: Literal["streamable_http", "stdio"] = "streamable_http"
+    url: str | None = Field(default=None, max_length=512)
+    command: str | None = Field(default=None, max_length=255)
+    args_json: list[str] = Field(default_factory=list)
+    env_json: dict[str, str] = Field(default_factory=dict)
+    env_secret_refs_json: dict[str, str] = Field(default_factory=dict)
     credential_id: str | None = None
 
 
@@ -45,7 +49,11 @@ class McpServerOut(BaseModel):
     project_id: str | None = None
     name: str
     transport: str
-    url: str
+    url: str | None
+    command: str | None = None
+    args_json: list[str] = Field(default_factory=list)
+    env_json: dict[str, str] = Field(default_factory=dict)
+    env_secret_refs_json: dict[str, str] = Field(default_factory=dict)
     credential_id: str | None
     is_enabled: bool
     created_at: datetime
@@ -73,6 +81,7 @@ async def create_mcp_server(
     payload: McpServerCreate,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
 ) -> McpServerOut:
     await get_owned_project(project_id, current_user, session)
     clean_name = payload.name.lower().strip()
@@ -93,11 +102,56 @@ async def create_mcp_server(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Credencial inválida",
             )
+    for env_key, cred_id in (payload.env_secret_refs_json or {}).items():
+        if not str(env_key).strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Nombre de variable de entorno secreto inválido",
+            )
+        cred = await session.get(SecretCredential, cred_id)
+        if not cred:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Credencial inválida para '{env_key}'",
+            )
+
+    clean_url: str | None = payload.url.strip() if payload.url else None
+    clean_cmd: str | None = payload.command.strip() if payload.command else None
+    if payload.transport == "streamable_http":
+        if not clean_url or len(clean_url) < 4:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="El transporte streamable_http requiere una URL válida",
+            )
+        clean_cmd = None
+    else:
+        if not clean_cmd:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="El transporte stdio requiere un comando permitido (ej. npx, uvx, python)",
+            )
+        try:
+            clean_cmd = validate_stdio_command(
+                clean_cmd, settings.mcp_stdio_allowed_binary_set
+            )
+        except PermissionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        clean_url = None
+
     server = McpServerConfig(
         project_id=None,
         name=clean_name,
         transport=payload.transport,
-        url=payload.url.strip(),
+        url=clean_url,
+        command=clean_cmd,
+        args_json=[str(a) for a in (payload.args_json or [])],
+        env_json={str(k): str(v) for k, v in (payload.env_json or {}).items()},
+        env_secret_refs_json={
+            str(k): str(v) for k, v in (payload.env_secret_refs_json or {}).items()
+        },
         credential_id=payload.credential_id,
     )
     session.add(server)
@@ -164,22 +218,34 @@ async def discover_mcp_server_tools(
         if cred:
             token = vault.decrypt(cred.encrypted_value)
 
+    merged_env: dict[str, str] = {str(k): str(v) for k, v in (server.env_json or {}).items()}
+    for env_var, cred_id in (server.env_secret_refs_json or {}).items():
+        cred = await session.get(SecretCredential, cred_id)
+        if cred:
+            merged_env[str(env_var)] = vault.decrypt(cred.encrypted_value)
+
     http_transport = getattr(request.app.state, "mcp_http_transport", None)
-    bridge = McpHttpBridge(
-        url=server.url,
-        bearer_token=token,
-        timeout_seconds=settings.default_tool_timeout_seconds,
-        http_transport=http_transport,
-    )
     try:
+        bridge = build_mcp_bridge(
+            transport=server.transport,
+            url=server.url,
+            command=server.command,
+            args=list(server.args_json or []),
+            env=merged_env,
+            bearer_token=token,
+            allowed_stdio_binaries=settings.mcp_stdio_allowed_binary_set,
+            timeout_seconds=settings.default_tool_timeout_seconds,
+            http_transport=http_transport,
+        )
         tools = await bridge.list_tools()
-    except (McpClientError, Exception) as exc:
+    except (McpClientError, PermissionError, Exception) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"No se pudo consultar el servidor MCP '{server.name}': {exc}",
         ) from exc
     finally:
-        await bridge.aclose()
+        if "bridge" in locals():
+            await bridge.aclose()
 
     return [
         {

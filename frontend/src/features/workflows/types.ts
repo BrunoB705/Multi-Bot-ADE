@@ -19,7 +19,7 @@ export type WorkflowNodeKind =
   | "output"
   | "note";
 
-export type TriggerKind = "schedule" | "manual" | "input";
+export type TriggerKind = "schedule" | "manual" | "input" | "webhook";
 export type ScheduleMode = "daily" | "weekly" | "interval" | "cron";
 export type ConditionOperator =
   | "contains"
@@ -29,7 +29,7 @@ export type ConditionOperator =
   | "regex"
   | "number_lt"
   | "number_gt";
-export type OutputKind = "notification" | "chat" | "file" | "board_note";
+export type OutputKind = "notification" | "chat" | "file" | "board_note" | "webhook";
 export type StickyNoteColor = "amber" | "sky" | "emerald" | "rose" | "violet";
 
 export interface TriggerNodeData extends Record<string, unknown> {
@@ -81,6 +81,8 @@ export interface OutputNodeData extends Record<string, unknown> {
   conversationId?: string;
   filePath?: string;
   boardKind?: "finding" | "decision" | "blocker" | "progress";
+  webhookUrl?: string;
+  webhookCredentialId?: string;
   maxRetries?: number;
   retryDelaySeconds?: number;
   timeoutSeconds?: number;
@@ -101,6 +103,9 @@ export interface WorkflowCanvasContextValue {
   loadingInstructionFiles: boolean;
   modelsByProvider: Record<string, ProviderModelItem[]>;
   nodeRunsById: Record<string, WorkflowNodeRunItem>;
+  activeWorkflowId: string | null;
+  activeWorkflowWebhookEnabled: boolean;
+  activeWorkflowHasWebhookToken: boolean;
   activeWorkflowRunId: string | null;
   runningNodeId: string | null;
   inspectedNodeId: string | null;
@@ -110,6 +115,8 @@ export interface WorkflowCanvasContextValue {
   runFromTrigger: (nodeId: string) => void;
   runSingleNode: (nodeId: string) => void;
   decideApprovalNode: (nodeId: string, approved: boolean) => void;
+  onRotateWebhookToken: () => Promise<{ webhook_url: string; token: string } | null>;
+  onDisableWebhook: () => Promise<void>;
   onInspectNode: (nodeId: string) => void;
   fetchProviderModels: (providerId: string) => void;
   refreshInstructionFiles: () => void;
@@ -127,6 +134,9 @@ export const WorkflowCanvasContext = createContext<WorkflowCanvasContextValue>({
   loadingInstructionFiles: false,
   modelsByProvider: {},
   nodeRunsById: {},
+  activeWorkflowId: null,
+  activeWorkflowWebhookEnabled: false,
+  activeWorkflowHasWebhookToken: false,
   activeWorkflowRunId: null,
   runningNodeId: null,
   inspectedNodeId: null,
@@ -136,6 +146,8 @@ export const WorkflowCanvasContext = createContext<WorkflowCanvasContextValue>({
   runFromTrigger: noop,
   runSingleNode: noop,
   decideApprovalNode: noop,
+  onRotateWebhookToken: async () => null,
+  onDisableWebhook: async () => {},
   onInspectNode: noop,
   fetchProviderModels: noop,
   refreshInstructionFiles: noop,

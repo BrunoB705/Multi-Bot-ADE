@@ -398,7 +398,11 @@ export interface McpServerItem {
   project_id: string | null;
   name: string;
   transport: string;
-  url: string;
+  url: string | null;
+  command?: string | null;
+  args_json?: string[];
+  env_json?: Record<string, string>;
+  env_secret_refs_json?: Record<string, string>;
   credential_id: string | null;
   is_enabled: boolean;
 }
@@ -607,6 +611,8 @@ export interface WorkflowItem {
   next_run_at: string | null;
   last_run_at: string | null;
   last_status: string | null;
+  webhook_enabled?: boolean;
+  has_webhook_token?: boolean;
   created_at: string;
   updated_at: string;
   latest_run: WorkflowRunItem | null;
@@ -621,6 +627,35 @@ export interface WorkflowTemplateItem {
     edges: number[][];
   };
   graph: WorkflowGraph;
+}
+
+export interface LibraryDocumentItem {
+  id: string;
+  project_id: string;
+  title: string;
+  source_type: string;
+  file_path: string | null;
+  mime_type: string;
+  byte_size: number;
+  sha256: string;
+  chunk_count: number;
+  status: string;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LibrarySearchHit {
+  chunk_id: string;
+  document_id: string;
+  title: string;
+  source_type: string;
+  file_path: string | null;
+  chunk_index: number;
+  content: string;
+  score: number;
+  lexical_score: number;
+  vector_score: number;
 }
 
 export async function apiFetch<T>(

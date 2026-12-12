@@ -153,6 +153,7 @@ class AgentMemoryEntry(Base, TimestampMixin):
     proposed_by_run_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
     )
+    embedding_json: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
 
 
 class Conversation(Base, TimestampMixin):
@@ -524,7 +525,11 @@ class McpServerConfig(Base, TimestampMixin):
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     transport: Mapped[str] = mapped_column(String(32), default="streamable_http", nullable=False)
-    url: Mapped[str] = mapped_column(String(512), nullable=False)
+    url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    command: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    args_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    env_json: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, nullable=False)
+    env_secret_refs_json: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, nullable=False)
     credential_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("secret_credentials.id", ondelete="SET NULL"), nullable=True
     )
@@ -585,6 +590,8 @@ class Routine(Base, TimestampMixin):
     )
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    webhook_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    webhook_token_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 class RoutineExecution(Base):
@@ -767,6 +774,7 @@ class AgentEpisodicNote(Base, TimestampMixin):
     date_key: Mapped[str] = mapped_column(String(10), nullable=False)
     summary_md: Mapped[str] = mapped_column(Text, default="", nullable=False)
     source_run_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    embedding_json: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
 
 
 class Workflow(Base, TimestampMixin):
@@ -788,6 +796,8 @@ class Workflow(Base, TimestampMixin):
     )
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    webhook_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    webhook_token_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 class WorkflowRun(Base, TimestampMixin):
@@ -838,3 +848,44 @@ class WorkflowNodeRun(Base, TimestampMixin):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LibraryDocument(Base, TimestampMixin):
+    """Documento indexado en la Biblioteca del proyecto para búsqueda híbrida."""
+
+    __tablename__ = "library_documents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), default="upload", nullable=False)
+    file_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    mime_type: Mapped[str] = mapped_column(String(120), default="text/plain", nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="indexed", nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class LibraryChunk(Base, TimestampMixin):
+    """Fragmento de un documento de Biblioteca con embedding opcional para RAG híbrido."""
+
+    __tablename__ = "library_chunks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    document_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("library_documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    token_estimate: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    embedding_json: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)

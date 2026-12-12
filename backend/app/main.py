@@ -23,11 +23,13 @@ from app.api.git_workspace import router as git_workspace_router
 from app.api.handoff_rules import router as handoff_rules_router
 from app.api.inbox_and_push import router as inbox_and_push_router
 from app.api.integrations import router as integrations_router
+from app.api.library import router as library_router
 from app.api.projects import router as projects_router
 from app.api.runs_and_approvals import router as runs_and_approvals_router
 from app.api.search import router as search_router
 from app.api.skills import router as skills_router
 from app.api.voice import router as voice_router
+from app.api.webhooks import router as webhooks_router
 from app.api.workflows import router as workflows_router
 from app.api.workspace import router as workspace_router
 from app.core.config import Settings, get_settings
@@ -104,6 +106,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(skills_router)
     app.include_router(browser_live_router)
     app.include_router(workflows_router)
+    app.include_router(webhooks_router)
+    app.include_router(library_router)
     return app
 
 

@@ -46,7 +46,7 @@ from app.tools.github_adapter import (
     github_list_prs,
     github_read_file,
 )
-from app.tools.mcp_bridge import McpHttpBridge
+from app.tools.mcp_bridge import McpBridge, build_mcp_bridge
 from app.tools.ops_adapters import (
     cloudflare_purge_cache,
     http_probe,
@@ -908,6 +908,35 @@ def build_default_tool_registry() -> dict[str, ToolSpec]:
             handler=_runtime_internal_placeholder,
         ),
         ToolSpec(
+            tool_name="library",
+            action_name="search",
+            description=(
+                "Busca fragmentos relevantes en la Biblioteca de documentos del proyecto "
+                "(PDFs, Markdown, notas y reportes indexados)."
+            ),
+            risk_level=RiskLevel.LOW,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Consulta semántica o palabras clave.",
+                    },
+                    "top_k": {"type": "integer", "minimum": 1, "maximum": 20},
+                },
+                "required": ["query"],
+            },
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
+            tool_name="library",
+            action_name="list_documents",
+            description="Lista los documentos y reportes indexados en la Biblioteca del proyecto.",
+            risk_level=RiskLevel.LOW,
+            parameters_schema={"type": "object", "properties": {}},
+            handler=_runtime_internal_placeholder,
+        ),
+        ToolSpec(
             tool_name="skills",
             action_name="load",
             description=(
@@ -1405,9 +1434,7 @@ class ToolGateway:
         self._registry = registry or build_default_tool_registry()
         self._vault = secret_vault or SecretVault(settings.master_key)
         self._http_transport = http_transport
-        self._mcp_bridges: dict[
-            tuple[str, str], tuple[tuple[str, str | None, float], McpHttpBridge]
-        ] = {}
+        self._mcp_bridges: dict[tuple[str, str], tuple[tuple[Any, ...], McpBridge]] = {}
         self._mcp_bridges_lock = asyncio.Lock()
 
     async def _get_or_create_mcp_bridge(
@@ -1415,13 +1442,27 @@ class ToolGateway:
         *,
         project_id: str,
         server_id: str,
-        url: str,
+        transport: str,
+        url: str | None,
+        command: str | None,
+        args: list[str] | None,
+        env: dict[str, str] | None,
         bearer_token: str | None,
-    ) -> McpHttpBridge:
-        """Devuelve un McpHttpBridge persistente cacheado por `(project_id, server_id)`."""
+    ) -> McpBridge:
+        """Devuelve un puente MCP persistente cacheado por `(project_id, server_id)`."""
         key = (project_id, server_id)
-        fingerprint = (url, bearer_token, self._settings.default_tool_timeout_seconds)
-        stale_bridge: McpHttpBridge | None = None
+        norm_args = tuple(str(a) for a in (args or []))
+        norm_env = tuple(sorted((str(k), str(v)) for k, v in (env or {}).items()))
+        fingerprint: tuple[Any, ...] = (
+            transport,
+            url,
+            command,
+            norm_args,
+            norm_env,
+            bearer_token,
+            self._settings.default_tool_timeout_seconds,
+        )
+        stale_bridge: McpBridge | None = None
         async with self._mcp_bridges_lock:
             cached = self._mcp_bridges.get(key)
             if cached is not None:
@@ -1429,9 +1470,14 @@ class ToolGateway:
                 if cached_fp == fingerprint:
                     return cached_bridge
                 stale_bridge = cached_bridge
-            bridge = McpHttpBridge(
+            bridge = build_mcp_bridge(
+                transport=transport,
                 url=url,
+                command=command,
+                args=list(norm_args),
+                env=dict(norm_env),
                 bearer_token=bearer_token,
+                allowed_stdio_binaries=self._settings.mcp_stdio_allowed_binary_set,
                 timeout_seconds=self._settings.default_tool_timeout_seconds,
                 http_transport=self._http_transport,
             )
@@ -1831,10 +1877,22 @@ class ToolGateway:
                 mcp_token = await self._resolve_secret(session, project_id, mcp_cfg.credential_id)
                 if mcp_token:
                     extra_secrets.append(mcp_token)
+                merged_env: dict[str, str] = {
+                    str(k): str(v) for k, v in (mcp_cfg.env_json or {}).items()
+                }
+                for env_var, cred_id in (mcp_cfg.env_secret_refs_json or {}).items():
+                    resolved_val = await self._resolve_secret(session, project_id, cred_id)
+                    if resolved_val:
+                        merged_env[str(env_var)] = resolved_val
+                        extra_secrets.append(resolved_val)
                 bridge = await self._get_or_create_mcp_bridge(
                     project_id=project_id,
                     server_id=mcp_cfg.id,
+                    transport=mcp_cfg.transport,
                     url=mcp_cfg.url,
+                    command=mcp_cfg.command,
+                    args=list(mcp_cfg.args_json or []),
+                    env=merged_env,
                     bearer_token=mcp_token,
                 )
                 raw_result = await asyncio.wait_for(

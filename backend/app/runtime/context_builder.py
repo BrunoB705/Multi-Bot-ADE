@@ -33,6 +33,7 @@ from app.infrastructure.db.models import (
     SkillPack,
     Task,
 )
+from app.runtime.library_service import rank_memory_entries_hybrid
 from app.runtime.memory import format_approved_memory_block
 from app.runtime.prompts import (
     build_agent_reply_instruction,
@@ -186,6 +187,34 @@ async def build_agent_context(
         .scalars()
         .all()
     )
+    turn_query = ""
+    if mem_rows:
+        inp = run.input_json or {}
+        if run.trigger_type == RunTriggerType.DELEGATION.value:
+            pkt = inp.get("context_packet")
+            if isinstance(pkt, dict):
+                turn_query = " ".join(
+                    str(pkt.get(k) or "") for k in ("goal", "task", "instruction", "context")
+                ).strip() or json.dumps(pkt, ensure_ascii=False)
+        elif run.trigger_type in (
+            RunTriggerType.SCHEDULED_ROUTINE.value,
+            RunTriggerType.WORKFLOW_NODE.value,
+        ):
+            turn_query = str(inp.get("instruction") or "").strip()
+        elif run.conversation_id:
+            turn_query = (
+                await session.execute(
+                    select(Message.content)
+                    .where(
+                        Message.conversation_id == run.conversation_id,
+                        Message.sender_type == MessageSenderType.USER.value,
+                    )
+                    .order_by(Message.sequence.desc(), Message.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none() or ""
+        mem_rows = rank_memory_entries_hybrid(mem_rows, turn_query)
+
     memory_block = (
         format_approved_memory_block(mem_rows, max_chars=settings.agent_memory_max_chars)
         if mem_rows

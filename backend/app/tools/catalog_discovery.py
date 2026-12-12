@@ -32,6 +32,8 @@ PASSIVE_CONVERSATION_TOOLS: frozenset[str] = frozenset(
         "conversation.search_messages",
         "skills.list",
         "skills.load",
+        "library.search",
+        "library.list_documents",
         "routines.list",
         "routines.schedule_once",
         "tools.search",

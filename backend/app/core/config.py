@@ -107,6 +107,17 @@ class Settings(BaseSettings):
     local_discovery_timeout_seconds: float = 1.5
     local_discovery_hosts: str = "127.0.0.1,host.docker.internal"
 
+    # MCP stdio allowlist (fail-closed)
+    mcp_stdio_allowed_binaries: str = "npx,uvx,node,python,python3"
+
+    # Embeddings para Memoria Híbrida y Library (opcional; fallback automático a FTS/léxico)
+    embedding_base_url: str = ""
+    embedding_model: str = ""
+    embedding_api_key: str = ""
+
+    # Webhooks entrantes en Workflows
+    webhook_max_payload_bytes: int = 262144
+
     @field_validator("master_key")
     @classmethod
     def _reject_placeholder_master_key(cls, value: str) -> str:
@@ -121,6 +132,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def mcp_stdio_allowed_binary_set(self) -> set[str]:
+        return {b.strip().lower() for b in self.mcp_stdio_allowed_binaries.split(",") if b.strip()}
 
 
 @lru_cache(maxsize=1)

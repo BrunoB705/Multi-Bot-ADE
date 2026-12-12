@@ -11,10 +11,13 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Cpu,
   Eye,
   FileText,
   GitBranch,
+  Globe,
+  KeyRound,
   LayoutGrid,
   Loader2,
   MessageSquare,
@@ -33,7 +36,7 @@ import {
 } from "lucide-react";
 import { ReactNode, useEffect, useState } from "react";
 import { BotAvatar } from "@/components/BotAvatar";
-import { WorkflowNodeRunItem } from "@/lib/api";
+import { API_URL, WorkflowNodeRunItem } from "@/lib/api";
 import { formatDurationMs } from "@/lib/datetime";
 import {
   AgentNodeData,
@@ -451,8 +454,21 @@ const WEEKDAYS = [
 
 export function TriggerNode({ id, data, selected }: NodeProps) {
   const d = (data || {}) as TriggerNodeData;
-  const { updateNodeData, runFromTrigger, nodeRunsById, runningNodeId, isExecutingRun } =
-    useWorkflowCanvas();
+  const {
+    updateNodeData,
+    runFromTrigger,
+    nodeRunsById,
+    runningNodeId,
+    isExecutingRun,
+    activeWorkflowId,
+    activeWorkflowWebhookEnabled,
+    activeWorkflowHasWebhookToken,
+    onRotateWebhookToken,
+    onDisableWebhook,
+  } = useWorkflowCanvas();
+  const [issuedToken, setIssuedToken] = useState<string | null>(null);
+  const [rotatingToken, setRotatingToken] = useState(false);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const triggerKind: TriggerKind = (d.triggerKind as TriggerKind) || "schedule";
   const scheduleMode: ScheduleMode = (d.scheduleMode as ScheduleMode) || "daily";
@@ -460,6 +476,9 @@ export function TriggerNode({ id, data, selected }: NodeProps) {
   const intervalMinutes = typeof d.intervalMinutes === "number" ? d.intervalMinutes : 60;
   const timeOfDay = d.timeOfDay || "08:00";
   const daysOfWeek = Array.isArray(d.daysOfWeek) ? d.daysOfWeek : [1, 2, 3, 4, 5];
+  const webhookUrl = activeWorkflowId
+    ? `${API_URL}/api/v1/webhooks/workflows/${activeWorkflowId}`
+    : "";
 
   return (
     <div className="w-[300px]">
@@ -479,6 +498,8 @@ export function TriggerNode({ id, data, selected }: NodeProps) {
                 <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
               ) : triggerKind === "input" ? (
                 <Type className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : triggerKind === "webhook" ? (
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
               )}
@@ -497,6 +518,9 @@ export function TriggerNode({ id, data, selected }: NodeProps) {
               </option>
               <option value="input" className="bg-surface text-foreground">
                 Entrada de texto
+              </option>
+              <option value="webhook" className="bg-surface text-foreground">
+                Webhook entrante
               </option>
             </select>
           </div>
@@ -626,6 +650,98 @@ export function TriggerNode({ id, data, selected }: NodeProps) {
               placeholder="Contexto inicial opcional..."
               className={`${CONTROL_FIELD} w-full`}
             />
+          )}
+
+          {triggerKind === "webhook" && (
+            <div className="nodrag nopan space-y-2 rounded-xl border border-border-subtle bg-elevated/50 p-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-secondary">
+                  Estado:{" "}
+                  <span
+                    className={
+                      activeWorkflowWebhookEnabled ? "text-emerald-400" : "text-muted"
+                    }
+                  >
+                    {activeWorkflowWebhookEnabled ? "Activo" : "Inactivo"}
+                  </span>
+                </span>
+                {activeWorkflowWebhookEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIssuedToken(null);
+                      void onDisableWebhook();
+                    }}
+                    className="text-[10px] text-rose-400 hover:underline cursor-pointer"
+                  >
+                    Desactivar
+                  </button>
+                )}
+              </div>
+              {webhookUrl && (
+                <div className="flex items-center gap-1 rounded-lg border border-border-subtle bg-canvas px-2 py-1">
+                  <span className="flex-1 truncate font-mono text-[10px] text-secondary">
+                    POST {webhookUrl}
+                  </span>
+                  <button
+                    type="button"
+                    title="Copiar URL"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(webhookUrl);
+                      setCopiedWebhook(true);
+                      setTimeout(() => setCopiedWebhook(false), 1400);
+                    }}
+                    className="rounded p-0.5 text-muted hover:text-foreground cursor-pointer"
+                  >
+                    {copiedWebhook ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                disabled={rotatingToken}
+                onClick={async () => {
+                  setRotatingToken(true);
+                  try {
+                    const res = await onRotateWebhookToken();
+                    if (res?.token) setIssuedToken(res.token);
+                  } finally {
+                    setRotatingToken(false);
+                  }
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
+              >
+                <KeyRound className="h-3 w-3" aria-hidden="true" />
+                <span>
+                  {activeWorkflowHasWebhookToken ? "Rotar token secreto" : "Generar token y activar"}
+                </span>
+              </button>
+              {issuedToken && (
+                <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2 space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-emerald-300 font-semibold">
+                    <span>Token (copialo ahora)</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void navigator.clipboard?.writeText(
+                          `curl -X POST "${webhookUrl}" -H "Authorization: Bearer ${issuedToken}" -H "Content-Type: application/json" -d '{"evento":"ok"}'`
+                        )
+                      }
+                      className="hover:underline cursor-pointer"
+                    >
+                      Copiar curl
+                    </button>
+                  </div>
+                  <div className="break-all font-mono text-[10px] text-emerald-200 select-all">
+                    {issuedToken}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           <button
@@ -1153,7 +1269,9 @@ export function OutputNode({ id, data, selected }: NodeProps) {
         ? FileText
         : outputKind === "board_note"
           ? LayoutGrid
-          : Bell;
+          : outputKind === "webhook"
+            ? Globe
+            : Bell;
 
   return (
     <div className="w-[300px]">
@@ -1190,6 +1308,9 @@ export function OutputNode({ id, data, selected }: NodeProps) {
               </option>
               <option value="board_note" className="bg-surface text-foreground">
                 Nota en Board
+              </option>
+              <option value="webhook" className="bg-surface text-foreground">
+                Webhook saliente (POST)
               </option>
             </select>
           </div>
@@ -1245,6 +1366,17 @@ export function OutputNode({ id, data, selected }: NodeProps) {
               <option value="decision">Decision</option>
               <option value="blocker">Blocker</option>
             </select>
+          )}
+
+          {outputKind === "webhook" && (
+            <input
+              type="url"
+              aria-label="URL destino del webhook"
+              value={d.webhookUrl || ""}
+              onChange={(e) => updateNodeData(id, { webhookUrl: e.target.value })}
+              placeholder="https://api.ejemplo.com/webhook"
+              className={`${CONTROL_FIELD} w-full font-mono text-[11px]`}
+            />
           )}
 
           <div className="relative flex items-start gap-1.5 rounded-xl border border-border-subtle bg-elevated/50 px-2.5 py-2">

@@ -2,6 +2,7 @@
 
 import {
   ArrowLeft,
+  BookOpen,
   Code2,
   Download,
   Eye,
@@ -12,14 +13,17 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatMarkdown } from "@/components/ChatMarkdown";
 import { useDialog } from "@/components/ThemedDialog";
 import {
   API_URL,
   apiFetch,
+  LibraryDocumentItem,
+  LibrarySearchHit,
   SandboxFileContent,
   SandboxFileItem,
 } from "@/lib/api";
@@ -232,6 +236,29 @@ export function FilesPanel({
   const [viewMode, setViewMode] = useState<"rendered" | "raw">("rendered");
   const [expandedModal, setExpandedModal] = useState(false);
 
+  const [panelSection, setPanelSection] = useState<"files" | "library">("files");
+  const [libraryDocs, setLibraryDocs] = useState<LibraryDocumentItem[]>([]);
+  const [loadingLibrary, setLoadingLibrary] = useState(false);
+  const [uploadingLibrary, setUploadingLibrary] = useState(false);
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [searchingLibrary, setSearchingLibrary] = useState(false);
+  const [libraryHits, setLibraryHits] = useState<LibrarySearchHit[] | null>(null);
+  const libraryInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadLibrary = useCallback(async () => {
+    setLoadingLibrary(true);
+    try {
+      const list = await apiFetch<LibraryDocumentItem[]>(
+        `/api/v1/projects/${projectId}/library`
+      );
+      setLibraryDocs(list);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Error al cargar la Biblioteca");
+    } finally {
+      setLoadingLibrary(false);
+    }
+  }, [projectId, onError]);
+
   const loadFiles = useCallback(async () => {
     setLoading(true);
     try {
@@ -248,7 +275,91 @@ export function FilesPanel({
 
   useEffect(() => {
     void loadFiles();
-  }, [loadFiles]);
+    void loadLibrary();
+  }, [loadFiles, loadLibrary]);
+
+  async function handleLibraryUpload(ev: ChangeEvent<HTMLInputElement>) {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    setUploadingLibrary(true);
+    onError(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch(`${API_URL}/api/v1/projects/${projectId}/library/upload`, {
+        method: "POST",
+        credentials: "include",
+        body: formData,
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || `HTTP ${res.status}`);
+      }
+      await loadLibrary();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo subir el documento");
+    } finally {
+      setUploadingLibrary(false);
+    }
+  }
+
+  async function handleLibrarySearch(ev: FormEvent) {
+    ev.preventDefault();
+    const q = libraryQuery.trim();
+    if (!q) {
+      setLibraryHits(null);
+      return;
+    }
+    setSearchingLibrary(true);
+    onError(null);
+    try {
+      const hits = await apiFetch<LibrarySearchHit[]>(
+        `/api/v1/projects/${projectId}/library/search`,
+        {
+          method: "POST",
+          body: JSON.stringify({ query: q, top_k: 6 }),
+        }
+      );
+      setLibraryHits(hits);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo buscar en la Biblioteca");
+    } finally {
+      setSearchingLibrary(false);
+    }
+  }
+
+  async function handleReindexLibraryDoc(doc: LibraryDocumentItem) {
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${projectId}/library/${doc.id}/reindex`, {
+        method: "POST",
+      });
+      await loadLibrary();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo re-indexar el documento");
+    }
+  }
+
+  async function handleDeleteLibraryDoc(doc: LibraryDocumentItem) {
+    const ok = await confirm({
+      title: "Eliminar de Biblioteca",
+      message: `¿Eliminar "${doc.title}" y sus ${doc.chunk_count} fragmentos indexados?`,
+      confirmLabel: "Eliminar",
+      destructive: true,
+    });
+    if (!ok) return;
+    onError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${projectId}/library/${doc.id}`, {
+        method: "DELETE",
+      });
+      setLibraryHits((prev) => (prev ? prev.filter((h) => h.document_id !== doc.id) : null));
+      await loadLibrary();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "No se pudo eliminar el documento");
+    }
+  }
 
   const htmlBlobUrl = useMemo(() => {
     if (!preview || !isHtmlExt(preview.extension)) return null;
@@ -372,6 +483,194 @@ export function FilesPanel({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+      {/* Selector Archivos vs Biblioteca */}
+      <div className="shrink-0 flex items-center justify-between gap-2 border-b border-border-subtle bg-surface px-3.5 py-2">
+        <div className="inline-flex items-center rounded-xl border border-border-subtle bg-elevated p-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setPanelSection("files")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition-colors cursor-pointer ${
+              panelSection === "files"
+                ? "bg-surface text-foreground font-semibold shadow-xs"
+                : "text-muted hover:text-foreground"
+            }`}
+          >
+            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Archivos ({files.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanelSection("library")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition-colors cursor-pointer ${
+              panelSection === "library"
+                ? "bg-surface text-foreground font-semibold shadow-xs"
+                : "text-muted hover:text-foreground"
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Biblioteca ({libraryDocs.length})</span>
+          </button>
+        </div>
+
+        {panelSection === "library" && (
+          <div className="flex items-center gap-1.5">
+            <input
+              ref={libraryInputRef}
+              type="file"
+              accept=".md,.markdown,.txt,.pdf,.json,.csv,.html,.htm"
+              aria-label="Subir documento a la Biblioteca"
+              onChange={(e) => void handleLibraryUpload(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={uploadingLibrary}
+              onClick={() => libraryInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-2.5 py-1 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{uploadingLibrary ? "Indexando..." : "Subir"}</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Actualizar Biblioteca"
+              onClick={() => void loadLibrary()}
+              disabled={loadingLibrary}
+              className="inline-flex items-center justify-center rounded-xl border border-border-strong bg-surface p-1.5 text-secondary hover:text-foreground hover:bg-elevated cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loadingLibrary ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {panelSection === "library" ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <form
+            onSubmit={(e) => void handleLibrarySearch(e)}
+            className="shrink-0 border-b border-border-subtle bg-surface/60 px-3.5 py-2.5 flex items-center gap-2"
+          >
+            <div className="relative flex-1 min-w-0">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted"
+                aria-hidden="true"
+              />
+              <input
+                aria-label="Buscar en la Biblioteca del proyecto"
+                value={libraryQuery}
+                onChange={(e) => {
+                  setLibraryQuery(e.target.value);
+                  if (!e.target.value.trim()) setLibraryHits(null);
+                }}
+                placeholder="Buscar conocimiento en PDFs, Markdown y reportes..."
+                className="w-full rounded-xl border border-border-strong bg-input pl-8 pr-3 py-1.5 text-xs text-foreground placeholder:text-muted focus:border-accent"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={searchingLibrary || !libraryQuery.trim()}
+              className="rounded-xl border border-border-strong bg-elevated px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface disabled:opacity-50 cursor-pointer"
+            >
+              {searchingLibrary ? "..." : "Buscar"}
+            </button>
+          </form>
+
+          <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-3.5 space-y-3">
+            {libraryHits !== null && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-secondary">
+                  <span>Resultados de búsqueda ({libraryHits.length})</span>
+                  <button
+                    type="button"
+                    onClick={() => setLibraryHits(null)}
+                    className="text-muted hover:text-foreground cursor-pointer"
+                  >
+                    Limpiar
+                  </button>
+                </div>
+                {libraryHits.length === 0 ? (
+                  <p className="rounded-xl border border-border-subtle bg-surface/60 p-3 text-xs text-muted">
+                    No se encontraron fragmentos relevantes para esa consulta.
+                  </p>
+                ) : (
+                  libraryHits.map((hit) => (
+                    <div
+                      key={hit.chunk_id}
+                      className="rounded-xl border border-border-subtle bg-surface p-2.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-foreground truncate">{hit.title}</span>
+                        <span className="font-mono text-[10px] text-accent shrink-0">
+                          #{hit.chunk_index + 1} · {hit.score.toFixed(3)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-secondary whitespace-pre-wrap leading-relaxed line-clamp-5">
+                        {hit.content}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold text-secondary">
+                Documentos indexados ({libraryDocs.length})
+              </div>
+              {libraryDocs.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-border-subtle p-6 text-center text-xs text-muted space-y-1.5">
+                  <BookOpen className="h-6 w-6 mx-auto opacity-60" aria-hidden="true" />
+                  <p>Subí archivos (.pdf, .md, .txt, .json, .csv, .html) o generá reportes.</p>
+                  <p>Los agentes podrán consultarlos con `library.search`.</p>
+                </div>
+              ) : (
+                libraryDocs.map((doc) => (
+                  <div
+                    key={doc.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-medium text-foreground truncate">{doc.title}</span>
+                        <span className="rounded border border-border-subtle bg-elevated px-1.5 py-0.25 font-mono text-[9.5px] text-muted shrink-0">
+                          {doc.source_type}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-muted font-mono">
+                        {doc.chunk_count} fragmentos · {formatBytes(doc.byte_size)} · {doc.status}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        title="Re-indexar documento"
+                        aria-label={`Re-indexar ${doc.title}`}
+                        onClick={() => void handleReindexLibraryDoc(doc)}
+                        className="rounded-lg p-1.5 text-muted hover:text-foreground hover:bg-elevated cursor-pointer"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Eliminar de Biblioteca"
+                        aria-label={`Eliminar ${doc.title}`}
+                        onClick={() => void handleDeleteLibraryDoc(doc)}
+                        className="rounded-lg p-1.5 text-muted hover:text-danger hover:bg-red-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
       {/* Barra superior de filtros */}
       <div className="shrink-0 border-b border-border-subtle bg-surface/60 px-3.5 py-2.5 space-y-2">
         <div className="flex items-center gap-2">
@@ -758,6 +1057,8 @@ export function FilesPanel({
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

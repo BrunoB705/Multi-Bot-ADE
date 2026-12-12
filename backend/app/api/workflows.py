@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import secrets
 from datetime import datetime
 from typing import Any, Literal
 
@@ -99,9 +101,18 @@ class WorkflowOut(BaseModel):
     next_run_at: datetime | None
     last_run_at: datetime | None
     last_status: str | None
+    webhook_enabled: bool = False
+    has_webhook_token: bool = False
     created_at: datetime
     updated_at: datetime
     latest_run: WorkflowRunOut | None = None
+
+
+class WorkflowWebhookTokenOut(BaseModel):
+    workflow_id: str
+    webhook_enabled: bool
+    webhook_url: str
+    token: str
 
 
 class WorkflowRunTriggerRequest(BaseModel):
@@ -180,7 +191,12 @@ async def _serialize_workflow(
         else None
     )
     out = WorkflowOut.model_validate(wf, from_attributes=True)
-    return out.model_copy(update={"latest_run": latest_out})
+    return out.model_copy(
+        update={
+            "has_webhook_token": bool(wf.webhook_token_hash),
+            "latest_run": latest_out,
+        }
+    )
 
 
 @router.get("/templates", response_model=list[WorkflowTemplateOut])
@@ -626,3 +642,48 @@ async def decide_workflow_node_approval(
     await session.commit()
     await session.refresh(updated)
     return await _serialize_workflow_run(session, updated, include_nodes=True)
+
+
+@router.post("/{workflow_id}/webhook-token", response_model=WorkflowWebhookTokenOut)
+async def rotate_workflow_webhook_token(
+    project_id: str,
+    workflow_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowWebhookTokenOut:
+    await get_owned_project(project_id, current_user, session)
+    wf = await session.get(Workflow, workflow_id)
+    if wf is None or wf.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Flujo de trabajo no encontrado"
+        )
+    raw_token = secrets.token_urlsafe(32)
+    wf.webhook_token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    wf.webhook_enabled = True
+    await session.commit()
+    return WorkflowWebhookTokenOut(
+        workflow_id=wf.id,
+        webhook_enabled=True,
+        webhook_url=f"/api/v1/webhooks/workflows/{wf.id}",
+        token=raw_token,
+    )
+
+
+@router.delete("/{workflow_id}/webhook-token", response_model=WorkflowOut)
+async def disable_workflow_webhook(
+    project_id: str,
+    workflow_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowOut:
+    await get_owned_project(project_id, current_user, session)
+    wf = await session.get(Workflow, workflow_id)
+    if wf is None or wf.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Flujo de trabajo no encontrado"
+        )
+    wf.webhook_enabled = False
+    wf.webhook_token_hash = None
+    await session.commit()
+    await session.refresh(wf)
+    return await _serialize_workflow(session, wf)

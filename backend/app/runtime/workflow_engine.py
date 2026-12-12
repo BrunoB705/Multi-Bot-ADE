@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import ipaddress
 import re
 import time
 from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
+import httpx
 from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +43,7 @@ from app.infrastructure.db.models import (
     BoardNote,
     Conversation,
     Message,
+    SecretCredential,
     ToolExecution,
     Workflow,
     WorkflowNodeRun,
@@ -1025,6 +1029,41 @@ def _edge_matches_branch(
     return True
 
 
+async def _validate_public_webhook_url(
+    url: str,
+    *,
+    allow_mock_http: bool = False,
+) -> str:
+    """Valida URL de webhook saliente contra SSRF (rechaza localhost e IPs no públicas)."""
+    parsed = urlparse(url)
+    allowed_schemes = ("https", "http") if allow_mock_http else ("https",)
+    if parsed.scheme not in allowed_schemes or not parsed.hostname:
+        expected = "https válido" if not allow_mock_http else "http/https válido"
+        raise ValueError(f"La URL del webhook debe usar {expected}.")
+
+    host = parsed.hostname.lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
+        raise PermissionError("Destino 'localhost' bloqueado por seguridad SSRF.")
+
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address]
+    try:
+        addresses = [ipaddress.ip_address(host)]
+    except ValueError:
+        if allow_mock_http:
+            addresses = []
+        else:
+            try:
+                resolved = await asyncio.get_running_loop().getaddrinfo(host, None)
+            except OSError:
+                resolved = []
+            addresses = [ipaddress.ip_address(str(info[4][0]).split("%")[0]) for info in resolved]
+
+    for addr in addresses:
+        if not addr.is_global:
+            raise PermissionError(f"Destino '{host}' resuelve a una IP no pública (bloqueado).")
+    return url
+
+
 async def _execute_output_node_action(
     session: AsyncSession,
     *,
@@ -1153,6 +1192,47 @@ async def _execute_output_node_action(
         session.add(note)
         await session.flush()
         meta["board_note_id"] = note.id
+
+    elif out_kind == "webhook":
+        raw_url = render_template(
+            str(data.get("webhookUrl") or "").strip(),
+            input_text=input_text,
+            node_outputs=node_outputs,
+        )
+        if not raw_url:
+            raise ValueError("El nodo Salida Webhook requiere una URL de destino.")
+        tool_gw = getattr(runtime, "_tool_gateway", None)
+        http_transport = getattr(tool_gw, "_http_transport", None) if tool_gw else None
+        target_url = await _validate_public_webhook_url(
+            raw_url,
+            allow_mock_http=http_transport is not None,
+        )
+        headers: dict[str, str] = {"User-Agent": "mb-ade-workflow/1.0"}
+        cred_id = str(data.get("webhookCredentialId") or "").strip()
+        vault = getattr(runtime, "_vault", None)
+        if cred_id and vault is not None:
+            cred = await session.get(SecretCredential, cred_id)
+            if cred is not None and cred.project_id in (None, wf_run.project_id):
+                headers["Authorization"] = f"Bearer {vault.decrypt(cred.encrypted_value)}"
+        payload = {
+            "workflow_id": wf_run.workflow_id,
+            "workflow_name": workflow_name,
+            "workflow_run_id": wf_run.id,
+            "node_id": nid,
+            "title": title,
+            "body": body,
+        }
+        client_kwargs: dict[str, Any] = {"timeout": 15.0}
+        if http_transport is not None:
+            client_kwargs["transport"] = http_transport
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            resp = await client.post(target_url, headers=headers, json=payload)
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"Webhook saliente respondió HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+        meta["webhook_url"] = target_url
+        meta["webhook_status_code"] = resp.status_code
 
     else:
         raise ValueError(f"Tipo de salida no soportado: '{out_kind}'")
@@ -1371,6 +1451,8 @@ async def execute_workflow_run(
                 t_kind = str(data.get("triggerKind") or "manual")
                 if t_kind == "input":
                     out_text = initial_input or str(data.get("inputText") or "").strip()
+                elif t_kind == "webhook":
+                    out_text = initial_input or str(data.get("payloadText") or "").strip()
                 else:
                     out_text = initial_input or str(data.get("payloadText") or "").strip()
                 nr.output_text = out_text

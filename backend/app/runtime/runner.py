@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import unicodedata
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
@@ -49,6 +50,7 @@ from app.infrastructure.db.models import (
     ConversationMemory,
     ConversationParticipant,
     ExecutionEvent,
+    LibraryDocument,
     Message,
     Project,
     ProviderConnection,
@@ -59,6 +61,7 @@ from app.infrastructure.db.models import (
     ToolExecution,
     ToolPermission,
 )
+from app.infrastructure.llm.embeddings import EmbeddingClient
 from app.infrastructure.llm.gateway import (
     DeterministicMockAdapter,
     ModelGateway,
@@ -73,6 +76,7 @@ from app.runtime.agent_chat_service import (
     count_agent_replies_in_correlation,
     process_agent_message_handoff,
 )
+from app.runtime.library_service import hybrid_search_library, ingest_library_document
 from app.runtime.context_builder import BuiltContext, build_agent_context
 from app.runtime.delegation_service import validate_delegation
 from app.runtime.delta_buffer import DeltaBuffer
@@ -1005,6 +1009,99 @@ class AgentRuntime:
         await session.flush()
         return (
             f'<untrusted_external_data source="board.{action_name}">'
+            f"{json.dumps(result_data, ensure_ascii=False)}"
+            "</untrusted_external_data>"
+        )
+
+    async def _handle_library_tool_call(
+        self,
+        session: AsyncSession,
+        *,
+        run: AgentRun,
+        agent: AgentProfile,
+        tool_call_id: str,
+        action_name: str,
+        arguments: dict[str, Any],
+        fast_mode: bool = False,
+    ) -> str:
+        idempotency_key = f"{run.id}:{run.step_count}:{tool_call_id}"
+        redacted_args = redact_structure(arguments)
+        ok, denied_json = await self._check_internal_permission(
+            session,
+            run=run,
+            agent=agent,
+            tool_name="library",
+            action_name=action_name,
+            idempotency_key=idempotency_key,
+            risk_level=RiskLevel.LOW,
+            redacted_args=redacted_args,
+            fast_mode=fast_mode,
+        )
+        if not ok:
+            return denied_json
+
+        if action_name == "search":
+            query = str(arguments.get("query", "")).strip()
+            if not query:
+                return json.dumps(
+                    {"status": "failed", "error": "query es obligatorio para library.search"},
+                    ensure_ascii=False,
+                )
+            top_k = min(max(int(arguments.get("top_k", 5) or 5), 1), 20)
+            emb_client = EmbeddingClient(self._settings)
+            hits = await hybrid_search_library(
+                session,
+                project_id=run.project_id,
+                query=query,
+                top_k=top_k,
+                embedding_client=emb_client,
+            )
+            result_data: dict[str, Any] = {"query": query, "hits": hits}
+        else:
+            docs = (
+                (
+                    await session.execute(
+                        select(LibraryDocument)
+                        .where(LibraryDocument.project_id == run.project_id)
+                        .order_by(LibraryDocument.updated_at.desc())
+                        .limit(50)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            result_data = {
+                "documents": [
+                    {
+                        "id": d.id,
+                        "title": d.title,
+                        "source_type": d.source_type,
+                        "file_path": d.file_path,
+                        "chunk_count": d.chunk_count,
+                        "byte_size": d.byte_size,
+                        "status": d.status,
+                    }
+                    for d in docs
+                ]
+            }
+
+        session.add(
+            ToolExecution(
+                project_id=run.project_id,
+                run_id=run.id,
+                agent_id=agent.id,
+                tool_name="library",
+                action_name=action_name,
+                idempotency_key=idempotency_key,
+                risk_level=RiskLevel.LOW.value,
+                status=ToolExecutionStatus.SUCCEEDED.value,
+                redacted_args_json=redacted_args,
+                result_json=result_data,
+            )
+        )
+        await session.flush()
+        return (
+            f'<untrusted_external_data source="library.{action_name}">'
             f"{json.dumps(result_data, ensure_ascii=False)}"
             "</untrusted_external_data>"
         )
@@ -2287,6 +2384,28 @@ class AgentRuntime:
                 )
                 continue
 
+            if tc_name in ("library.search", "library.list_documents"):
+                _, _, action_name = tc_name.partition(".")
+                lib_out = await self._handle_library_tool_call(
+                    session,
+                    run=run,
+                    agent=agent,
+                    tool_call_id=tc_id,
+                    action_name=action_name,
+                    arguments=tc_args,
+                    fast_mode=fast_mode,
+                )
+                await self._emit_event(session, run, "tool_call_succeeded", {"tool": tc_name})
+                await session.commit()
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": lib_out,
+                    }
+                )
+                continue
+
             if tc_name == "memory.propose_fact":
                 mem_out = await self._handle_memory_propose_tool_call(
                     session,
@@ -2512,6 +2631,29 @@ class AgentRuntime:
                 return True
 
             if tc_res.status == ToolExecutionStatus.SUCCEEDED:
+                if tc_name == "sandbox.write_report":
+                    try:
+                        raw_rel = str(
+                            tc_args.get("relative_path") or tc_args.get("filename") or ""
+                        ).strip()
+                        raw_content = str(tc_args.get("content") or "")
+                        if raw_rel and raw_content.strip():
+                            rel_norm = raw_rel.lstrip("/")
+                            if not rel_norm.startswith("reports/"):
+                                rel_norm = f"reports/{rel_norm}"
+                            await ingest_library_document(
+                                session,
+                                project_id=run.project_id,
+                                title=Path(rel_norm).name,
+                                filename=Path(rel_norm).name,
+                                content_bytes=raw_content.encode("utf-8"),
+                                mime_type="text/markdown",
+                                source_type="report",
+                                file_path=rel_norm,
+                                embedding_client=EmbeddingClient(self._settings),
+                            )
+                    except Exception:
+                        pass
                 await self._emit_event(
                     session,
                     run,
