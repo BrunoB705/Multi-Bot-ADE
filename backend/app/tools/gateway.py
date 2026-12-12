@@ -1581,6 +1581,36 @@ class ToolGateway:
             )
         ).scalar_one_or_none()
 
+        if isinstance(arguments.get("_parse_error"), str):
+            err_msg = (
+                f"Argumentos JSON inválidos o truncados para {full_tool_name} "
+                "(posible límite de tokens de salida). Reducí el tamaño del contenido, "
+                "usá un formato más compacto o dividilo en partes."
+            )
+            exec_row = existing_exec or ToolExecution(
+                project_id=project_id,
+                run_id=run_id,
+                agent_id=agent_id,
+                tool_name=tool_name,
+                action_name=action_name,
+                idempotency_key=idempotency_key,
+                risk_level=risk_level.value,
+                status=ToolExecutionStatus.FAILED.value,
+                redacted_args_json=redacted_args,
+                error_message=err_msg,
+            )
+            if existing_exec is None:
+                session.add(exec_row)
+            else:
+                existing_exec.status = ToolExecutionStatus.FAILED.value
+                existing_exec.error_message = err_msg
+            await session.flush()
+            return ToolGatewayResult(
+                status=ToolExecutionStatus.FAILED,
+                tool_execution_id=exec_row.id,
+                error_message=err_msg,
+            )
+
         approval_to_consume: Approval | None = None
         if needs_approval:
             appr_stmt = (

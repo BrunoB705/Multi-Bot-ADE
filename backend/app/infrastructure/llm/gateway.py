@@ -116,6 +116,7 @@ class ModelResponse:
     ttft_ms: int | None = None
     provider_name: str = "mock"
     model_id: str = "mock-default"
+    finish_reason: str | None = None
 
 
 class ModelGatewayError(RuntimeError):
@@ -231,7 +232,9 @@ class OpenAICompatibleAdapter:
                 ) from exc
 
         ttft_ms = int((time.monotonic() - started) * 1000)
-        choice = completion.choices[0].message
+        choice_obj = completion.choices[0]
+        finish_reason = getattr(choice_obj, "finish_reason", None)
+        choice = choice_obj.message
         parsed_calls: list[ModelToolCall] = []
         for tc in choice.tool_calls or []:
             raw_args = tc.function.arguments or "{}"
@@ -257,6 +260,7 @@ class OpenAICompatibleAdapter:
             ttft_ms=ttft_ms,
             provider_name=self._provider_name,
             model_id=model_id,
+            finish_reason=str(finish_reason) if finish_reason is not None else None,
         )
 
     async def stream_complete(
@@ -329,6 +333,7 @@ class OpenAICompatibleAdapter:
         tool_acc: dict[int, dict[str, str]] = {}
         usage_obj: Any = None
         ttft_ms: int | None = None
+        finish_reason: str | None = None
 
         try:
             async for chunk in stream:
@@ -337,6 +342,9 @@ class OpenAICompatibleAdapter:
                 choices = getattr(chunk, "choices", None) or []
                 if not choices:
                     continue
+                chunk_finish = getattr(choices[0], "finish_reason", None)
+                if chunk_finish:
+                    finish_reason = str(chunk_finish)
                 delta = getattr(choices[0], "delta", None)
                 if delta is None:
                     continue
@@ -392,6 +400,7 @@ class OpenAICompatibleAdapter:
             ttft_ms=ttft_ms if ttft_ms is not None else int((time.monotonic() - started) * 1000),
             provider_name=self._provider_name,
             model_id=model_id,
+            finish_reason=finish_reason,
         )
 
 

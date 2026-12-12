@@ -249,3 +249,21 @@ async def test_write_report_tool_and_routine_context_and_avatar_shapes(tmp_path:
         files_res = client.get(f"/api/v1/projects/{pid}/files")
         assert files_res.status_code == 200
         assert any(item["path"] == "reports/chequeo-diario.md" for item in files_res.json())
+
+        # Si los argumentos del LLM llegaron truncados (_parse_error), debe fallar con mensaje claro
+        async with app.state.session_factory() as session:
+            trunc_result = await gateway.execute(
+                session,
+                project_id=pid,
+                agent_id=agent_id,
+                run_id=run.id,
+                step_index=2,
+                tool_call_id="tc_write_report_trunc",
+                full_tool_name="sandbox.write_report",
+                arguments={"_parse_error": '{"relative_path":"Kronii.json","content":"{"}'},
+            )
+            await session.commit()
+            assert trunc_result.status == ToolExecutionStatus.FAILED
+            assert trunc_result.error_message is not None
+            assert "Argumentos JSON inválidos o truncados" in trunc_result.error_message
+            assert "relative_path es obligatorio" not in trunc_result.error_message

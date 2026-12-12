@@ -87,3 +87,55 @@ async def test_openai_compatible_adapter_propagates_reasoning_effort_with_fallba
     assert len(seen_calls) == 2
     assert seen_calls[0]["reasoning_effort"] == "high"
     assert "reasoning_effort" not in seen_calls[1]
+
+
+async def test_openai_compatible_adapter_captures_finish_reason_on_truncated_tool_call() -> None:
+    class _FakeTruncatedCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="length",
+                        message=SimpleNamespace(
+                            content="",
+                            tool_calls=[
+                                SimpleNamespace(
+                                    id="tc_trunc_1",
+                                    function=SimpleNamespace(
+                                        name="sandbox_write_report",
+                                        arguments='{"relative_path":"Kronii.json","content":"{\\"thread\\":',
+                                    ),
+                                )
+                            ],
+                        ),
+                    )
+                ],
+                usage=SimpleNamespace(
+                    prompt_tokens=100,
+                    completion_tokens=3072,
+                    prompt_tokens_details=None,
+                    completion_tokens_details=None,
+                ),
+            )
+
+    adapter = OpenAICompatibleAdapter(
+        base_url="http://localhost:9999/v1", api_key="sk-test", provider_name="test"
+    )
+    adapter._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=_FakeTruncatedCompletions())
+    )
+
+    resp = await adapter.complete(
+        model_id="test-model",
+        messages=[{"role": "user", "content": "Generar reporte"}],
+        tools=[
+            {
+                "type": "function",
+                "function": {"name": "sandbox.write_report", "parameters": {}},
+            }
+        ],
+    )
+    assert resp.finish_reason == "length"
+    assert len(resp.tool_calls) == 1
+    assert resp.tool_calls[0].name == "sandbox.write_report"
+    assert "_parse_error" in resp.tool_calls[0].arguments

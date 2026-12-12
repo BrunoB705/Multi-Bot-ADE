@@ -2112,6 +2112,7 @@ class AgentRuntime:
         tool_calls: list[dict[str, Any]],
         deferred_tools_by_name: dict[str, dict[str, Any]] | None = None,
         fast_mode: bool = False,
+        finish_reason: str | None = None,
     ) -> bool:
         """Ejecuta un lote de tool calls en orden.
 
@@ -2185,6 +2186,39 @@ class AgentRuntime:
                 "tool_call_requested",
                 {"tool": tc_name, "tool_call_id": tc_id},
             )
+
+            if isinstance(tc_args.get("_parse_error"), str) and tc_name in {
+                "orchestrator.delegate_task",
+                "task.request_human_input",
+                "board.post_note",
+                "board.list_notes",
+                "task.list",
+                "task.create",
+                "task.complete",
+            }:
+                parse_err = (
+                    f"Argumentos JSON inválidos o truncados para {tc_name} "
+                    "(posible límite de tokens de salida). Reducí el tamaño del contenido "
+                    "o dividilo en partes."
+                )
+                await self._emit_event(
+                    session,
+                    run,
+                    "tool_call_failed",
+                    {"tool": tc_name, "status": "failed", "error": parse_err},
+                )
+                await session.commit()
+                err_payload: dict[str, Any] = {"status": "failed", "error": parse_err}
+                if finish_reason == "length":
+                    err_payload["finish_reason"] = "length"
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": json.dumps(err_payload, ensure_ascii=False),
+                    }
+                )
+                continue
 
             if tc_name == "orchestrator.delegate_task":
                 paused, del_output = await self._handle_delegation_tool_call(
@@ -2495,10 +2529,10 @@ class AgentRuntime:
                         "error": tc_res.error_message,
                     },
                 )
-                tool_content = json.dumps(
-                    {"status": tc_res.status.value, "error": tc_res.error_message},
-                    ensure_ascii=False,
-                )
+                err_payload = {"status": tc_res.status.value, "error": tc_res.error_message}
+                if finish_reason == "length" and isinstance(tc_args.get("_parse_error"), str):
+                    err_payload["finish_reason"] = "length"
+                tool_content = json.dumps(err_payload, ensure_ascii=False)
             await session.commit()
 
             messages.append(
@@ -3438,6 +3472,7 @@ class AgentRuntime:
                 tool_calls=batch,
                 deferred_tools_by_name=deferred_tools_by_name,
                 fast_mode=is_fast_mode,
+                finish_reason=response.finish_reason,
             )
             if paused:
                 return run

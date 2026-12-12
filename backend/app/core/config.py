@@ -66,10 +66,10 @@ class Settings(BaseSettings):
     turn_director_timeout_seconds: float = 12.0
     turn_director_history_window: int = 10
     turn_director_max_output_tokens: int = 400
-    # Techos de tokens de salida equilibrados
-    default_max_output_tokens: int = 3072
-    agent_chat_max_output_tokens: int = 2048
-    agent_reply_max_output_tokens: int = 1200
+    # Techos de tokens de salida equilibrados (con margen para reasoning + tool calls grandes)
+    default_max_output_tokens: int = 8192
+    agent_chat_max_output_tokens: int = 4096
+    agent_reply_max_output_tokens: int = 2048
     # Lazy tool catalog para reducir tokens de input en turnos conversacionales
     enable_lazy_tool_catalog: bool = True
     # Techo de tools de riesgo medio (board.post_note, task.request_human_input,
