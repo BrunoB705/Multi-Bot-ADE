@@ -32,12 +32,15 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Documentación privada y artefactos generados
-docs/
+# Documentación privada, borradores y artefactos generados
+docs/IDEAS.md
+docs/PRODUCT.md
+docs/implementation-plan.md
+docs/risks-and-spikes.md
+docs/superpowers/
+docs/guia-de-uso.pdf
 multi_bot_ade_planning_brief.md
 design-system/multi-bot-ade/MASTER.md
-desktop/README.md
-mobile/README.md
 frontend/AGENTS.md
 scripts/build-guide-pdf.mjs
 sandbox_workspace/

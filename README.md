@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/icon.png" alt="Multi-Bot ADE" width="120" height="120" />
   <h1>Multi-Bot ADE (<code>mb-ade</code>)</h1>
-  <p>Plataforma personal de orquestación y operación de agentes de IA persistentes con roles especializados, memoria durable, aprobaciones humanas, ejecución asíncrona verificable, integración MCP (Playwright, GitHub, HTTP) y soporte nativo para <code>opencode_cli</code> con Git worktrees aislados.</p>
+  <p>Plataforma personal de orquestación y operación de agentes de IA persistentes con roles especializados, memoria durable, flujos visuales, aprobaciones humanas, ejecución asíncrona verificable, integración MCP (Playwright, GitHub, HTTP) y soporte nativo para proveedores CLI/ACP (<code>opencode_cli</code>, <code>Gemini CLI</code>, <code>Antigravity CLI</code>) con Git worktrees aislados.</p>
   <p>
     <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" height="20" />
     <img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" height="20" />
@@ -46,12 +46,13 @@
 
 ## Características principales
 
-- **Bots persistentes con personalidad y presets (`SKILL.md`):** creá agentes con rol (`@coder`, `@frontend`, `@backend`, `@reviewer`, `@qa`, `@researcher`, `@coordinator`), avatar personalizable (`BotAvatar`), presupuesto diario de tokens y modelo/proveedor independiente.
-- **Chats 1:1 y Salas grupales orquestadas:** menciones `@slug` y `@todos`, respuestas citadas, modos *Equipo natural* y *Debate guiado* (Turn Director), diálogo controlado entre agentes (`max_agent_hops`) y botón de detención inmediata.
-- **Panel derecho operativo y redimensionable:** alterná entre **Tareas & Aprobaciones**, **Board** (notas pasivas), **Memoria** (propuestas aprobables por humanos), **Activity**, **Rutinas** y **Voz** sin salir de la conversación.
-- **Motor dual (API LLM + `opencode_cli` nativo):** conectá proveedores OpenAI-compatible/OpenCode Go o ejecutá `opencode` real en el worker con sesiones persistentes, `--variant` (`reasoning_effort`) y **Git worktrees aislados** por agente con diff, resumen automático y merge a `main`.
+- **Bots persistentes con personalidad y skills dinámicas (`SKILL.md`):** creá agentes con rol (`@coder`, `@frontend`, `@backend`, `@reviewer`, `@qa`, `@researcher`, `@coordinator`, `@monitor`, `@instructor`), avatar personalizable (`BotAvatar` con formas y colores), presupuesto diario de tokens, modelo/proveedor independiente y skills dinámicas importables (`always` o `on_demand`).
+- **Chats 1:1 y Salas grupales orquestadas:** menciones `@slug` y `@todos`, respuestas citadas, adjuntos (archivos e imágenes), modos *Equipo natural* y *Debate guiado* (Turn Director), diálogo controlado entre agentes (`max_agent_hops`), cola FIFO visible por agente y botón de detención inmediata.
+- **Editor visual de Flujos de Trabajo (*Workflows Studio*):** armá pipelines visuales con nodos de disparo (`manual`, `input`, `schedule`), agentes (`fastMode`, override de modelo), condiciones, aprobaciones humanas, salidas (`chat`, `file`, `board_note`, `notification`), notas adhesivas y galería de plantillas listas para usar.
+- **Panel derecho operativo y redimensionable:** alterná entre **Tareas & Aprobaciones**, **Board** (notas pasivas), **Memoria & Diario Episódico** (hechos aprobables por humanos + monitor de contexto `XX% ctx` con compactación), **Activity** (métricas, traza y cola FIFO), **Archivos & Reportes**, **Browser en Vivo**, **Rutinas** y **Voz** sin salir de la conversación.
+- **Motor multi-proveedor (API LLM + CLI / ACP nativo):** conectá proveedores OpenAI-compatible, descubrimiento local en 1 clic (Ollama / LM Studio), `opencode_cli`, `Gemini CLI (ACP)` y `Antigravity CLI (ACP)` en el worker con sesiones persistentes, `--variant` (`reasoning_effort`) y **Git worktrees aislados** por agente con diff, resumen automático y merge a `main`.
 - **Capa gobernada de herramientas y MCP:** política *deny-by-default* con permisos granulares (`allow_auto`, `require_approval`, `deny`), secretos cifrados con Fernet, redacción automática de tokens y cliente **MCP Streamable HTTP** (`playwright-mcp` incluido en Docker).
-- **Rutinas y Bandeja Activa global:** automatizaciones periódicas con publicación directa en el chat 1:1 del bot, contador de ejecuciones y notificaciones en tiempo real vía SSE (`Last-Event-ID`).
+- **Rutinas avanzadas y Cliente Desktop (Tauri v2):** automatizaciones por intervalo, **Cron** con zona horaria IANA o disparo único (`once`) y modo directo; además de cliente nativo en `desktop/` con **System Tray**, notificaciones nativas y auto-arranque de Docker.
 
 ---
 
@@ -59,15 +60,18 @@
 
 ```mermaid
 flowchart LR
-  Web["Next.js 16 + Tailwind v4<br/>(/workspace · SSE)"] -->|REST + SSE| API["FastAPI + SQLAlchemy 2.0<br/>(Auth · ToolGateway · Vault)"]
-  API --> DB[("PostgreSQL 18<br/>Estado + Cola SKIP LOCKED")]
-  Worker["Worker Asíncrono<br/>(LLM + opencode_cli + Rutinas)"] <--> DB
+  Web["Next.js 16 + Tailwind v4<br/>(/workspace · Workflows · SSE)"] -->|REST + SSE| API["FastAPI + SQLAlchemy 2.0<br/>(Auth · ToolGateway · Vault)"]
+  Desktop["Desktop · Tauri v2"] -.->|Webview| Web
+  API <--> DB[("PostgreSQL 18<br/>Estado · SKIP LOCKED · LISTEN/NOTIFY")]
+  Worker["Worker Asíncrono<br/>(LLM · CLI/ACP · Rutinas · Workflows)"] <--> DB
   Worker --> MCP["MCP Streamable HTTP<br/>(playwright-mcp / externos)"]
   Worker --> Git["Git Worktrees Aislados"]
 ```
 
-- **Backend (`backend/`):** Python 3.12+ · FastAPI · SQLAlchemy 2.0 Async · Alembic · Cola transaccional sobre PostgreSQL 18 (`SKIP LOCKED`).
-- **Frontend (`frontend/`):** Next.js 16 (App Router, TypeScript) · Tailwind CSS v4 · Componentes modulares + `EventSource` SSE.
+- **Backend (`backend/`):** Python 3.12+ · FastAPI · SQLAlchemy 2.0 Async · Alembic · Cola transaccional (`SKIP LOCKED`) y pub/sub reactivo (`LISTEN/NOTIFY`) sobre PostgreSQL 18.
+- **Frontend (`frontend/`):** Next.js 16 (App Router, TypeScript) · Tailwind CSS v4 · React Flow (*Workflows Studio*) + `EventSource` SSE.
+- **Desktop (`desktop/`):** Tauri v2 (Rust) con System Tray, notificaciones nativas y gestión automática de Docker Compose.
+- **Mobile (`mobile/`):** Cliente liviano en Expo / React Native para supervisión, aprobaciones rápidas y respuestas humanas.
 - **Infraestructura (`docker-compose.yml`):** `db` (Postgres 18), `api`, `worker`, `web` y `playwright-mcp` listos para levantar con un comando.
 
 ---
@@ -133,22 +137,42 @@ pnpm dev
 
 ```text
 ├── assets/
-│   ├── icon.png          # Icono oficial del proyecto
-│   └── screenshots/      # Capturas de pantalla para documentación
+│   ├── icon.png            # Icono oficial del proyecto
+│   └── screenshots/        # Capturas de pantalla para documentación
 ├── backend/
 │   ├── app/
-│   │   ├── api/          # Endpoints REST y stream SSE
-│   │   ├── core/         # Configuración, seguridad, cifrado y redacción
-│   │   ├── infrastructure/ # DB (SQLAlchemy/Alembic), Git worktrees y LiveKit
+│   │   ├── api/            # Endpoints REST v1 y stream SSE
+│   │   ├── core/           # Configuración, seguridad, cifrado y redacción
+│   │   ├── domain/         # Enums de estado y contratos puros
+│   │   ├── infrastructure/ # DB (SQLAlchemy/Alembic), RealtimeBus, Git worktrees, LLM/ACP y LiveKit
+│   │   ├── orchestration/  # Parser @menciones, turnos grupales y anti-ciclos
 │   │   ├── presets/skills/ # Plantillas SKILL.md por rol
-│   │   ├── runtime/      # Scheduler, context builder, runners LLM y opencode_cli
-│   │   └── tools/        # ToolGateway y bridge MCP Streamable HTTP
-│   └── tests/            # Tests unitarios y de integración
+│   │   ├── runtime/        # Scheduler, Workflows, ContextBuilder, runners LLM y CLI/ACP
+│   │   └── tools/          # ToolGateway (43 tools), catálogo lazy y bridge MCP
+│   └── tests/              # Tests unitarios, integración y fallos
+├── desktop/                # Cliente de escritorio Tauri v2 (Windows/macOS/Linux)
+├── docs/                   # Documentación técnica, guía de uso y ADRs
 ├── frontend/
 │   ├── src/
-│   │   ├── app/          # Rutas Next.js (/login, /workspace)
-│   │   ├── components/   # BotAvatar, sidebar, chat editorial, composer y panel derecho
-│   │   └── features/     # Activity, Memory, Settings, Voice & Routines
-│   └── tests/e2e/        # Suite E2E con Playwright
+│   │   ├── app/            # Rutas Next.js (/login, /workspace)
+│   │   ├── components/     # BotAvatar, sidebar, chat editorial, búsqueda Ctrl+K y panel derecho
+│   │   └── features/       # Activity, Files & Browser Live, Memory, Settings, Voice, Routines & Workflows
+│   └── tests/e2e/          # Suite E2E con Playwright
+├── infra/                  # Entrypoints y configuración de servicios (playwright-mcp)
+├── mobile/                 # Cliente móvil Expo / React Native
+├── scripts/                # Helpers de arranque nativo y navegador de agentes (CDP)
 └── docker-compose.yml
 ```
+
+---
+
+## Documentación
+
+- **[Guía de uso](docs/guia-de-uso.md):** recorrido funcional de todo el workspace, pestañas, flujos de trabajo y recetas.
+- **[Arquitectura](docs/architecture.md):** topología de servicios, tiempo real (`RealtimeBus` + SSE), motores LLM/CLI/ACP y fronteras de módulos.
+- **[Modelo de dominio](docs/domain-model.md):** entidades persistidas, estados derivados de agentes y máquinas de estado.
+- **[Modelo de seguridad](docs/security-model.md):** política *deny-by-default*, matriz de riesgo, aprobaciones `args_sha256`, modos ACP y aislamiento.
+- **[Catálogo de herramientas](docs/tool-catalog.md):** inventario completo de las 43 herramientas nativas, catálogo lazy y puente MCP.
+- **[Estrategia de testing](docs/testing-strategy.md):** niveles de prueba y comandos de verificación.
+- **[Decisiones de arquitectura (ADRs)](docs/decisions/index.md):** registro histórico y restricciones clave.
+- **[Cliente Desktop](desktop/README.md)** y **[Cliente Mobile](mobile/README.md)**.
