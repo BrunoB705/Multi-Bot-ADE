@@ -889,3 +889,56 @@ class LibraryChunk(Base, TimestampMixin):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     token_estimate: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     embedding_json: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
+
+
+class ChannelBridgeConfig(Base, TimestampMixin):
+    """Configuración del puente bidireccional con Telegram o Discord."""
+
+    __tablename__ = "channel_bridge_configs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    platform: Mapped[str] = mapped_column(String(24), unique=True, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    bot_token_credential_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("secret_credentials.id", ondelete="SET NULL"), nullable=True
+    )
+    allowed_external_user_ids_json: Mapped[list[str]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    default_project_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True
+    )
+    default_conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+    )
+    notify_approvals: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ChannelBinding(Base, TimestampMixin):
+    """Mapeo explícito entre un chat/canal externo y una sala del proyecto."""
+
+    __tablename__ = "channel_bindings"
+    __table_args__ = (
+        UniqueConstraint(
+            "platform", "external_chat_id", name="uq_channel_binding_platform_chat"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    bridge_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("channel_bridge_configs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    platform: Mapped[str] = mapped_column(String(24), nullable=False)
+    external_chat_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    external_label: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )

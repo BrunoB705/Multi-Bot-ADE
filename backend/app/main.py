@@ -16,6 +16,7 @@ from app.api.auth import router as auth_router
 from app.api.automation import global_router as global_routines_router
 from app.api.automation import router as automation_router
 from app.api.browser_live import router as browser_live_router
+from app.api.channels import router as channels_router
 from app.api.conversations import router as conversations_router
 from app.api.deps import bootstrap_owner_user
 from app.api.files import router as files_router
@@ -24,6 +25,7 @@ from app.api.handoff_rules import router as handoff_rules_router
 from app.api.inbox_and_push import router as inbox_and_push_router
 from app.api.integrations import router as integrations_router
 from app.api.library import router as library_router
+from app.api.onboarding import router as onboarding_router
 from app.api.projects import router as projects_router
 from app.api.runs_and_approvals import router as runs_and_approvals_router
 from app.api.search import router as search_router
@@ -108,6 +110,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(workflows_router)
     app.include_router(webhooks_router)
     app.include_router(library_router)
+    app.include_router(channels_router)
+    app.include_router(onboarding_router)
     return app
 
 

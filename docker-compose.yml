@@ -62,6 +62,8 @@ services:
       - ./sandbox_workspace:/app/sandbox_workspace
       - ade_opencode_data:/root/.local/share/opencode
       - ade_gemini_data:/root/.gemini
+      - ade_claude_data:/root/.claude
+      - ade_codex_data:/root/.codex
       - ade_pnpm_store:/root/.pnpm-store
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -111,4 +113,6 @@ volumes:
   ade_pgdata:
   ade_opencode_data:
   ade_gemini_data:
+  ade_claude_data:
+  ade_codex_data:
   ade_pnpm_store:

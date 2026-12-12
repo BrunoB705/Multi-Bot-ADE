@@ -658,6 +658,66 @@ export interface LibrarySearchHit {
   vector_score: number;
 }
 
+export interface ChannelBridgeItem {
+  id: string;
+  platform: "telegram" | "discord";
+  is_enabled: boolean;
+  bot_token_credential_id: string | null;
+  allowed_external_user_ids_json: string[];
+  default_project_id: string | null;
+  default_conversation_id: string | null;
+  notify_approvals: boolean;
+  last_status: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChannelBindingItem {
+  id: string;
+  bridge_id: string;
+  platform: "telegram" | "discord";
+  external_chat_id: string;
+  external_label: string;
+  project_id: string;
+  conversation_id: string;
+  created_at: string;
+}
+
+export interface DetectedCliItem {
+  provider_type: string;
+  label: string;
+  binary: string;
+  detected: boolean;
+  default_base_url: string;
+  default_model: string;
+}
+
+export interface OnboardingTeamPresetItem {
+  id: string;
+  name: string;
+  description: string;
+  slugs: string[];
+}
+
+export interface OnboardingStatus {
+  needs_onboarding: boolean;
+  projects_count: number;
+  providers_count: number;
+  agents_count: number;
+  detected_clis: DetectedCliItem[];
+  team_presets: OnboardingTeamPresetItem[];
+}
+
+export interface OnboardingBootstrapResult {
+  project_id: string;
+  project_name: string;
+  provider_id: string | null;
+  conversation_id: string;
+  agent_ids: string[];
+  agent_slugs: string[];
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {}

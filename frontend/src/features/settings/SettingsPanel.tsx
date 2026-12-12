@@ -1,9 +1,10 @@
 "use client";
 
-import { Brain, Cpu, KeyRound, Pencil, RefreshCw, Server, Shield, Trash2 } from "lucide-react";
+import { Brain, Cpu, KeyRound, Pencil, RefreshCw, Server, Shield, Sparkles, Trash2 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useDialog } from "@/components/ThemedDialog";
 import { AgentToolsChecklist } from "@/features/settings/AgentToolsChecklist";
+import { ChannelsBridgeSection } from "@/features/settings/ChannelsBridgeSection";
 import { GitAndHandoffsSection } from "@/features/settings/GitAndHandoffsSection";
 import { SkillsSection } from "@/features/settings/SkillsSection";
 import {
@@ -29,6 +30,7 @@ interface SettingsPanelProps {
   agentPresets?: AgentPresetItem[];
   onRefreshAgents: () => Promise<void>;
   onProjectUpdated?: (updated: Project) => void;
+  onOpenOnboarding?: () => void;
   onError: (msg: string | null) => void;
 }
 
@@ -102,6 +104,7 @@ export function SettingsPanel({
   agentPresets = [],
   onRefreshAgents,
   onProjectUpdated,
+  onOpenOnboarding,
   onError,
 }: SettingsPanelProps) {
   const { confirm } = useDialog();
@@ -393,7 +396,11 @@ export function SettingsPanel({
         ? "acp://gemini-cli"
         : provType === "antigravity_acp" && !provUrl.trim()
           ? "acp://antigravity-cli"
-          : provUrl.trim();
+          : provType === "claude_code_cli" && !provUrl.trim()
+            ? "cli://claude-code"
+            : provType === "codex_cli" && !provUrl.trim()
+              ? "cli://codex"
+              : provUrl.trim();
     if (!provName.trim() || !resolvedUrl) return;
     onError(null);
     try {
@@ -844,6 +851,30 @@ export function SettingsPanel({
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 items-start">
+      {onOpenOnboarding && (
+        <section className="md:col-span-2 rounded-2xl border border-border-subtle bg-surface p-3.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-foreground">
+                Asistente de configuración inicial
+              </p>
+              <p className="text-[11px] text-secondary truncate">
+                Creá otro proyecto completo con proveedor IA, equipo preset y sala inicial en 3 pasos.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenOnboarding}
+            className="rounded-xl border border-border-strong bg-elevated px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover transition-colors cursor-pointer"
+          >
+            Asistente inicial
+          </button>
+        </section>
+      )}
       {/* Secretos Cifrados */}
       <section className="rounded-2xl border border-border-subtle border-l-4 border-l-accent bg-surface p-4 shadow-xs space-y-3">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -923,13 +954,19 @@ export function SettingsPanel({
                     (!provUrl.trim() ||
                       provUrl.trim() === "http://localhost:11434/v1" ||
                       provUrl.trim() === "acp://gemini-cli" ||
-                      provUrl.trim() === "acp://antigravity-cli")
+                      provUrl.trim() === "acp://antigravity-cli" ||
+                      provUrl.trim() === "cli://claude-code" ||
+                      provUrl.trim() === "cli://codex")
                   ) {
                     setProvUrl("https://opencode.ai/zen/go/v1");
                   } else if (nextType === "gemini_acp") {
                     setProvUrl("acp://gemini-cli");
                   } else if (nextType === "antigravity_acp") {
                     setProvUrl("acp://antigravity-cli");
+                  } else if (nextType === "claude_code_cli") {
+                    setProvUrl("cli://claude-code");
+                  } else if (nextType === "codex_cli") {
+                    setProvUrl("cli://codex");
                   }
                 }
               }}
@@ -937,6 +974,12 @@ export function SettingsPanel({
             >
               <option value="antigravity_acp">
                 antigravity_acp (Antigravity CLI vía ACP · modelos de agy)
+              </option>
+              <option value="claude_code_cli">
+                claude_code_cli (Claude Code CLI · claude -p stream-json)
+              </option>
+              <option value="codex_cli">
+                codex_cli (OpenAI Codex CLI · codex exec --json)
               </option>
               <option value="opencode_cli">
                 opencode_cli (motor CLI nativo · sesiones persistentes)
@@ -957,7 +1000,11 @@ export function SettingsPanel({
                 ? "acp://gemini-cli"
                 : provType === "antigravity_acp"
                   ? "acp://antigravity-cli"
-                  : "Base URL (ej: https://opencode.ai/zen/go/v1 o proxy Observability)"
+                  : provType === "claude_code_cli"
+                    ? "cli://claude-code"
+                    : provType === "codex_cli"
+                      ? "cli://codex"
+                      : "Base URL (ej: https://opencode.ai/zen/go/v1 o proxy Observability)"
             }
             className={inputClass}
           />
@@ -1110,7 +1157,9 @@ export function SettingsPanel({
             const isCli =
               p.provider_type === "opencode_cli" ||
               p.provider_type === "gemini_acp" ||
-              p.provider_type === "antigravity_acp";
+              p.provider_type === "antigravity_acp" ||
+              p.provider_type === "claude_code_cli" ||
+              p.provider_type === "codex_cli";
             return (
               <li
                 key={p.id}
@@ -1133,7 +1182,11 @@ export function SettingsPanel({
                             ? "gemini_acp · ACP"
                             : p.provider_type === "antigravity_acp"
                               ? "antigravity_acp · ACP"
-                              : p.provider_type}
+                              : p.provider_type === "claude_code_cli"
+                                ? "claude_code_cli · CLI"
+                                : p.provider_type === "codex_cli"
+                                  ? "codex_cli · CLI"
+                                  : p.provider_type}
                       </span>
                       {linkedSecret && (
                         <span className="rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[10px] text-muted">
@@ -1957,6 +2010,13 @@ export function SettingsPanel({
           </div>
         </form>
       </section>
+
+      {/* Canales Externos (Discord & Telegram) */}
+      <ChannelsBridgeSection
+        projectId={projectId}
+        secrets={secrets}
+        onError={onError}
+      />
 
       {/* Recomendación de Modelos por Rol (OpenCode Go) */}
       <section className="md:col-span-2 rounded-2xl border border-border-subtle border-l-4 border-l-info bg-surface p-4 shadow-xs space-y-3">

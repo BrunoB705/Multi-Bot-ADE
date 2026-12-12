@@ -13,6 +13,7 @@ import structlog
 from app.core.config import Settings, get_settings
 from app.core.security import SecretVault
 from app.domain.enums import JobStatus, RunStatus
+from app.infrastructure.channels import ChannelBridgeManager
 from app.infrastructure.db.base import utcnow
 from app.infrastructure.db.models import AgentProfile, AgentRun, ExecutionEvent, JobQueueItem
 from app.infrastructure.db.session import (
@@ -350,6 +351,15 @@ async def run_worker_loop(settings: Settings | None = None) -> None:
         )
     )
     listener_task = asyncio.create_task(_listen_job_wakeups())
+    channel_manager: ChannelBridgeManager | None = None
+    if cfg.enable_channel_bridges:
+        channel_manager = ChannelBridgeManager(
+            session_factory=session_factory,
+            settings=cfg,
+            secret_vault=runtime._vault,
+            realtime_bus=bus,
+        )
+        await channel_manager.start()
 
     logger.info("worker_started", worker_id=worker_id, max_concurrency=max_conc)
     try:
@@ -380,6 +390,8 @@ async def run_worker_loop(settings: Settings | None = None) -> None:
                 with suppress(TimeoutError):
                     await asyncio.wait_for(wake_event.wait(), timeout=wait_timeout)
     finally:
+        if channel_manager is not None:
+            await channel_manager.stop()
         routines_task.cancel()
         listener_task.cancel()
         if in_flight:

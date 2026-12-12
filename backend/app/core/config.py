@@ -118,6 +118,13 @@ class Settings(BaseSettings):
     # Webhooks entrantes en Workflows
     webhook_max_payload_bytes: int = 262144
 
+    # Puentes bidireccionales externos (Discord & Telegram en worker.py)
+    enable_channel_bridges: bool = False
+
+    # Claude Code CLI & OpenAI Codex CLI
+    claude_code_cli_binary: str = ""
+    codex_cli_binary: str = ""
+
     @field_validator("master_key")
     @classmethod
     def _reject_placeholder_master_key(cls, value: str) -> str:

@@ -20,7 +20,9 @@ from app.core.security import (
 from app.domain.enums import (
     ACP_PROVIDER_TYPES,
     ANTIGRAVITY_ACP_PROVIDER_TYPE,
+    CLAUDE_CODE_CLI_PROVIDER_TYPE,
     CLI_PROVIDER_TYPES,
+    CODEX_CLI_PROVIDER_TYPE,
     GEMINI_ACP_PROVIDER_TYPE,
     ApprovalStatus,
     MessageSenderType,
@@ -47,6 +49,8 @@ from app.infrastructure.git.worktree_service import (
     ensure_active_agent_worktree,
     get_active_agent_worktree,
 )
+from app.infrastructure.llm.claude_code_cli import ClaudeCodeCliAdapter
+from app.infrastructure.llm.codex_cli import CodexCliAdapter
 from app.infrastructure.llm.gemini_acp import AcpPermissionRequest, GeminiAcpAdapter
 from app.infrastructure.llm.opencode_cli import (
     OpenCodeCliAdapter,
@@ -272,20 +276,28 @@ async def execute_cli_provider_run(
     realtime_bus: RealtimeBus | None,
     cli_adapter: Any | None = None,
     gemini_adapter: Any | None = None,
+    claude_code_adapter: Any | None = None,
+    codex_adapter: Any | None = None,
     emit_event: Any,
     next_sequence_fn: Any,
     notify_parent_fn: Any | None = None,
 ) -> AgentRun:
-    """Ejecuta un `AgentRun` con un motor CLI persistente (`opencode_cli` o `gemini_acp`)."""
+    """Ejecuta un `AgentRun` con un motor CLI persistente (OpenCode, Gemini, Claude o Codex)."""
     provider_type = (
         provider.provider_type if provider.provider_type in CLI_PROVIDER_TYPES else "opencode_cli"
     )
     is_acp = provider_type in ACP_PROVIDER_TYPES
     is_antigravity = provider_type == ANTIGRAVITY_ACP_PROVIDER_TYPE
+    is_claude_code = provider_type == CLAUDE_CODE_CLI_PROVIDER_TYPE
+    is_codex = provider_type == CODEX_CLI_PROVIDER_TYPE
     if is_antigravity:
         provider_label = "Antigravity CLI"
     elif provider_type == GEMINI_ACP_PROVIDER_TYPE:
         provider_label = "Gemini CLI"
+    elif is_claude_code:
+        provider_label = "Claude Code CLI"
+    elif is_codex:
+        provider_label = "Codex CLI"
     else:
         provider_label = "OpenCode CLI"
     adapter: Any
@@ -301,6 +313,14 @@ async def execute_cli_provider_run(
         adapter = gemini_adapter or GeminiAcpAdapter(
             binary_path=settings.gemini_cli_binary or None,
             acp_flag=settings.gemini_acp_flag,
+        )
+    elif is_claude_code:
+        adapter = claude_code_adapter or ClaudeCodeCliAdapter(
+            binary_path=settings.claude_code_cli_binary or None,
+        )
+    elif is_codex:
+        adapter = codex_adapter or CodexCliAdapter(
+            binary_path=settings.codex_cli_binary or None,
         )
     else:
         adapter = cli_adapter or OpenCodeCliAdapter()
@@ -497,6 +517,10 @@ async def execute_cli_provider_run(
         if is_acp:
             extra_kwargs["permission_handler"] = _handle_acp_permission
             extra_kwargs["timeout_seconds"] = settings.gemini_acp_turn_timeout_seconds
+        elif is_claude_code:
+            extra_kwargs["permission_mode"] = (
+                "plan" if permission_mode == "strict" else "acceptEdits"
+            )
         return await adapter.run_turn(
             prompt=turn_prompt,
             cwd=workspace_path,

@@ -32,6 +32,7 @@ import { CreateBotModal } from "@/components/workspace/CreateBotModal";
 import { CreateConversationModal } from "@/components/workspace/CreateConversationModal";
 import { EditBotAppearanceModal } from "@/components/workspace/EditBotAppearanceModal";
 import { EditorialChatThread } from "@/components/workspace/EditorialChatThread";
+import { OnboardingWizardModal } from "@/components/workspace/OnboardingWizardModal";
 import {
   InspectorTabId,
   RIGHT_PANEL_DEFAULT_WIDTH,
@@ -67,6 +68,8 @@ import {
   ConversationMemoryItem,
   GlobalSearchResult,
   MessageAttachment,
+  OnboardingBootstrapResult,
+  OnboardingStatus,
   PostMessageResult,
   Project,
   ProjectMetrics,
@@ -153,6 +156,8 @@ export default function WorkspacePage() {
 
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showActiveInbox, setShowActiveInbox] = useState(false);
+  const [onboardingStatus, setOnboardingStatus] = useState<OnboardingStatus | null>(null);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [activeInbox, setActiveInbox] = useState<ActiveInboxData | null>(null);
   const [webNotificationsEnabled, setWebNotificationsEnabled] = useState(false);
 
@@ -534,10 +539,26 @@ export default function WorkspacePage() {
     });
   }
 
+  const loadOnboardingStatus = useCallback(async () => {
+    try {
+      const statusData = await apiFetch<OnboardingStatus>("/api/v1/workspace/onboarding-status");
+      setOnboardingStatus(statusData);
+      const dismissed =
+        typeof window !== "undefined" &&
+        window.localStorage.getItem("mb_ade_onboarding_dismissed") === "1";
+      if (statusData.needs_onboarding && !dismissed) {
+        setShowOnboarding(true);
+      }
+    } catch {
+      // No bloquear carga principal si falla el chequeo de onboarding
+    }
+  }, []);
+
   useEffect(() => {
     void loadProjects();
     void loadActiveInbox();
-  }, [loadProjects, loadActiveInbox]);
+    void loadOnboardingStatus();
+  }, [loadProjects, loadActiveInbox, loadOnboardingStatus]);
 
   useEffect(() => {
     const onKeyDown = (ev: globalThis.KeyboardEvent) => {
@@ -1784,6 +1805,7 @@ export default function WorkspacePage() {
                 setActiveProject(updated);
                 setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
               }}
+              onOpenOnboarding={() => setShowOnboarding(true)}
               onError={setError}
             />
           </div>
@@ -2379,6 +2401,39 @@ export default function WorkspacePage() {
           } else {
             setMainView("chat");
           }
+        }}
+      />
+
+      <OnboardingWizardModal
+        open={showOnboarding}
+        status={onboardingStatus}
+        onClose={() => setShowOnboarding(false)}
+        onDismissForNow={() => {
+          if (typeof window !== "undefined") {
+            window.localStorage.setItem("mb_ade_onboarding_dismissed", "1");
+          }
+          setShowOnboarding(false);
+        }}
+        onCompleted={async (result: OnboardingBootstrapResult) => {
+          if (typeof window !== "undefined") {
+            window.localStorage.removeItem("mb_ade_onboarding_dismissed");
+          }
+          setShowOnboarding(false);
+          const updatedProjects = await apiFetch<Project[]>("/api/v1/projects");
+          setProjects(updatedProjects);
+          const createdProject = updatedProjects.find((p) => p.id === result.project_id) ?? null;
+          if (createdProject) {
+            setActiveProject(createdProject);
+            const convList = await apiFetch<Conversation[]>(
+              `/api/v1/projects/${createdProject.id}/conversations`
+            );
+            setConversations(convList);
+            const createdConv =
+              convList.find((c) => c.id === result.conversation_id) ?? convList[0] ?? null;
+            setActiveConv(createdConv);
+          }
+          setMainView("chat");
+          void loadOnboardingStatus();
         }}
       />
     </div>

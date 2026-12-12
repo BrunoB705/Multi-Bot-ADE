@@ -17,6 +17,8 @@ from app.core.network import resolve_container_url_for_host
 from app.core.security import SecretVault
 from app.domain.enums import (
     ANTIGRAVITY_ACP_PROVIDER_TYPE,
+    CLAUDE_CODE_CLI_PROVIDER_TYPE,
+    CODEX_CLI_PROVIDER_TYPE,
     GEMINI_ACP_PROVIDER_TYPE,
     ProjectResponseStyle,
 )
@@ -114,6 +116,21 @@ _GEMINI_ACP_MODELS: tuple[ProviderModelOut, ...] = (
     ProviderModelOut(id="gemini-2.5-pro", owned_by="google-gemini-cli"),
     ProviderModelOut(id="gemini-2.5-flash", owned_by="google-gemini-cli"),
     ProviderModelOut(id="gemini-2.5-flash-lite", owned_by="google-gemini-cli"),
+)
+
+_CLAUDE_CODE_MODELS: tuple[ProviderModelOut, ...] = (
+    ProviderModelOut(id="sonnet", owned_by="anthropic-claude-code"),
+    ProviderModelOut(id="opus", owned_by="anthropic-claude-code"),
+    ProviderModelOut(id="haiku", owned_by="anthropic-claude-code"),
+    ProviderModelOut(id="claude-sonnet-4-5", owned_by="anthropic-claude-code"),
+    ProviderModelOut(id="claude-opus-4-1", owned_by="anthropic-claude-code"),
+)
+
+_CODEX_CLI_MODELS: tuple[ProviderModelOut, ...] = (
+    ProviderModelOut(id="gpt-5-codex", owned_by="openai-codex-cli"),
+    ProviderModelOut(id="gpt-5", owned_by="openai-codex-cli"),
+    ProviderModelOut(id="o4-mini", owned_by="openai-codex-cli"),
+    ProviderModelOut(id="o3", owned_by="openai-codex-cli"),
 )
 
 
@@ -315,6 +332,12 @@ async def create_provider(
     elif payload.provider_type == ANTIGRAVITY_ACP_PROVIDER_TYPE:
         if not clean_base_url:
             clean_base_url = "acp://antigravity-cli"
+    elif payload.provider_type == CLAUDE_CODE_CLI_PROVIDER_TYPE:
+        if not clean_base_url:
+            clean_base_url = "cli://claude-code"
+    elif payload.provider_type == CODEX_CLI_PROVIDER_TYPE:
+        if not clean_base_url:
+            clean_base_url = "cli://codex"
     elif not clean_base_url:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -430,6 +453,10 @@ async def list_provider_models(
 
     if provider.provider_type == GEMINI_ACP_PROVIDER_TYPE:
         return list(_GEMINI_ACP_MODELS)
+    if provider.provider_type == CLAUDE_CODE_CLI_PROVIDER_TYPE:
+        return list(_CLAUDE_CODE_MODELS)
+    if provider.provider_type == CODEX_CLI_PROVIDER_TYPE:
+        return list(_CODEX_CLI_MODELS)
     if provider.provider_type == ANTIGRAVITY_ACP_PROVIDER_TYPE:
         agy_models = await list_antigravity_cli_models(settings.antigravity_cli_binary or None)
         return [

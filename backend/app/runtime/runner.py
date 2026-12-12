@@ -119,6 +119,8 @@ class AgentRuntime:
         realtime_bus: RealtimeBus | None = None,
         opencode_cli_adapter: Any | None = None,
         gemini_acp_adapter: Any | None = None,
+        claude_code_adapter: Any | None = None,
+        codex_adapter: Any | None = None,
     ) -> None:
         self._settings = settings
         self._vault = secret_vault
@@ -127,6 +129,8 @@ class AgentRuntime:
         self._realtime_bus = realtime_bus or get_realtime_bus(settings.database_url)
         self._opencode_cli_adapter = opencode_cli_adapter
         self._gemini_acp_adapter = gemini_acp_adapter
+        self._claude_code_adapter = claude_code_adapter
+        self._codex_adapter = codex_adapter
 
     async def _is_fast_mode_run(self, session: AsyncSession, run: AgentRun) -> bool:
         """Determina si una corrida proviene de una rutina o flujo con `fast_mode=True`."""
@@ -2791,6 +2795,8 @@ class AgentRuntime:
                     realtime_bus=self._realtime_bus,
                     cli_adapter=self._opencode_cli_adapter,
                     gemini_adapter=self._gemini_acp_adapter,
+                    claude_code_adapter=self._claude_code_adapter,
+                    codex_adapter=self._codex_adapter,
                     emit_event=self._emit_event,
                     next_sequence_fn=self._next_conversation_sequence,
                     notify_parent_fn=self._notify_parent_if_delegated,
