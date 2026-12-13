@@ -519,7 +519,10 @@ async def test_coder_sse_forwarding_emits_coder_events(tmp_path: Path) -> None:
         bus = app.state.realtime_bus
 
         async def _emit_later() -> None:
-            await asyncio.sleep(0.05)
+            for _ in range(100):
+                if bus._local_subscribers.get("ade_events"):
+                    break
+                await asyncio.sleep(0.02)
             await bus.notify(
                 "ade_events",
                 {
