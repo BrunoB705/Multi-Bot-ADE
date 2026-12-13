@@ -761,6 +761,18 @@ async def checkout_local_branch(local_repo_path: Path, branch_name: str) -> str:
     return clean_branch
 
 
+async def _git_identity_prefix(local_root: Path) -> list[str]:
+    """Devuelve `-c user.name/email` solo si falta identidad configurada en el repo/entorno."""
+    prefix: list[str] = []
+    name_res = await run_git(["config", "user.name"], cwd=local_root)
+    email_res = await run_git(["config", "user.email"], cwd=local_root)
+    if name_res.returncode != 0 or not name_res.stdout.strip():
+        prefix.extend(["-c", "user.name=Multi-Bot ADE"])
+    if email_res.returncode != 0 or not email_res.stdout.strip():
+        prefix.extend(["-c", "user.email=ade@local.dev"])
+    return prefix
+
+
 async def merge_local_branch(
     local_repo_path: Path,
     *,
@@ -792,8 +804,10 @@ async def merge_local_branch(
             err = co.stderr.strip() or co.stdout.strip()
             raise CoderGitError(f"No se pudo cambiar a '{clean_target}': {err}")
 
+    git_prefix = await _git_identity_prefix(local_root)
     merge_res = await run_git(
         [
+            *git_prefix,
             "merge",
             "--no-ff",
             "-m",
@@ -877,15 +891,7 @@ async def commit_local_changes(
             err = add_res.stderr.strip() or add_res.stdout.strip()
             raise CoderGitError(f"No se pudieron preparar los archivos (`git add -A`): {err}")
 
-    # Usar identidad configurada en el repo si existe; fallback por -c sin mutar .git/config
-    git_prefix: list[str] = []
-    name_res = await run_git(["config", "user.name"], cwd=local_root)
-    email_res = await run_git(["config", "user.email"], cwd=local_root)
-    if name_res.returncode != 0 or not name_res.stdout.strip():
-        git_prefix.extend(["-c", "user.name=Multi-Bot ADE"])
-    if email_res.returncode != 0 or not email_res.stdout.strip():
-        git_prefix.extend(["-c", "user.email=ade@local.dev"])
-
+    git_prefix = await _git_identity_prefix(local_root)
     commit_res = await run_git([*git_prefix, "commit", "-m", clean_msg], cwd=local_root)
     if commit_res.returncode != 0:
         err = commit_res.stderr.strip() or commit_res.stdout.strip()
