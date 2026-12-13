@@ -249,23 +249,26 @@ async def _ensure_sandbox_git_identity(sandbox_path: Path) -> None:
         await run_git(["config", "user.email", "ade@local.dev"], cwd=sandbox_path)
 
 
-async def _get_protected_branch_names(
-    local_repo_path: Path, sandbox_path: Path | None = None
-) -> set[str]:
+async def _get_protected_branch_names(local_repo_path: Path) -> set[str]:
     protected = set(_PROTECTED_BASE_BRANCHES)
-    for repo in (local_repo_path, sandbox_path):
-        if repo is None or not repo.exists():
-            continue
-        sym_res = await run_git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=repo)
-        if sym_res.returncode == 0:
-            ref = sym_res.stdout.strip()
-            if ref.startswith("origin/"):
-                protected.add(ref.removeprefix("origin/").lower())
-            elif ref:
-                protected.add(ref.lower())
-        init_res = await run_git(["config", "--local", "--get", "init.defaultBranch"], cwd=repo)
-        if init_res.returncode == 0 and init_res.stdout.strip():
-            protected.add(init_res.stdout.strip().lower())
+    if not local_repo_path.exists():
+        return protected
+    sym_res = await run_git(
+        ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        cwd=local_repo_path,
+    )
+    if sym_res.returncode == 0:
+        ref = sym_res.stdout.strip()
+        if ref.startswith("origin/"):
+            protected.add(ref.removeprefix("origin/").lower())
+        elif ref:
+            protected.add(ref.lower())
+    init_res = await run_git(
+        ["config", "--local", "--get", "init.defaultBranch"],
+        cwd=local_repo_path,
+    )
+    if init_res.returncode == 0 and init_res.stdout.strip():
+        protected.add(init_res.stdout.strip().lower())
     return protected
 
 
@@ -499,7 +502,7 @@ async def publish_sandbox_branch(
         raise CoderGitError(f"El repositorio local no es válido: '{local_repo_path}'")
 
     clean_branch = await _validate_branch_name(branch_name, cwd=local_root)
-    protected = await _get_protected_branch_names(local_root, sandbox_root)
+    protected = await _get_protected_branch_names(local_root)
     if clean_branch.lower() in protected:
         raise CoderGitError(
             f"Publicación bloqueada: '{clean_branch}' es una rama protegida/por defecto"

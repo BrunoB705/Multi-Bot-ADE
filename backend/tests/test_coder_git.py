@@ -331,3 +331,48 @@ async def test_publish_blocks_protected_branches_and_diverged_branch(
     )
     assert res.status == "collision"
     assert res.suggested_branch_name == "ade/feature-div-v2"
+
+
+@pytest.mark.asyncio
+async def test_publish_does_not_treat_clone_time_local_feature_branch_as_protected(
+    tmp_path: Path,
+    init_git_repo: Callable[[Path, str], Path],
+    run_git_sync: Callable[..., subprocess.CompletedProcess[str]],
+) -> None:
+    repo = init_git_repo(tmp_path / "host" / "mi-app", "main")
+    # El usuario tiene una rama de feature en checkout al momento de clonar el sandbox
+    run_git_sync(["checkout", "-b", "ade/feature-x"], cwd=repo)
+
+    sandbox = tmp_path / "sandbox" / "t4"
+    await clone_and_bootstrap_sandbox(
+        local_repo_path=repo,
+        sandbox_path=sandbox,
+        base_branch="main",
+        branch_name="ade/feature-x",
+        copy_globs=[],
+        setup_command=None,
+        auto_bootstrap=False,
+        timeout_seconds=30.0,
+    )
+    (sandbox / "fix.py").write_text("print('ok')\n", encoding="utf-8")
+
+    # Como ade/feature-x sigue en checkout local, debe devolver collision (no CoderGitError)
+    coll = await publish_sandbox_branch(
+        sandbox_path=sandbox,
+        local_repo_path=repo,
+        branch_name="ade/feature-x",
+        commit_message="fix",
+    )
+    assert coll.status == "collision"
+    assert coll.suggested_branch_name == "ade/feature-x-v2"
+
+    # Si el usuario vuelve a main en local, publicar ade/feature-x debe funcionar
+    run_git_sync(["checkout", "main"], cwd=repo)
+    pub = await publish_sandbox_branch(
+        sandbox_path=sandbox,
+        local_repo_path=repo,
+        branch_name="ade/feature-x",
+        commit_message="fix",
+    )
+    assert pub.status == "published"
+    assert pub.branch_name == "ade/feature-x"
