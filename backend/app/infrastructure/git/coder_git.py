@@ -1,0 +1,598 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import unicodedata
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any, Literal
+
+from app.infrastructure.git.repo_manager import (
+    GitWorkspaceError,
+    WorktreeDiffInfo,
+    detect_current_branch,
+    inspect_worktree_diff,
+    run_git,
+)
+
+_SKIP_DISCOVERY_DIRS: frozenset[str] = frozenset(
+    {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache"}
+)
+_PROTECTED_BASE_BRANCHES: frozenset[str] = frozenset({"main", "master"})
+_BRANCH_VERSION_SUFFIX_RE = re.compile(r"^(?P<base>.+)-v(?P<num>\d+)$")
+_SLUG_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_MAX_SETUP_OUTPUT_CHARS = 24_000
+
+
+class CoderGitError(GitWorkspaceError):
+    """Error controlado en operaciones Git y bootstrap del sandbox de Modo Coder."""
+
+
+@dataclass(slots=True)
+class LocalRepoInfo:
+    name: str
+    rel_path: str
+    abs_path: str
+    current_branch: str
+    is_clean: bool
+
+
+@dataclass(slots=True)
+class SandboxBootstrapResult:
+    sandbox_path: Path
+    branch_name: str
+    base_commit_sha: str
+    copied_files: list[str]
+    setup_command: str | None
+    setup_output: str
+
+
+@dataclass(slots=True)
+class PublishBranchResult:
+    status: Literal["published", "collision"]
+    branch_name: str
+    suggested_branch_name: str | None
+    commit_sha: str | None
+    reason: str | None
+
+
+def _is_unsafe_relative_input(raw_path: str) -> bool:
+    if not raw_path or "\x00" in raw_path:
+        return True
+    if raw_path.startswith(("/", "\\")):
+        return True
+    if Path(raw_path).is_absolute():
+        return True
+    if PurePosixPath(raw_path).is_absolute() or PureWindowsPath(raw_path).is_absolute():
+        return True
+    if PureWindowsPath(raw_path).drive:
+        return True
+    parts = PurePosixPath(raw_path.replace("\\", "/")).parts
+    return any(part == ".." for part in parts)
+
+
+def resolve_safe_local_repo(host_projects_dir: Path, repo_rel_path: str) -> Path:
+    """Resuelve un repositorio local dentro de `host_projects_dir` bloqueando traversal."""
+    raw = (repo_rel_path or "").strip()
+    if _is_unsafe_relative_input(raw):
+        raise CoderGitError(
+            f"Ruta de repositorio inválida o fuera de la raíz permitida: '{repo_rel_path}'"
+        )
+
+    root = host_projects_dir.resolve()
+    candidate = (root / raw).resolve()
+    if root not in candidate.parents:
+        raise CoderGitError(
+            f"La ruta '{repo_rel_path}' escapa del directorio raíz de proyectos locales"
+        )
+    if not candidate.exists() or not candidate.is_dir() or not (candidate / ".git").exists():
+        raise CoderGitError(f"No se encontró un repositorio Git válido en '{repo_rel_path}'")
+    return candidate
+
+
+async def discover_local_repos(
+    host_projects_dir: Path, *, max_depth: int = 2
+) -> list[LocalRepoInfo]:
+    """Descubre repositorios Git locales bajo `host_projects_dir` hasta `max_depth` niveles."""
+    if max_depth < 1 or not host_projects_dir.exists() or not host_projects_dir.is_dir():
+        return []
+
+    root = host_projects_dir.resolve()
+    discovered_paths: list[Path] = []
+
+    def _walk(current_dir: Path, depth: int) -> None:
+        if depth > max_depth:
+            return
+        try:
+            entries = sorted(current_dir.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+
+        for entry in entries:
+            if entry.name.startswith(".") or entry.name in _SKIP_DISCOVERY_DIRS:
+                continue
+            if not entry.is_dir():
+                continue
+            resolved = entry.resolve()
+            if root not in resolved.parents:
+                continue
+            if (resolved / ".git").exists():
+                discovered_paths.append(resolved)
+                continue
+            if depth < max_depth:
+                _walk(resolved, depth + 1)
+
+    _walk(root, 1)
+
+    repos: list[LocalRepoInfo] = []
+    for repo_path in discovered_paths:
+        rel_path = repo_path.relative_to(root).as_posix()
+        current_branch = await detect_current_branch(repo_path)
+        status_res = await run_git(["status", "--porcelain"], cwd=repo_path)
+        is_clean = status_res.returncode == 0 and not status_res.stdout.strip()
+        repos.append(
+            LocalRepoInfo(
+                name=repo_path.name,
+                rel_path=rel_path,
+                abs_path=str(repo_path),
+                current_branch=current_branch,
+                is_clean=is_clean,
+            )
+        )
+
+    repos.sort(key=lambda item: item.rel_path)
+    return repos
+
+
+def detect_repo_commands(repo_path: Path) -> tuple[str | None, str | None]:
+    """Detecta `(setup_command, test_command)` según los archivos de manifiesto del repo."""
+    if not repo_path.exists() or not repo_path.is_dir():
+        return None, None
+
+    if (repo_path / "package.json").is_file():
+        setup_cmd, test_cmd = _detect_node_commands(repo_path)
+        if setup_cmd is not None or test_cmd is not None:
+            return setup_cmd, test_cmd
+
+    if (repo_path / "pyproject.toml").is_file() or (repo_path / "requirements.txt").is_file():
+        return _detect_python_commands(repo_path)
+
+    if (repo_path / "Cargo.toml").is_file():
+        return "cargo fetch", "cargo test"
+
+    if (repo_path / "go.mod").is_file():
+        return "go mod download", "go test ./..."
+
+    return None, None
+
+
+def _detect_node_commands(repo_path: Path) -> tuple[str | None, str | None]:
+    if (repo_path / "pnpm-lock.yaml").is_file():
+        pm = "pnpm"
+    elif (repo_path / "yarn.lock").is_file():
+        pm = "yarn"
+    elif (repo_path / "bun.lockb").is_file() or (repo_path / "bun.lock").is_file():
+        pm = "bun"
+    elif (repo_path / "package-lock.json").is_file():
+        pm = "npm"
+    else:
+        pm = "npm"
+
+    has_lock = (repo_path / "package-lock.json").is_file()
+    setup_cmd = "npm ci" if pm == "npm" and has_lock else f"{pm} install"
+
+    test_cmd: str | None = None
+    try:
+        pkg = json.loads((repo_path / "package.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        pkg = {}
+
+    scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
+    if isinstance(scripts, dict):
+        raw_test = scripts.get("test")
+        if isinstance(raw_test, str) and raw_test.strip() and "no test specified" not in raw_test:
+            test_cmd = f"{pm} test"
+    return setup_cmd, test_cmd
+
+
+def _detect_python_commands(repo_path: Path) -> tuple[str | None, str | None]:
+    has_tests_dir = (repo_path / "tests").is_dir() or (repo_path / "test").is_dir()
+    if (repo_path / "uv.lock").is_file():
+        return "uv sync", "uv run pytest"
+    if (repo_path / "poetry.lock").is_file():
+        return "poetry install", "poetry run pytest"
+    if (repo_path / "pyproject.toml").is_file():
+        try:
+            content = (repo_path / "pyproject.toml").read_text(encoding="utf-8")
+        except OSError:
+            content = ""
+        has_pytest = has_tests_dir or "pytest" in content
+        return "pip install -e .", ("pytest" if has_pytest else None)
+    return "pip install -r requirements.txt", ("pytest" if has_tests_dir else None)
+
+
+def slugify_branch_name(title: str) -> str:
+    """Genera un nombre de rama seguro con prefijo `ade/` a partir del título de la tarea."""
+    normalized = unicodedata.normalize("NFKD", title or "")
+    ascii_text = normalized.encode("ascii", "ignore").decode("ascii").lower()
+    slug = _SLUG_NON_ALNUM_RE.sub("-", ascii_text).strip("-")
+    if len(slug) > 48:
+        slug = slug[:48].rstrip("-")
+    if not slug:
+        slug = "task"
+    return f"ade/{slug}"
+
+
+async def _validate_branch_name(branch_name: str, *, cwd: Path) -> str:
+    clean = (branch_name or "").strip()
+    if not clean or any(ch.isspace() for ch in clean) or clean.startswith("-"):
+        raise CoderGitError(f"Nombre de rama inválido: '{branch_name}'")
+    res = await run_git(["check-ref-format", "--branch", clean], cwd=cwd)
+    if res.returncode != 0:
+        raise CoderGitError(f"Nombre de rama Git inválido: '{branch_name}'")
+    return clean
+
+
+async def _ensure_sandbox_git_identity(sandbox_path: Path) -> None:
+    """Garantiza identidad local en el clon del sandbox para commits en CI/Docker."""
+    name_res = await run_git(["config", "--get", "user.name"], cwd=sandbox_path)
+    if name_res.returncode != 0 or not name_res.stdout.strip():
+        await run_git(["config", "user.name", "Multi-Bot ADE"], cwd=sandbox_path)
+    email_res = await run_git(["config", "--get", "user.email"], cwd=sandbox_path)
+    if email_res.returncode != 0 or not email_res.stdout.strip():
+        await run_git(["config", "user.email", "ade@local.dev"], cwd=sandbox_path)
+
+
+async def _get_protected_branch_names(
+    local_repo_path: Path, sandbox_path: Path | None = None
+) -> set[str]:
+    protected = set(_PROTECTED_BASE_BRANCHES)
+    for repo in (local_repo_path, sandbox_path):
+        if repo is None or not repo.exists():
+            continue
+        sym_res = await run_git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=repo)
+        if sym_res.returncode == 0:
+            ref = sym_res.stdout.strip()
+            if ref.startswith("origin/"):
+                protected.add(ref.removeprefix("origin/").lower())
+            elif ref:
+                protected.add(ref.lower())
+        init_res = await run_git(["config", "--local", "--get", "init.defaultBranch"], cwd=repo)
+        if init_res.returncode == 0 and init_res.stdout.strip():
+            protected.add(init_res.stdout.strip().lower())
+    return protected
+
+
+def _copy_allowlisted_files(
+    local_repo_path: Path, sandbox_path: Path, copy_globs: list[str]
+) -> list[str]:
+    """Copia solo archivos regulares dentro de `local_repo_path`, bloqueando escapes/symlinks."""
+    local_root = local_repo_path.resolve()
+    sandbox_root = sandbox_path.resolve()
+    copied: list[str] = []
+    seen: set[str] = set()
+
+    for raw_pattern in copy_globs:
+        pattern = (raw_pattern or "").strip()
+        if not pattern:
+            continue
+        if _is_unsafe_relative_input(pattern):
+            raise CoderGitError(
+                f"Patrón copy_globs inválido o fuera del repositorio: '{raw_pattern}'"
+            )
+
+        for match in sorted(local_root.glob(pattern)):
+            if match.is_symlink() or not match.is_file():
+                continue
+            resolved_src = match.resolve()
+            if local_root not in resolved_src.parents:
+                continue
+            try:
+                rel = match.relative_to(local_root)
+            except ValueError:
+                continue
+            if ".git" in rel.parts:
+                continue
+
+            rel_posix = rel.as_posix()
+            if rel_posix in seen:
+                continue
+            dst = (sandbox_root / rel).resolve()
+            if sandbox_root not in dst.parents:
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(resolved_src, dst)
+            seen.add(rel_posix)
+            copied.append(rel_posix)
+
+    return copied
+
+
+async def _run_setup_command(
+    *, command: str, cwd: Path, timeout_seconds: float
+) -> tuple[int, str]:
+    def _exec() -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            command,
+            shell=True,
+            cwd=str(cwd),
+            capture_output=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+
+    try:
+        completed = await asyncio.to_thread(_exec)
+    except subprocess.TimeoutExpired as exc:
+        raise CoderGitError(
+            f"El comando de bootstrap '{command}' superó el timeout ({timeout_seconds}s)"
+        ) from exc
+
+    stdout = completed.stdout.decode("utf-8", errors="replace")
+    stderr = completed.stderr.decode("utf-8", errors="replace")
+    combined = "\n".join(part for part in (stdout.strip(), stderr.strip()) if part).strip()
+    return completed.returncode, combined[:_MAX_SETUP_OUTPUT_CHARS]
+
+
+async def clone_and_bootstrap_sandbox(
+    *,
+    local_repo_path: Path,
+    sandbox_path: Path,
+    base_branch: str,
+    branch_name: str,
+    copy_globs: list[str],
+    setup_command: str | None,
+    auto_bootstrap: bool,
+    timeout_seconds: float,
+    on_step: Callable[[str], Awaitable[None]] | None = None,
+) -> SandboxBootstrapResult:
+    """Clona el repo local sin hardlinks, crea la rama dedicada, copia globs y corre bootstrap."""
+    local_root = local_repo_path.resolve()
+    if not local_root.exists() or not (local_root / ".git").exists():
+        raise CoderGitError(f"Repositorio local inválido: '{local_repo_path}'")
+
+    clean_base = (base_branch or "").strip() or "main"
+    clean_branch = await _validate_branch_name(branch_name, cwd=local_root)
+    protected = await _get_protected_branch_names(local_root)
+    if clean_branch.lower() in protected:
+        raise CoderGitError(
+            f"No se puede crear un sandbox directamente sobre la rama protegida '{clean_branch}'"
+        )
+
+    async def _emit(message: str) -> None:
+        if on_step is not None:
+            await on_step(message)
+
+    target_sandbox = sandbox_path.resolve()
+    if target_sandbox.exists():
+        await discard_task_sandbox(target_sandbox)
+    target_sandbox.parent.mkdir(parents=True, exist_ok=True)
+
+    await _emit(f"Clonando repositorio local desde '{clean_base}'...")
+    clone_res = await run_git(
+        [
+            "clone",
+            "--local",
+            "--no-hardlinks",
+            "--branch",
+            clean_base,
+            str(local_root),
+            str(target_sandbox),
+        ],
+        cwd=target_sandbox.parent,
+        timeout_seconds=timeout_seconds,
+    )
+    if clone_res.returncode != 0:
+        err = clone_res.stderr.strip() or clone_res.stdout.strip()
+        raise CoderGitError(f"No se pudo clonar el repositorio local: {err}")
+
+    await _ensure_sandbox_git_identity(target_sandbox)
+
+    await _emit(f"Creando rama aislada '{clean_branch}'...")
+    co_res = await run_git(
+        ["checkout", "-b", clean_branch],
+        cwd=target_sandbox,
+        timeout_seconds=timeout_seconds,
+    )
+    if co_res.returncode != 0:
+        err = co_res.stderr.strip() or co_res.stdout.strip()
+        raise CoderGitError(f"No se pudo crear la rama '{clean_branch}' en el sandbox: {err}")
+
+    sha_res = await run_git(["rev-parse", "HEAD"], cwd=target_sandbox)
+    if sha_res.returncode != 0 or not sha_res.stdout.strip():
+        raise CoderGitError("No se pudo obtener el commit base del sandbox")
+    base_commit_sha = sha_res.stdout.strip()
+
+    copied_files = _copy_allowlisted_files(local_root, target_sandbox, copy_globs)
+    if copied_files:
+        await _emit(f"Copiados {len(copied_files)} archivo(s) de entorno/configuración...")
+
+    effective_setup: str | None = (
+        setup_command.strip() if setup_command and setup_command.strip() else None
+    )
+    ran_setup: str | None = None
+    setup_output = ""
+    if auto_bootstrap:
+        if effective_setup is None:
+            detected_setup, _ = detect_repo_commands(target_sandbox)
+            effective_setup = detected_setup
+        if effective_setup:
+            ran_setup = effective_setup
+            await _emit(f"Ejecutando bootstrap: {effective_setup}")
+            code, setup_output = await _run_setup_command(
+                command=effective_setup,
+                cwd=target_sandbox,
+                timeout_seconds=timeout_seconds,
+            )
+            if code != 0:
+                detail = setup_output.strip()[:2000] or f"código de salida {code}"
+                raise CoderGitError(f"Error en bootstrap del sandbox ({code}): {detail}")
+
+    return SandboxBootstrapResult(
+        sandbox_path=target_sandbox,
+        branch_name=clean_branch,
+        base_commit_sha=base_commit_sha,
+        copied_files=copied_files,
+        setup_command=ran_setup,
+        setup_output=setup_output,
+    )
+
+
+async def inspect_sandbox_diff(sandbox_path: Path, base_commit_sha: str) -> WorktreeDiffInfo:
+    """Inspecciona cambios pendientes y commits del sandbox respecto a `base_commit_sha`."""
+    resolved = sandbox_path.resolve()
+    branch_name = await detect_current_branch(resolved) if resolved.exists() else ""
+    base_ref = (base_commit_sha or "").strip() or "HEAD"
+    return await inspect_worktree_diff(
+        worktree_path=resolved,
+        branch_name=branch_name,
+        base_branch=base_ref,
+    )
+
+
+async def _branch_exists_in_repo(repo_path: Path, branch_name: str) -> bool:
+    res = await run_git(
+        ["show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"],
+        cwd=repo_path,
+    )
+    return res.returncode == 0
+
+
+async def _next_available_branch_name(
+    local_repo_path: Path, branch_name: str, local_head: str | None
+) -> str:
+    match = _BRANCH_VERSION_SUFFIX_RE.match(branch_name)
+    if match:
+        base = match.group("base")
+        version = int(match.group("num")) + 1
+    else:
+        base = branch_name
+        version = 2
+
+    while True:
+        candidate = f"{base}-v{version}"
+        if candidate != local_head and not await _branch_exists_in_repo(local_repo_path, candidate):
+            return candidate
+        version += 1
+
+
+async def publish_sandbox_branch(
+    *,
+    sandbox_path: Path,
+    local_repo_path: Path,
+    branch_name: str,
+    commit_message: str,
+) -> PublishBranchResult:
+    """Commitea cambios del sandbox y publica hacia `refs/heads/<branch_name>` sin tocar `main`."""
+    sandbox_root = sandbox_path.resolve()
+    local_root = local_repo_path.resolve()
+
+    if not sandbox_root.exists() or not (sandbox_root / ".git").exists():
+        raise CoderGitError(f"El sandbox no existe o no es un repo Git válido: '{sandbox_path}'")
+    if not local_root.exists() or not (local_root / ".git").exists():
+        raise CoderGitError(f"El repositorio local no es válido: '{local_repo_path}'")
+
+    clean_branch = await _validate_branch_name(branch_name, cwd=local_root)
+    protected = await _get_protected_branch_names(local_root, sandbox_root)
+    if clean_branch.lower() in protected:
+        raise CoderGitError(
+            f"Publicación bloqueada: '{clean_branch}' es una rama protegida/por defecto"
+        )
+
+    await _ensure_sandbox_git_identity(sandbox_root)
+
+    status_res = await run_git(["status", "--short"], cwd=sandbox_root)
+    if status_res.stdout.strip():
+        add_res = await run_git(["add", "-A"], cwd=sandbox_root)
+        if add_res.returncode != 0:
+            raise CoderGitError(
+                f"No se pudieron preparar cambios en el sandbox: {add_res.stderr.strip()}"
+            )
+        msg = (commit_message or f"Cambios de tarea ({clean_branch})").strip()
+        commit_res = await run_git(["commit", "-m", msg], cwd=sandbox_root)
+        combined = f"{commit_res.stdout}\n{commit_res.stderr}".lower()
+        if commit_res.returncode != 0 and "nothing to commit" not in combined:
+            detail = commit_res.stderr.strip() or commit_res.stdout.strip()
+            raise CoderGitError(f"Error al commitear cambios en el sandbox: {detail}")
+
+    sha_res = await run_git(["rev-parse", "HEAD"], cwd=sandbox_root)
+    if sha_res.returncode != 0 or not sha_res.stdout.strip():
+        raise CoderGitError("No se pudo obtener el SHA del commit del sandbox")
+    commit_sha = sha_res.stdout.strip()
+
+    head_res = await run_git(["symbolic-ref", "--short", "HEAD"], cwd=local_root)
+    local_head = head_res.stdout.strip() if head_res.returncode == 0 else None
+
+    if local_head == clean_branch:
+        suggested = await _next_available_branch_name(local_root, clean_branch, local_head)
+        return PublishBranchResult(
+            status="collision",
+            branch_name=clean_branch,
+            suggested_branch_name=suggested,
+            commit_sha=commit_sha,
+            reason=(
+                f"La rama '{clean_branch}' está actualmente en checkout en el repositorio local."
+            ),
+        )
+
+    if await _branch_exists_in_repo(local_root, clean_branch):
+        ref_sha_res = await run_git(["rev-parse", f"refs/heads/{clean_branch}"], cwd=local_root)
+        existing_sha = ref_sha_res.stdout.strip() if ref_sha_res.returncode == 0 else ""
+        is_ff = False
+        if existing_sha:
+            anc_res = await run_git(
+                ["merge-base", "--is-ancestor", existing_sha, "HEAD"],
+                cwd=sandbox_root,
+            )
+            is_ff = anc_res.returncode == 0
+        if not is_ff:
+            suggested = await _next_available_branch_name(local_root, clean_branch, local_head)
+            return PublishBranchResult(
+                status="collision",
+                branch_name=clean_branch,
+                suggested_branch_name=suggested,
+                commit_sha=commit_sha,
+                reason=(
+                    f"La rama '{clean_branch}' ya existe en el repositorio local "
+                    "con commits divergentes."
+                ),
+            )
+
+    push_res = await run_git(
+        ["push", str(local_root), f"HEAD:refs/heads/{clean_branch}"],
+        cwd=sandbox_root,
+    )
+    if push_res.returncode != 0:
+        err = push_res.stderr.strip() or push_res.stdout.strip()
+        raise CoderGitError(f"No se pudo publicar la rama '{clean_branch}': {err}")
+
+    return PublishBranchResult(
+        status="published",
+        branch_name=clean_branch,
+        suggested_branch_name=None,
+        commit_sha=commit_sha,
+        reason=None,
+    )
+
+
+def _handle_remove_readonly(func: Callable[..., Any], path: str, exc: BaseException) -> None:
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+async def discard_task_sandbox(sandbox_path: Path) -> None:
+    """Elimina del disco el directorio del sandbox de una tarea descartada."""
+    resolved = sandbox_path.resolve()
+    if not resolved.exists():
+        return
+
+    def _remove() -> None:
+        shutil.rmtree(resolved, onexc=_handle_remove_readonly)
+
+    await asyncio.to_thread(_remove)
