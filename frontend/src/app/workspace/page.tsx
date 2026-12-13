@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bell,
   Brain,
+  Code2,
   Cpu,
   GitBranch,
   Import,
@@ -47,6 +48,7 @@ import {
   SIDEBAR_MIN_WIDTH,
   WorkspaceSidebar,
 } from "@/components/workspace/WorkspaceSidebar";
+import { CoderWorkspaceView } from "@/features/coder/CoderWorkspaceView";
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
 import { WorkflowsStudio } from "@/features/workflows/WorkflowsStudio";
 import { getAgentColor } from "@/lib/agentColors";
@@ -103,7 +105,11 @@ const VALID_INSPECTOR_TABS: ReadonlySet<string> = new Set([
 ]);
 
 export default function WorkspacePage() {
-  const [mainView, setMainView] = useState<"chat" | "workflows" | "settings">("chat");
+  const [mainView, setMainView] = useState<"chat" | "coder" | "workflows" | "settings">("chat");
+  const [coderSseEvent, setCoderSseEvent] = useState<{
+    type: string;
+    payload: Record<string, unknown>;
+  } | null>(null);
   const [rightTab, setRightTab] = useState<InspectorTabId>("pending");
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightPanelWidth, setRightPanelWidth] = useState(RIGHT_PANEL_DEFAULT_WIDTH);
@@ -589,6 +595,7 @@ export default function WorkspacePage() {
     setReplyToMsg(null);
     setCreateConvModalMode(null);
     setShowCreateBotModal(false);
+    setCoderSseEvent(null);
     deltaSeqRef.current.clear();
     void loadProjectData(activeProjectId);
 
@@ -744,6 +751,22 @@ export default function WorkspacePage() {
         void loadRoomMemories(activeProjectId, activeConvIdRef.current);
       }
     });
+    const coderEventTypes = [
+      "coder_task_step",
+      "coder_task_delta",
+      "coder_task_updated",
+      "coder_task_test_completed",
+    ] as const;
+    for (const eventType of coderEventTypes) {
+      es.addEventListener(eventType, (ev) => {
+        try {
+          const payload = JSON.parse((ev as MessageEvent).data) as Record<string, unknown>;
+          setCoderSseEvent({ type: eventType, payload });
+        } catch {
+          // Ignorar evento coder malformado
+        }
+      });
+    }
     return () => {
       if (chatTimer) clearTimeout(chatTimer);
       if (activityTimer) clearTimeout(activityTimer);
@@ -1608,7 +1631,30 @@ export default function WorkspacePage() {
               </button>
             )}
 
-            {mainView === "workflows" ? (
+            {mainView === "coder" ? (
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setMainView("chat")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-elevated px-2.5 py-1 text-xs font-medium text-foreground hover:bg-canvas transition-colors cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Volver al chat</span>
+                </button>
+                <span className="text-xs font-semibold text-foreground truncate">
+                  Modo Coder{activeProject ? ` · ${activeProject.name}` : ""}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Información sobre Modo Coder"
+                  title="Información sobre Modo Coder"
+                  onClick={() => setInfoTabId("coder")}
+                  className="rounded-lg p-1 text-muted hover:text-foreground hover:bg-elevated transition-colors cursor-pointer shrink-0"
+                >
+                  <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            ) : mainView === "workflows" ? (
               <div className="flex items-center gap-2.5 min-w-0">
                 <button
                   type="button"
@@ -1725,6 +1771,20 @@ export default function WorkspacePage() {
 
             <button
               type="button"
+              onClick={() => setMainView((v) => (v === "coder" ? "chat" : "coder"))}
+              aria-pressed={mainView === "coder"}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                mainView === "coder"
+                  ? "border-border-strong bg-elevated text-foreground"
+                  : "border-border-subtle bg-elevated/80 text-secondary hover:text-foreground hover:border-border-strong"
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Coder</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setMainView((v) => (v === "workflows" ? "chat" : "workflows"))}
               aria-pressed={mainView === "workflows"}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
@@ -1781,8 +1841,18 @@ export default function WorkspacePage() {
           </div>
         </header>
 
-        {/* Área principal: Flujos, Settings full-width o Chat + Panel Derecho */}
-        {mainView === "workflows" && activeProject ? (
+        {/* Área principal: Coder, Flujos, Settings full-width o Chat + Panel Derecho */}
+        {mainView === "coder" && activeProject ? (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-canvas">
+            <CoderWorkspaceView
+              projectId={activeProject.id}
+              agents={agents}
+              providers={providers}
+              sseEvent={coderSseEvent}
+              onError={setError}
+            />
+          </div>
+        ) : mainView === "workflows" && activeProject ? (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-canvas">
             <WorkflowsStudio
               projectId={activeProject.id}

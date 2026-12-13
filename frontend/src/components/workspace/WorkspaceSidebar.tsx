@@ -26,7 +26,7 @@ interface WorkspaceSidebarProps {
   width: number;
   onWidthChange: (nextWidth: number) => void;
   mobileOpen: boolean;
-  mainView: "chat" | "workflows" | "settings";
+  mainView: "chat" | "coder" | "workflows" | "settings";
   projects: Project[];
   activeProject: Project | null;
   agents: AgentProfile[];

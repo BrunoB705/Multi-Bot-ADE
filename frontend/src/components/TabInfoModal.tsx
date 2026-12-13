@@ -5,6 +5,7 @@ import { useEffect } from "react";
 
 export type WorkspaceTabId =
   | "chat"
+  | "coder"
   | "workflows"
   | "pending"
   | "board"
@@ -31,6 +32,16 @@ export const TAB_INFO_MAP: Record<WorkspaceTabId, TabInfoContent> = {
       "En salas grupales podés dirigir turnos mencionando @agente o definiendo un coordinador.",
       "Usá el botón Responder junto al nombre de un bot para pre-llenar su @slug en el mensaje.",
       "Podés detener corridas activas en cualquier momento desde el indicador de escritura.",
+    ],
+  },
+  coder: {
+    title: "Modo Coder",
+    summary:
+      "Orquestador de tareas de código con git worktrees aislados, ejecución CLI en vivo, revisión de diffs y suite de tests.",
+    bullets: [
+      "Creá tareas asignando un agente CLI, repositorio local y rama base para trabajar en un worktree aislado.",
+      "Seguí los pasos y streaming en vivo, redirigí con nuevas instrucciones o escalá con handoff a otro agente.",
+      "Inspeccioná el diff completo, ejecutá tests y publicá la rama o descartá el worktree al finalizar.",
     ],
   },
   workflows: {
