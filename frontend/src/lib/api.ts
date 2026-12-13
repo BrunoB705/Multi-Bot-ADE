@@ -747,3 +747,252 @@ export async function apiFetch<T>(
   }
   return (await res.json()) as T;
 }
+
+export const CODER_VARIANTS = [
+  "default",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "thinking",
+] as const;
+
+export type CoderVariant = (typeof CODER_VARIANTS)[number];
+
+export const CLI_PROVIDER_TYPES_SET: ReadonlySet<string> = new Set([
+  "opencode_cli",
+  "gemini_acp",
+  "antigravity_acp",
+  "claude_code_cli",
+  "codex_cli",
+]);
+
+export type CodingTaskStatus =
+  | "preparing"
+  | "queued"
+  | "running"
+  | "ready_for_review"
+  | "in_qa"
+  | "branch_published"
+  | "failed"
+  | "discarded";
+
+export type CodingTestStatus = "none" | "running" | "passed" | "failed";
+
+export interface LocalRepoItem {
+  name: string;
+  rel_path: string;
+  abs_path: string;
+  current_branch: string;
+  is_clean: boolean;
+  default_base_branch: string;
+  test_command: string | null;
+  setup_command: string | null;
+  copy_untracked_globs: string[];
+  auto_bootstrap: boolean;
+  detected_setup_command: string | null;
+  detected_test_command: string | null;
+}
+
+export interface LocalReposResponse {
+  host_projects_configured: boolean;
+  repos: LocalRepoItem[];
+}
+
+export interface CoderRepoConfigUpsertRequestBody {
+  repo_rel_path: string;
+  default_base_branch?: string;
+  test_command?: string | null;
+  setup_command?: string | null;
+  copy_untracked_globs?: string[];
+  auto_bootstrap?: boolean;
+}
+
+export interface CoderRepoConfig {
+  id: string;
+  project_id: string;
+  repo_rel_path: string;
+  default_base_branch: string;
+  test_command: string | null;
+  setup_command: string | null;
+  copy_untracked_globs: string[];
+  auto_bootstrap: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CodingTaskStep {
+  kind: string;
+  tool_name: string;
+  label: string;
+  status: string;
+  duration_ms: number | null;
+  target: string;
+}
+
+export interface CodingTaskTurnItem {
+  id: string;
+  task_id: string;
+  turn_index: number;
+  agent_id: string | null;
+  agent_slug: string | null;
+  agent_name: string | null;
+  agent_avatar_color: string | null;
+  run_id: string | null;
+  kind: string;
+  prompt: string;
+  model_id: string | null;
+  reasoning_effort: string | null;
+  status: string;
+  summary_text: string | null;
+  steps: CodingTaskStep[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CodingTaskItem {
+  id: string;
+  project_id: string;
+  title: string;
+  initial_prompt: string;
+  repo_name: string;
+  repo_rel_path: string;
+  base_branch: string;
+  base_commit_sha: string | null;
+  branch_name: string;
+  sandbox_path: string;
+  status: CodingTaskStatus;
+  current_agent_id: string | null;
+  current_agent_slug: string | null;
+  current_agent_name: string | null;
+  current_agent_avatar_color: string | null;
+  active_run_id: string | null;
+  provider_connection_id: string | null;
+  model_id: string | null;
+  reasoning_effort: string | null;
+  test_command: string | null;
+  last_test_status: CodingTestStatus;
+  last_test_output: string | null;
+  last_test_duration_ms: number | null;
+  diff_stat: string | null;
+  files_changed: string[];
+  change_summary: string | null;
+  published_branch_name: string | null;
+  published_at: string | null;
+  bootstrap_log: string | null;
+  error_message: string | null;
+  last_step_label: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CodingTaskDetail extends CodingTaskItem {
+  turns: CodingTaskTurnItem[];
+}
+
+export interface CodingTaskCreateRequestBody {
+  title: string;
+  prompt: string;
+  repo_rel_path: string;
+  agent_id: string;
+  provider_connection_id?: string | null;
+  model_id?: string | null;
+  reasoning_effort?: string | null;
+  base_branch?: string | null;
+  branch_name?: string | null;
+  test_command?: string | null;
+}
+
+export interface CodingTaskDiff {
+  branch_name: string;
+  base_branch: string;
+  diff_stat: string;
+  files_changed: string[];
+  diff_text: string;
+  has_changes: boolean;
+}
+
+export interface CodingTaskRedirectRequestBody {
+  instruction: string;
+  model_id?: string | null;
+  reasoning_effort?: string | null;
+  provider_connection_id?: string | null;
+}
+
+export interface CodingTaskHandoffRequestBody {
+  target_agent_id: string;
+  instruction: string;
+  model_id?: string | null;
+  reasoning_effort?: string | null;
+  provider_connection_id?: string | null;
+}
+
+export interface CodingTaskRunTestsRequestBody {
+  command?: string | null;
+  save_as_repo_default?: boolean;
+}
+
+export interface PublishBranchRequestBody {
+  branch_name?: string | null;
+  commit_message?: string | null;
+}
+
+export interface PublishBranchResponse {
+  status: "published" | "collision";
+  branch_name: string;
+  suggested_branch_name: string | null;
+  commit_sha: string | null;
+  reason?: string | null;
+  detail?: string;
+}
+
+export interface DiscardCodingTaskResponse {
+  discarded: boolean;
+}
+
+/**
+ * Publishes the task sandbox branch to the local repository, preserving the 409
+ * branch-collision payload (including `suggested_branch_name`) instead of
+ * throwing as `apiFetch` does for non-2xx responses.
+ */
+export async function publishCodingTaskBranch(
+  projectId: string,
+  taskId: string,
+  body: PublishBranchRequestBody = {}
+): Promise<PublishBranchResponse> {
+  let res: Response;
+  try {
+    res = await fetch(
+      `${API_URL}/api/v1/projects/${projectId}/coder/tasks/${taskId}/publish-branch`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      }
+    );
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : "Error de red";
+    throw new Error(
+      `No se pudo conectar con la API (${API_URL}): ${detail}. Verificá que el backend esté corriendo.`
+    );
+  }
+  if (!res.ok && res.status !== 409) {
+    const text = await res.text();
+    let detailMessage = text || `HTTP ${res.status}`;
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { detail?: unknown };
+        if (typeof parsed?.detail === "string" && parsed.detail.trim()) {
+          detailMessage = parsed.detail;
+        }
+      } catch {
+        // Keep raw text if the error response is not JSON.
+      }
+    }
+    throw new Error(detailMessage);
+  }
+  return (await res.json()) as PublishBranchResponse;
+}
