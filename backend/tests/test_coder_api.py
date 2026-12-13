@@ -834,5 +834,21 @@ async def test_coder_api_local_git_overview_checkout_merge_and_delete(tmp_path: 
         remaining = [b["name"] for b in deleted.json()["overview"]["branches"]]
         assert "ade/demo" not in remaining
 
+        # Crear un cambio sin guardar y commitearlo desde el endpoint
+        (repo_dir / "notas.txt").write_text("pendiente\n", encoding="utf-8")
+        committed = client.post(
+            f"/api/v1/projects/{pid}/coder/repos/git/commit",
+            json={
+                "repo_rel_path": "mi-app",
+                "message": "chore: guardar notas locales",
+                "stage_all": True,
+            },
+        )
+        assert committed.status_code == 200, committed.text
+        assert committed.json()["overview"]["is_clean"] is True
+        assert committed.json()["overview"]["recent_commits"][0]["subject"] == (
+            "chore: guardar notas locales"
+        )
+
 
 

@@ -33,6 +33,7 @@ from app.infrastructure.git.coder_git import (
     _is_unsafe_relative_input,
     _validate_branch_name,
     checkout_local_branch,
+    commit_local_changes,
     delete_local_ade_branch,
     detect_repo_commands,
     discard_task_sandbox,
@@ -692,6 +693,12 @@ class GitDeleteBranchRequest(BaseModel):
     force: bool = False
 
 
+class GitCommitRequest(BaseModel):
+    repo_rel_path: str = Field(min_length=1, max_length=512)
+    message: str = Field(min_length=1, max_length=240)
+    stage_all: bool = True
+
+
 class GitActionResultOut(BaseModel):
     ok: bool = True
     message: str
@@ -831,6 +838,30 @@ async def delete_local_ade_branch_endpoint(
     except CoderGitError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return GitActionResultOut(message=f"Rama '{deleted}' eliminada.", overview=overview)
+
+
+@router.post("/repos/git/commit", response_model=GitActionResultOut)
+async def commit_local_changes_endpoint(
+    project_id: str,
+    payload: GitCommitRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> GitActionResultOut:
+    await get_owned_project(project_id, current_user, session)
+    host_dir = _require_host_projects_dir(settings)
+    try:
+        local_repo_path = resolve_safe_local_repo(host_dir, payload.repo_rel_path)
+        normalized = local_repo_path.relative_to(host_dir.resolve()).as_posix()
+        msg = await commit_local_changes(
+            local_repo_path,
+            message=payload.message,
+            stage_all=payload.stage_all,
+        )
+        overview = await _build_git_overview_out(local_repo_path, normalized)
+    except CoderGitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return GitActionResultOut(message=msg, overview=overview)
 
 
 @router.get("/tasks", response_model=list[CodingTaskOut])

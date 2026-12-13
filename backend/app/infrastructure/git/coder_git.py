@@ -848,3 +848,49 @@ async def delete_local_ade_branch(
         err = res.stderr.strip() or res.stdout.strip()
         raise CoderGitError(f"No se pudo borrar la rama '{clean_branch}': {err}")
     return clean_branch
+
+
+async def commit_local_changes(
+    local_repo_path: Path,
+    *,
+    message: str,
+    stage_all: bool = True,
+) -> str:
+    """Hace `git add -A` (opcional) y `git commit -m <message>` sobre el repositorio local."""
+    local_root = local_repo_path.resolve()
+    if not local_root.exists() or not (local_root / ".git").exists():
+        raise CoderGitError("El repositorio Git local no existe en disco.")
+
+    clean_msg = (message or "").strip()
+    if not clean_msg:
+        raise CoderGitError("Indicá un mensaje para el commit.")
+
+    st_res = await run_git(["status", "--porcelain"], cwd=local_root)
+    if st_res.returncode != 0:
+        raise CoderGitError(f"No se pudo verificar el estado de Git: {st_res.stderr.strip()}")
+    if not any(ln.strip() for ln in st_res.stdout.splitlines()):
+        raise CoderGitError("No hay cambios locales para commitear.")
+
+    if stage_all:
+        add_res = await run_git(["add", "-A"], cwd=local_root)
+        if add_res.returncode != 0:
+            err = add_res.stderr.strip() or add_res.stdout.strip()
+            raise CoderGitError(f"No se pudieron preparar los archivos (`git add -A`): {err}")
+
+    # Usar identidad configurada en el repo si existe; fallback por -c sin mutar .git/config
+    git_prefix: list[str] = []
+    name_res = await run_git(["config", "user.name"], cwd=local_root)
+    email_res = await run_git(["config", "user.email"], cwd=local_root)
+    if name_res.returncode != 0 or not name_res.stdout.strip():
+        git_prefix.extend(["-c", "user.name=Multi-Bot ADE"])
+    if email_res.returncode != 0 or not email_res.stdout.strip():
+        git_prefix.extend(["-c", "user.email=ade@local.dev"])
+
+    commit_res = await run_git([*git_prefix, "commit", "-m", clean_msg], cwd=local_root)
+    if commit_res.returncode != 0:
+        err = commit_res.stderr.strip() or commit_res.stdout.strip()
+        raise CoderGitError(f"No se pudo crear el commit: {err}")
+
+    sha_res = await run_git(["rev-parse", "--short", "HEAD"], cwd=local_root)
+    short_sha = sha_res.stdout.strip() if sha_res.returncode == 0 else ""
+    return f"Commit {short_sha} creado: {clean_msg}".strip()

@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useDialog } from "@/components/ThemedDialog";
 import { apiFetch, GitActionResult, LocalRepoGitOverview, LocalRepoItem } from "@/lib/api";
 
@@ -37,6 +37,7 @@ export function CoderLocalGitModal({
   const [overview, setOverview] = useState<LocalRepoGitOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [commitMessage, setCommitMessage] = useState("");
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const loadOverview = useCallback(async () => {
@@ -147,6 +148,19 @@ export function CoderLocalGitModal({
     });
   }
 
+  async function handleCommit(e: FormEvent) {
+    e.preventDefault();
+    if (!repo) return;
+    const msg = commitMessage.trim();
+    if (!msg) return;
+    await runAction("commit", "commit", {
+      repo_rel_path: repo.rel_path,
+      message: msg,
+      stage_all: true,
+    });
+    setCommitMessage("");
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
@@ -253,9 +267,34 @@ export function CoderLocalGitModal({
                 </div>
 
                 {!overview.is_clean && overview.status_entries.length > 0 && (
-                  <pre className="mt-2.5 max-h-32 overflow-auto rounded-lg border border-border-subtle bg-canvas/70 p-2.5 font-mono text-[11px] text-secondary">
-                    {overview.status_entries.join("\n")}
-                  </pre>
+                  <>
+                    <pre className="mt-2.5 max-h-32 overflow-auto rounded-lg border border-border-subtle bg-canvas/70 p-2.5 font-mono text-[11px] text-secondary">
+                      {overview.status_entries.join("\n")}
+                    </pre>
+                    <form onSubmit={(e) => void handleCommit(e)} className="mt-2.5 flex gap-2">
+                      <input
+                        type="text"
+                        value={commitMessage}
+                        onChange={(e) => setCommitMessage(e.target.value)}
+                        placeholder="Mensaje del commit (ej: wip: guardar cambios locales)"
+                        maxLength={240}
+                        disabled={busyAction !== null}
+                        className="flex-1 rounded-xl border border-border-strong bg-input px-3 py-1.5 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busyAction !== null || !commitMessage.trim()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
+                      >
+                        {busyAction === "commit" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>Hacer commit</span>
+                      </button>
+                    </form>
+                  </>
                 )}
               </section>
 
