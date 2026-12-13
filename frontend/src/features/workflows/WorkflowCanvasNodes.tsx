@@ -659,7 +659,9 @@ export function TriggerNode({ id, data, selected }: NodeProps) {
                   Estado:{" "}
                   <span
                     className={
-                      activeWorkflowWebhookEnabled ? "text-emerald-400" : "text-muted"
+                      activeWorkflowWebhookEnabled
+                        ? "font-medium text-emerald-700 dark:text-emerald-400"
+                        : "text-muted"
                     }
                   >
                     {activeWorkflowWebhookEnabled ? "Activo" : "Inactivo"}
@@ -672,7 +674,7 @@ export function TriggerNode({ id, data, selected }: NodeProps) {
                       setIssuedToken(null);
                       void onDisableWebhook();
                     }}
-                    className="text-[10px] text-rose-400 hover:underline cursor-pointer"
+                    className="text-[10px] font-medium text-rose-700 dark:text-rose-400 hover:underline cursor-pointer"
                   >
                     Desactivar
                   </button>
@@ -713,7 +715,7 @@ export function TriggerNode({ id, data, selected }: NodeProps) {
                     setRotatingToken(false);
                   }
                 }}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-600/40 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-500/25 dark:border-amber-500/40 dark:text-amber-300 disabled:opacity-50 cursor-pointer"
               >
                 <KeyRound className="h-3 w-3" aria-hidden="true" />
                 <span>
@@ -721,8 +723,8 @@ export function TriggerNode({ id, data, selected }: NodeProps) {
                 </span>
               </button>
               {issuedToken && (
-                <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2 space-y-1">
-                  <div className="flex items-center justify-between text-[10px] text-emerald-300 font-semibold">
+                <div className="rounded-lg border border-emerald-600/40 bg-emerald-500/10 p-2 space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-emerald-800 dark:text-emerald-300 font-semibold">
                     <span>Token (copialo ahora)</span>
                     <button
                       type="button"
@@ -736,7 +738,7 @@ export function TriggerNode({ id, data, selected }: NodeProps) {
                       Copiar curl
                     </button>
                   </div>
-                  <div className="break-all font-mono text-[10px] text-emerald-200 select-all">
+                  <div className="break-all font-mono text-[10px] text-emerald-950 dark:text-emerald-200 select-all">
                     {issuedToken}
                   </div>
                 </div>
