@@ -799,26 +799,6 @@ async def merge_local_branch_endpoint(
     return GitActionResultOut(message=msg, overview=overview)
 
 
-@router.post("/repos/git/push", response_model=GitActionResultOut)
-async def push_local_repo_endpoint(
-    project_id: str,
-    payload: GitPullRequest,
-    current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db_session),
-    settings: Settings = Depends(get_app_settings),
-) -> GitActionResultOut:
-    await get_owned_project(project_id, current_user, session)
-    host_dir = _require_host_projects_dir(settings)
-    try:
-        local_repo_path = resolve_safe_local_repo(host_dir, payload.repo_rel_path)
-        normalized = local_repo_path.relative_to(host_dir.resolve()).as_posix()
-        msg = await push_local_repo(local_repo_path)
-        overview = await _build_git_overview_out(local_repo_path, normalized)
-    except CoderGitError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return GitActionResultOut(message=msg, overview=overview)
-
-
 @router.post("/repos/git/pull", response_model=GitActionResultOut)
 async def pull_local_repo_endpoint(
     project_id: str,
@@ -899,26 +879,6 @@ async def commit_local_changes_endpoint(
             message=payload.message,
             stage_all=payload.stage_all,
         )
-        overview = await _build_git_overview_out(local_repo_path, normalized)
-    except CoderGitError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return GitActionResultOut(message=msg, overview=overview)
-
-
-@router.post("/repos/git/push", response_model=GitActionResultOut)
-async def push_local_repo_endpoint(
-    project_id: str,
-    payload: GitPullRequest,
-    current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db_session),
-    settings: Settings = Depends(get_app_settings),
-) -> GitActionResultOut:
-    await get_owned_project(project_id, current_user, session)
-    host_dir = _require_host_projects_dir(settings)
-    try:
-        local_repo_path = resolve_safe_local_repo(host_dir, payload.repo_rel_path)
-        normalized = local_repo_path.relative_to(host_dir.resolve()).as_posix()
-        msg = await push_local_repo(local_repo_path)
         overview = await _build_git_overview_out(local_repo_path, normalized)
     except CoderGitError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
