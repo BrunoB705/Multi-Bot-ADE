@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -64,6 +65,7 @@ from app.infrastructure.realtime.bus import RealtimeBus
 from app.runtime.acp_permissions import (
     AcpPermissionDecision,
     decide_acp_permission,
+    decide_sandbox_acp_permission,
     resolve_acp_permission_mode,
 )
 from app.runtime.context_builder import build_agent_context, format_message_attachments
@@ -281,6 +283,14 @@ async def execute_cli_provider_run(
     emit_event: Any,
     next_sequence_fn: Any,
     notify_parent_fn: Any | None = None,
+    workspace_override: Path | None = None,
+    model_override: str | None = None,
+    reasoning_effort_override: str | None = None,
+    prompt_override: str | None = None,
+    external_session_id_override: str | None = None,
+    auto_approve_in_workspace: bool = False,
+    on_live_tool_step: Callable[[OpenCodeToolEvent], Awaitable[None]] | None = None,
+    on_live_text_delta: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentRun:
     """Ejecuta un `AgentRun` con un motor CLI persistente (OpenCode, Gemini, Claude o Codex)."""
     provider_type = (
@@ -324,23 +334,38 @@ async def execute_cli_provider_run(
         )
     else:
         adapter = cli_adapter or OpenCodeCliAdapter()
-    workspace_path, active_wt = await _resolve_cli_workspace(
-        session,
-        project_id=run.project_id,
-        agent=agent,
-        conversation_id=run.conversation_id,
-        default_sandbox_root=settings.sandbox_root,
+    if workspace_override is not None:
+        workspace_path = workspace_override.resolve()
+        active_wt = None
+    else:
+        workspace_path, active_wt = await _resolve_cli_workspace(
+            session,
+            project_id=run.project_id,
+            agent=agent,
+            conversation_id=run.conversation_id,
+            default_sandbox_root=settings.sandbox_root,
+        )
+    raw_model_override = (
+        model_override
+        if model_override is not None
+        else (run.input_json or {}).get("model_override")
     )
-    raw_model_override = (run.input_json or {}).get("model_override")
     selected_model = (
         raw_model_override.strip()
         if isinstance(raw_model_override, str) and raw_model_override.strip()
         else (agent.model_id or "default")
     )
-    raw_effort = (agent.config_json or {}).get("reasoning_effort")
-    reasoning_effort = (
-        raw_effort.strip().lower() if isinstance(raw_effort, str) and raw_effort.strip() else None
+    raw_effort = (
+        reasoning_effort_override
+        if reasoning_effort_override is not None
+        else (run.input_json or {}).get("reasoning_effort")
+        or (agent.config_json or {}).get("reasoning_effort")
     )
+    reasoning_effort: str | None = None
+    if isinstance(raw_effort, str):
+        cleaned_effort = raw_effort.strip().lower()
+        if cleaned_effort and cleaned_effort != "default":
+            reasoning_effort = cleaned_effort
 
     if await _is_run_cancel_requested(session, run.id):
         run.status = RunStatus.CANCELLED.value
@@ -358,40 +383,50 @@ async def execute_cli_provider_run(
         return run
 
     prov_session: ProviderSession | None = None
-    if run.conversation_id:
-        prov_session = (
-            await session.execute(
-                select(ProviderSession).where(
-                    ProviderSession.conversation_id == run.conversation_id,
-                    ProviderSession.agent_id == agent.id,
-                    ProviderSession.provider_type == provider_type,
-                )
-            )
-        ).scalar_one_or_none()
-
-    can_resume = bool(
-        prov_session is not None
-        and prov_session.external_session_id
-        and prov_session.status == "active"
-        and (prov_session.workspace_path or "") == str(workspace_path)
-        and (prov_session.model_id or "") == selected_model
-    )
-
-    if can_resume and prov_session is not None:
-        prompt, latest_seq = await _build_delta_cli_prompt(
-            session,
-            agent=agent,
-            run=run,
-            through_sequence=prov_session.through_sequence,
-            max_total_chars=settings.opencode_cli_max_delta_prompt_chars,
-            reports_dir=(settings.sandbox_root / "reports").resolve(),
+    if prompt_override is not None:
+        prompt = prompt_override
+        latest_seq = 0
+        ext_sid = (
+            external_session_id_override.strip()
+            if isinstance(external_session_id_override, str)
+            and external_session_id_override.strip()
+            else None
         )
-        ext_sid = prov_session.external_session_id
     else:
-        prompt, latest_seq = await _build_initial_cli_prompt(
-            session, agent=agent, run=run, settings=settings
+        if run.conversation_id:
+            prov_session = (
+                await session.execute(
+                    select(ProviderSession).where(
+                        ProviderSession.conversation_id == run.conversation_id,
+                        ProviderSession.agent_id == agent.id,
+                        ProviderSession.provider_type == provider_type,
+                    )
+                )
+            ).scalar_one_or_none()
+
+        can_resume = bool(
+            prov_session is not None
+            and prov_session.external_session_id
+            and prov_session.status == "active"
+            and (prov_session.workspace_path or "") == str(workspace_path)
+            and (prov_session.model_id or "") == selected_model
         )
-        ext_sid = None
+
+        if can_resume and prov_session is not None:
+            prompt, latest_seq = await _build_delta_cli_prompt(
+                session,
+                agent=agent,
+                run=run,
+                through_sequence=prov_session.through_sequence,
+                max_total_chars=settings.opencode_cli_max_delta_prompt_chars,
+                reports_dir=(settings.sandbox_root / "reports").resolve(),
+            )
+            ext_sid = prov_session.external_session_id
+        else:
+            prompt, latest_seq = await _build_initial_cli_prompt(
+                session, agent=agent, run=run, settings=settings
+            )
+            ext_sid = None
 
     # Confirmar worktree recién creado (si corresponde) y cerrar lectura antes de lanzar el CLI
     await session.commit()
@@ -417,6 +452,8 @@ async def execute_cli_provider_run(
     async def _on_delta(chunk: str) -> None:
         if delta_buffer is not None:
             await delta_buffer.push(chunk)
+        if on_live_text_delta is not None and chunk:
+            await on_live_text_delta(chunk)
 
     persisted_tool_count = 0
 
@@ -450,7 +487,7 @@ async def execute_cli_provider_run(
         from app.infrastructure.observability import emit_tool_completed
 
         emit_tool_completed(
-            session_id=str(run.conversation_id),
+            session_id=str(run.conversation_id or run.id),
             tool_name=tev.tool_name,
             status="ok" if tool_status == ToolExecutionStatus.SUCCEEDED.value else "error",
             duration_ms=tev.duration_ms,
@@ -467,6 +504,8 @@ async def execute_cli_provider_run(
                 "duration_ms": tev.duration_ms,
             },
         )
+        if on_live_tool_step is not None:
+            await on_live_tool_step(tev)
         await session.commit()
 
     async def _should_cancel() -> bool:
@@ -475,9 +514,16 @@ async def execute_cli_provider_run(
     permission_mode = resolve_acp_permission_mode(agent.config_json)
 
     async def _handle_acp_permission(req: AcpPermissionRequest) -> str:
-        decision, risk, reason = decide_acp_permission(
-            req, workspace_root=workspace_path, mode=permission_mode
-        )
+        if auto_approve_in_workspace:
+            decision, risk, reason = decide_sandbox_acp_permission(
+                req, workspace_root=workspace_path
+            )
+            effective_mode = "sandbox_auto"
+        else:
+            decision, risk, reason = decide_acp_permission(
+                req, workspace_root=workspace_path, mode=permission_mode
+            )
+            effective_mode = permission_mode
         await emit_event(
             session,
             run,
@@ -488,7 +534,7 @@ async def execute_cli_provider_run(
                 "decision": decision.value,
                 "risk_level": risk.value,
                 "reason": reason,
-                "mode": permission_mode,
+                "mode": effective_mode,
             },
         )
         if decision != AcpPermissionDecision.ASK:
@@ -519,7 +565,9 @@ async def execute_cli_provider_run(
             extra_kwargs["timeout_seconds"] = settings.gemini_acp_turn_timeout_seconds
         elif is_claude_code:
             extra_kwargs["permission_mode"] = (
-                "plan" if permission_mode == "strict" else "acceptEdits"
+                "acceptEdits"
+                if auto_approve_in_workspace
+                else ("plan" if permission_mode == "strict" else "acceptEdits")
             )
         return await adapter.run_turn(
             prompt=turn_prompt,
@@ -532,7 +580,9 @@ async def execute_cli_provider_run(
             conversation_id=run.conversation_id,
             reasoning_effort=reasoning_effort,
             should_cancel=_should_cancel,
-            on_text_delta=_on_delta if delta_buffer is not None else None,
+            on_text_delta=(
+                _on_delta if (delta_buffer is not None or on_live_text_delta is not None) else None
+            ),
             on_tool_event=_persist_tool_event,
             **extra_kwargs,
         )
@@ -547,9 +597,10 @@ async def execute_cli_provider_run(
                 raise
             # Si falló el resume de sesión previa, reintentar limpio con contexto completo
             logger.warning("Fallo al reanudar sesión CLI %s; reiniciando sesión nueva", ext_sid)
-            prompt, latest_seq = await _build_initial_cli_prompt(
-                session, agent=agent, run=run, settings=settings
-            )
+            if prompt_override is None:
+                prompt, latest_seq = await _build_initial_cli_prompt(
+                    session, agent=agent, run=run, settings=settings
+                )
             cli_result = await _invoke_cli_turn(turn_prompt=prompt, turn_ext_sid=None)
     except OpenCodeCliCancelledError:
         if delta_buffer is not None:
@@ -620,6 +671,11 @@ async def execute_cli_provider_run(
             **(run.checkpoint_json or {}),
             "final_text": final_text,
         }
+    if cli_result.external_session_id:
+        run.checkpoint_json = {
+            **(run.checkpoint_json or {}),
+            "external_session_id": cli_result.external_session_id,
+        }
 
     result_msg: Message | None = None
     if final_text and run.conversation_id and run.trigger_type != RunTriggerType.DELEGATION.value:
@@ -687,8 +743,15 @@ async def execute_cli_provider_run(
     await session.commit()
 
     # Resumen automático del worktree si el CLI modificó archivos
-    wt_to_inspect = active_wt or await get_active_agent_worktree(
-        session, project_id=run.project_id, agent_id=agent.id
+    wt_to_inspect = (
+        None
+        if workspace_override is not None
+        else (
+            active_wt
+            or await get_active_agent_worktree(
+                session, project_id=run.project_id, agent_id=agent.id
+            )
+        )
     )
     if wt_to_inspect is not None and Path(wt_to_inspect.worktree_path).exists():
         diff_info = await inspect_worktree_diff(

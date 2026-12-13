@@ -29,6 +29,7 @@ from app.infrastructure.queue.postgres_queue import (
     reconcile_orphaned_jobs,
 )
 from app.infrastructure.realtime.bus import get_realtime_bus
+from app.runtime.coder_runtime import execute_coding_task_turn, execute_prepare_coding_task
 from app.runtime.memory import consolidate_episodic_memory_for_agent, run_background_compaction
 from app.runtime.runner import AgentRuntime
 from app.runtime.scheduler import tick_due_routines
@@ -90,10 +91,13 @@ async def _fail_run_after_dead_job(
 
 
 async def _resolve_lane_key(session_factory, job: JobQueueItem) -> str | None:
-    """Determina el lane `(conversation_id, agent_id)` para evitar colisiones del mismo agente."""
+    """Determina el lane por conversación/agente o por tarea de Modo Coder."""
     if job.job_type == "compact_conversation":
         cid = job.payload_json.get("conversation_id")
         return f"compact:{cid}" if cid else None
+    if job.job_type in ("prepare_coding_task", "run_coding_task_turn"):
+        tid = job.payload_json.get("task_id")
+        return f"coder_task:{tid}" if tid else None
     if job.job_type in ("execute_run", "resume_run"):
         run_id = job.payload_json.get("run_id")
         if not run_id:
@@ -189,6 +193,27 @@ async def _dispatch_job_body(
                 secret_vault=runtime._vault,
                 gateway_override=runtime._model_gateway_override,
                 trigger_run_id=str(trigger_run_id) if trigger_run_id else None,
+            )
+        return None
+    if job.job_type == "prepare_coding_task":
+        task_id = str(job.payload_json["task_id"])
+        async with session_factory() as session:
+            await execute_prepare_coding_task(
+                session,
+                task_id=task_id,
+                settings=runtime._settings,
+                realtime_bus=runtime._realtime_bus,
+            )
+        return None
+    if job.job_type == "run_coding_task_turn":
+        task_id = str(job.payload_json["task_id"])
+        turn_id = str(job.payload_json["turn_id"])
+        async with session_factory() as session:
+            await execute_coding_task_turn(
+                session,
+                task_id=task_id,
+                turn_id=turn_id,
+                runtime=runtime,
             )
         return None
     if job.job_type == "consolidate_episodic_memory":

@@ -113,3 +113,54 @@ def decide_acp_permission(
         return AcpPermissionDecision.ASK, RiskLevel.HIGH, "Edición fuera del workspace o sin ruta"
 
     return AcpPermissionDecision.ASK, RiskLevel.HIGH, f"Acción '{kind}' requiere aprobación"
+
+
+def decide_sandbox_acp_permission(
+    req: AcpPermissionRequest,
+    *,
+    workspace_root: Path,
+) -> tuple[AcpPermissionDecision, RiskLevel, str]:
+    """Política estricta de sandbox para Modo Coder: auto-aprueba dentro y rechaza fuera."""
+    kind = (req.kind or "other").lower()
+    paths = _mutation_paths(req)
+    if paths and not _paths_inside(paths, workspace_root):
+        return (
+            AcpPermissionDecision.REJECT,
+            RiskLevel.HIGH,
+            "Ruta rechazada: apunta fuera del sandbox de la tarea",
+        )
+
+    if kind == "execute":
+        command = extract_shell_command(req)
+        risk = classify_shell_command_risk(command)
+        if risk == RiskLevel.CRITICAL:
+            return (
+                AcpPermissionDecision.REJECT,
+                risk,
+                f"Comando crítico bloqueado: {command[:120]}",
+            )
+        return AcpPermissionDecision.ALLOW, risk, "Comando auto-aprobado dentro del sandbox"
+
+    if kind in _READ_ONLY_KINDS:
+        return AcpPermissionDecision.ALLOW, RiskLevel.LOW, "Lectura dentro del sandbox"
+
+    if kind in _FILE_MUTATION_KINDS:
+        if paths:
+            return AcpPermissionDecision.ALLOW, RiskLevel.MEDIUM, "Edición dentro del sandbox"
+        return (
+            AcpPermissionDecision.REJECT,
+            RiskLevel.HIGH,
+            "Mutación rechazada: no especifica una ruta verificable dentro del sandbox",
+        )
+
+    if paths:
+        return (
+            AcpPermissionDecision.ALLOW,
+            RiskLevel.MEDIUM,
+            "Acción auto-aprobada dentro del sandbox",
+        )
+    return (
+        AcpPermissionDecision.REJECT,
+        RiskLevel.HIGH,
+        f"Acción '{kind}' rechazada fuera del alcance verificable del sandbox",
+    )

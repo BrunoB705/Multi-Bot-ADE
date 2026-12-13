@@ -78,7 +78,9 @@ def _normalize_reasoning_effort(value: str | None) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = value.strip().lower()
-    return cleaned or None
+    if not cleaned or cleaned == "default":
+        return None
+    return cleaned
 
 
 def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
