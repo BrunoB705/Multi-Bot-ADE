@@ -231,6 +231,36 @@ async def _request_active_run_cancel(session: AsyncSession, task: CodingTask) ->
         active_run.finished_at = now
 
 
+async def _cancel_queued_turns(session: AsyncSession, task_id: str) -> None:
+    queued_turns = (
+        await session.execute(
+            select(CodingTaskTurn).where(
+                CodingTaskTurn.task_id == task_id,
+                CodingTaskTurn.status == "queued",
+            )
+        )
+    ).scalars().all()
+    for qturn in queued_turns:
+        qturn.status = "cancelled"
+
+
+async def _has_newer_pending_turn(
+    session: AsyncSession, *, task_id: str, turn_index: int
+) -> bool:
+    row = (
+        await session.execute(
+            select(CodingTaskTurn.id)
+            .where(
+                CodingTaskTurn.task_id == task_id,
+                CodingTaskTurn.turn_index > turn_index,
+                CodingTaskTurn.status.in_(("queued", "running")),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return row is not None
+
+
 async def _next_turn_index(session: AsyncSession, task_id: str) -> int:
     current_max = (
         await session.execute(
@@ -484,6 +514,10 @@ async def execute_coding_task_turn(
         return task
     if turn.status in ("completed", "cancelled", "failed"):
         return task
+    if await _has_newer_pending_turn(session, task_id=task.id, turn_index=turn.turn_index):
+        turn.status = "cancelled"
+        await session.commit()
+        return task
 
     agent_id = turn.agent_id or task.current_agent_id
     agent = await session.get(AgentProfile, agent_id) if agent_id else None
@@ -575,6 +609,16 @@ async def execute_coding_task_turn(
         reusing_session=reuse_external_session_id is not None,
         prev_summary=prev_turn.summary_text if prev_turn is not None else None,
     )
+    fallback_prompt: str | None = None
+    if reuse_external_session_id is not None:
+        fallback_prompt = await _build_turn_prompt(
+            task=task,
+            turn=turn,
+            agent=agent,
+            sandbox_path=sandbox_path,
+            reusing_session=False,
+            prev_summary=prev_turn.summary_text if prev_turn is not None else None,
+        )
 
     run = AgentRun(
         project_id=task.project_id,
@@ -664,6 +708,7 @@ async def execute_coding_task_turn(
         model_override=selected_model,
         reasoning_effort_override=selected_effort,
         prompt_override=turn_prompt,
+        fallback_prompt_override=fallback_prompt,
         external_session_id_override=reuse_external_session_id,
         auto_approve_in_workspace=True,
         on_live_tool_step=_on_live_step,
@@ -671,6 +716,9 @@ async def execute_coding_task_turn(
     )
 
     await session.refresh(task)
+    has_newer_pending = await _has_newer_pending_turn(
+        session, task_id=task.id, turn_index=turn.turn_index
+    )
     if sandbox_path.exists():
         try:
             diff_info = await inspect_sandbox_diff(
@@ -689,24 +737,27 @@ async def execute_coding_task_turn(
             task.active_run_id = None
         if completed_run.result_text and completed_run.result_text.strip():
             task.change_summary = completed_run.result_text.strip()[:4000]
-        task.error_message = None
-        if task.status not in (
+        if not has_newer_pending and task.status not in (
             CodingTaskStatus.DISCARDED.value,
             CodingTaskStatus.BRANCH_PUBLISHED.value,
         ):
+            task.error_message = None
             task.status = CodingTaskStatus.READY_FOR_REVIEW.value
     elif completed_run.status == RunStatus.CANCELLED.value:
         turn.status = "cancelled"
         if task.active_run_id == run.id:
             task.active_run_id = None
-            if task.status in (CodingTaskStatus.RUNNING.value, CodingTaskStatus.IN_QA.value):
+            if not has_newer_pending and task.status in (
+                CodingTaskStatus.RUNNING.value,
+                CodingTaskStatus.IN_QA.value,
+            ):
                 task.status = CodingTaskStatus.READY_FOR_REVIEW.value
     else:
         turn.status = "failed"
         turn.summary_text = completed_run.error_message
         if task.active_run_id == run.id:
             task.active_run_id = None
-        if task.status not in (
+        if not has_newer_pending and task.status not in (
             CodingTaskStatus.DISCARDED.value,
             CodingTaskStatus.BRANCH_PUBLISHED.value,
         ):
@@ -735,6 +786,7 @@ async def stop_coding_task(
         return task
 
     await _request_active_run_cancel(session, task)
+    await _cancel_queued_turns(session, task.id)
 
     if task.active_run_id:
         active_run = await session.get(AgentRun, task.active_run_id)
@@ -790,6 +842,7 @@ async def redirect_coding_task(
         raise ValueError("La instrucción de redirección no puede estar vacía")
 
     await _request_active_run_cancel(session, task)
+    await _cancel_queued_turns(session, task.id)
 
     if isinstance(model_id, str) and model_id.strip():
         task.model_id = model_id.strip()
@@ -856,6 +909,7 @@ async def handoff_coding_task(
         raise ValueError("La instrucción de posta no puede estar vacía")
 
     await _request_active_run_cancel(session, task)
+    await _cancel_queued_turns(session, task.id)
 
     effective_model = (
         model_id.strip()

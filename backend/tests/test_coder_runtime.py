@@ -28,7 +28,12 @@ from app.infrastructure.db.session import (
     init_db_schema,
 )
 from app.infrastructure.llm.gemini_acp import AcpPermissionOption, AcpPermissionRequest
-from app.infrastructure.llm.opencode_cli import OpenCodeCliResult, OpenCodeToolEvent
+from app.infrastructure.llm.opencode_cli import (
+    OpenCodeCliCancelledError,
+    OpenCodeCliError,
+    OpenCodeCliResult,
+    OpenCodeToolEvent,
+)
 from app.infrastructure.realtime.bus import RealtimeBus
 from app.runtime.coder_runtime import (
     execute_coding_task_turn,
@@ -785,4 +790,273 @@ async def test_execute_coding_task_turn_rejects_non_cli_provider_and_normalizes_
             assert "CLI/ACP" in (res.error_message or "")
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stop_coding_task_cancels_queued_turn_so_it_does_not_execute(
+    tmp_path: Path,
+) -> None:
+    settings, engine, session_factory, fake_bus, _ = await _setup_env(tmp_path)
+    try:
+        async def _never_called(kwargs: dict[str, Any]) -> OpenCodeCliResult:
+            raise AssertionError("No debería ejecutarse un turno frenado en cola")
+
+        fake_cli = FakeCliAdapter(_never_called)
+        runtime = AgentRuntime(
+            settings=settings,
+            secret_vault=SecretVault(settings.master_key),
+            realtime_bus=fake_bus,
+            opencode_cli_adapter=fake_cli,
+        )
+
+        async with session_factory() as session:
+            project, provider, coder, _ = await _seed_base_entities(session)
+            session.add(
+                CoderRepoConfig(
+                    project_id=project.id,
+                    repo_rel_path="demo-app",
+                    auto_bootstrap=False,
+                )
+            )
+            task = CodingTask(
+                project_id=project.id,
+                title="Frenar en cola",
+                initial_prompt="No debe arrancar",
+                repo_name="demo-app",
+                repo_rel_path="demo-app",
+                base_branch="main",
+                branch_name="ade/frenar-en-cola",
+                sandbox_path=str(settings.sandbox_root / "coder_tasks" / "t-stop-q"),
+                status=CodingTaskStatus.PREPARING.value,
+                current_agent_id=coder.id,
+                provider_connection_id=provider.id,
+                model_id="openai/gpt-5",
+            )
+            session.add(task)
+            await session.commit()
+
+            await execute_prepare_coding_task(
+                session, task_id=task.id, settings=settings, realtime_bus=fake_bus
+            )
+            turn1 = (
+                await session.execute(
+                    select(CodingTaskTurn).where(CodingTaskTurn.task_id == task.id)
+                )
+            ).scalar_one()
+            assert turn1.status == "queued"
+
+            stopped = await stop_coding_task(session, task_id=task.id, realtime_bus=fake_bus)
+            assert stopped.status == CodingTaskStatus.READY_FOR_REVIEW.value
+            await session.refresh(turn1)
+            assert turn1.status == "cancelled"
+
+            await execute_coding_task_turn(
+                session, task_id=task.id, turn_id=turn1.id, runtime=runtime
+            )
+            assert fake_cli.calls == []
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stale_cancelled_turn_after_handoff_does_not_overwrite_in_qa_status(
+    tmp_path: Path,
+) -> None:
+    settings, engine, session_factory, fake_bus, _ = await _setup_env(tmp_path)
+    try:
+        task_ref: dict[str, str] = {}
+
+        async def _handoff_mid_turn(kwargs: dict[str, Any]) -> OpenCodeCliResult:
+            if len(fake_cli.calls) == 1:
+                # Simula posta concurrente mientras turn_1 sigue corriendo
+                async with session_factory() as other_sess:
+                    await handoff_coding_task(
+                        other_sess,
+                        task_id=task_ref["task_id"],
+                        target_agent_id=task_ref["qa_id"],
+                        instruction="Revisá en QA",
+                        model_id=None,
+                        reasoning_effort=None,
+                        provider_connection_id=None,
+                        realtime_bus=fake_bus,
+                    )
+                assert await kwargs["should_cancel"]() is True
+                raise OpenCodeCliCancelledError("Cancelado por posta")
+            return OpenCodeCliResult(
+                content="QA aprobado",
+                external_session_id="ses-qa-ok",
+                model_id=kwargs["model_id"],
+            )
+
+        fake_cli = FakeCliAdapter(_handoff_mid_turn)
+        runtime = AgentRuntime(
+            settings=settings,
+            secret_vault=SecretVault(settings.master_key),
+            realtime_bus=fake_bus,
+            opencode_cli_adapter=fake_cli,
+        )
+
+        async with session_factory() as session:
+            project, provider, coder, qa_agent = await _seed_base_entities(session)
+            session.add(
+                CoderRepoConfig(
+                    project_id=project.id,
+                    repo_rel_path="demo-app",
+                    auto_bootstrap=False,
+                )
+            )
+            task = CodingTask(
+                project_id=project.id,
+                title="Posta en vivo",
+                initial_prompt="Implementar feature",
+                repo_name="demo-app",
+                repo_rel_path="demo-app",
+                base_branch="main",
+                branch_name="ade/posta-en-vivo",
+                sandbox_path=str(settings.sandbox_root / "coder_tasks" / "t-stale"),
+                status=CodingTaskStatus.PREPARING.value,
+                current_agent_id=coder.id,
+                provider_connection_id=provider.id,
+                model_id="openai/gpt-5",
+            )
+            session.add(task)
+            await session.commit()
+
+            task_ref["task_id"] = task.id
+            task_ref["qa_id"] = qa_agent.id
+
+            await execute_prepare_coding_task(
+                session, task_id=task.id, settings=settings, realtime_bus=fake_bus
+            )
+            turn1 = (
+                await session.execute(
+                    select(CodingTaskTurn).where(
+                        CodingTaskTurn.task_id == task.id, CodingTaskTurn.turn_index == 1
+                    )
+                )
+            ).scalar_one()
+
+            fake_bus.events.clear()
+            after_turn1 = await execute_coding_task_turn(
+                session, task_id=task.id, turn_id=turn1.id, runtime=runtime
+            )
+            await session.refresh(turn1)
+            assert turn1.status == "cancelled"
+            assert after_turn1.status == CodingTaskStatus.IN_QA.value
+            assert after_turn1.active_run_id is None
+            assert not any(
+                ev.get("event_type") == "coder_task_updated"
+                and ev.get("status") == CodingTaskStatus.READY_FOR_REVIEW.value
+                for ev in fake_bus.events
+            )
+
+            turn2 = (
+                await session.execute(
+                    select(CodingTaskTurn).where(
+                        CodingTaskTurn.task_id == task.id, CodingTaskTurn.turn_index == 2
+                    )
+                )
+            ).scalar_one()
+            after_turn2 = await execute_coding_task_turn(
+                session, task_id=task.id, turn_id=turn2.id, runtime=runtime
+            )
+            assert after_turn2.status == CodingTaskStatus.READY_FOR_REVIEW.value
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cli_session_resume_failure_falls_back_to_full_task_and_sandbox_context(
+    tmp_path: Path,
+) -> None:
+    settings, engine, session_factory, fake_bus, _ = await _setup_env(tmp_path)
+    try:
+        async def _resume_fails_once(kwargs: dict[str, Any]) -> OpenCodeCliResult:
+            cwd: Path = kwargs["cwd"]
+            if kwargs["external_session_id"] == "ses-expired":
+                raise OpenCodeCliError("session expired")
+            if len(fake_cli.calls) == 1:
+                (cwd / "feature.py").write_text("x = 1\n", encoding="utf-8")
+                return OpenCodeCliResult(
+                    content="Creé feature.py",
+                    external_session_id="ses-expired",
+                    model_id=kwargs["model_id"],
+                )
+            return OpenCodeCliResult(
+                content="Completado con contexto completo",
+                external_session_id="ses-fresh",
+                model_id=kwargs["model_id"],
+            )
+
+        fake_cli = FakeCliAdapter(_resume_fails_once)
+        runtime = AgentRuntime(
+            settings=settings,
+            secret_vault=SecretVault(settings.master_key),
+            realtime_bus=fake_bus,
+            opencode_cli_adapter=fake_cli,
+        )
+
+        async with session_factory() as session:
+            project, provider, coder, _ = await _seed_base_entities(session)
+            session.add(
+                CoderRepoConfig(
+                    project_id=project.id,
+                    repo_rel_path="demo-app",
+                    auto_bootstrap=False,
+                )
+            )
+            task = CodingTask(
+                project_id=project.id,
+                title="Fallback de sesión",
+                initial_prompt="Creá feature.py con constante x=1",
+                repo_name="demo-app",
+                repo_rel_path="demo-app",
+                base_branch="main",
+                branch_name="ade/fallback-sesion",
+                sandbox_path=str(settings.sandbox_root / "coder_tasks" / "t-fallback"),
+                status=CodingTaskStatus.PREPARING.value,
+                current_agent_id=coder.id,
+                provider_connection_id=provider.id,
+                model_id="openai/gpt-5",
+            )
+            session.add(task)
+            await session.commit()
+
+            await execute_prepare_coding_task(
+                session, task_id=task.id, settings=settings, realtime_bus=fake_bus
+            )
+            turn1 = (
+                await session.execute(
+                    select(CodingTaskTurn).where(CodingTaskTurn.task_id == task.id)
+                )
+            ).scalar_one()
+            await execute_coding_task_turn(
+                session, task_id=task.id, turn_id=turn1.id, runtime=runtime
+            )
+
+            turn2 = await redirect_coding_task(
+                session,
+                task_id=task.id,
+                instruction="Sumá y=2 en feature.py",
+                model_id=None,
+                reasoning_effort=None,
+                provider_connection_id=None,
+                realtime_bus=fake_bus,
+            )
+            await execute_coding_task_turn(
+                session, task_id=task.id, turn_id=turn2.id, runtime=runtime
+            )
+
+            # Call 0: turn 1, Call 1: turn 2 resume attempt (minimal), Call 2: turn 2 clean fallback
+            assert len(fake_cli.calls) == 3
+            assert fake_cli.calls[1]["external_session_id"] == "ses-expired"
+            assert fake_cli.calls[2]["external_session_id"] is None
+            fallback_prompt = fake_cli.calls[2]["prompt"]
+            assert coder.system_instructions in fallback_prompt
+            assert task.initial_prompt in fallback_prompt
+            assert "feature.py" in fallback_prompt
+            assert "Sumá y=2 en feature.py" in fallback_prompt
+    finally:
+        await engine.dispose()
+
 

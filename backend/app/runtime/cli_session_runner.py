@@ -287,6 +287,7 @@ async def execute_cli_provider_run(
     model_override: str | None = None,
     reasoning_effort_override: str | None = None,
     prompt_override: str | None = None,
+    fallback_prompt_override: str | None = None,
     external_session_id_override: str | None = None,
     auto_approve_in_workspace: bool = False,
     on_live_tool_step: Callable[[OpenCodeToolEvent], Awaitable[None]] | None = None,
@@ -601,6 +602,8 @@ async def execute_cli_provider_run(
                 prompt, latest_seq = await _build_initial_cli_prompt(
                     session, agent=agent, run=run, settings=settings
                 )
+            elif fallback_prompt_override is not None:
+                prompt = fallback_prompt_override
             cli_result = await _invoke_cli_turn(turn_prompt=prompt, turn_ext_sid=None)
     except OpenCodeCliCancelledError:
         if delta_buffer is not None:
