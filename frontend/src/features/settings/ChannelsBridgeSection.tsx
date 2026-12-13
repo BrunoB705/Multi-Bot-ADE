@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Link2, MessageCircle, RefreshCw, Trash2 } from "lucide-react";
+import { CheckCircle2, Info, Link2, MessageCircle, RefreshCw, Trash2, X } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
   apiFetch,
@@ -56,6 +56,7 @@ export function ChannelsBridgeSection({
   const [bindChatId, setBindChatId] = useState("");
   const [bindLabel, setBindLabel] = useState("");
   const [bindConvId, setBindConvId] = useState("");
+  const [infoPlatform, setInfoPlatform] = useState<"telegram" | "discord" | null>(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -204,7 +205,18 @@ export function ChannelsBridgeSection({
               className="rounded-xl border border-border-subtle bg-elevated/50 p-3.5 space-y-2.5 text-xs"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-foreground">{label}</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-foreground">{label}</span>
+                  <button
+                    type="button"
+                    onClick={() => setInfoPlatform(platform)}
+                    aria-label={`Cómo vincular ${label}`}
+                    title={`Cómo vincular ${label}`}
+                    className="rounded-full p-0.5 text-muted hover:text-accent hover:bg-surface transition-colors cursor-pointer"
+                  >
+                    <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
                 <label className="inline-flex items-center gap-1.5 text-[11px] text-secondary cursor-pointer">
                   <input
                     type="checkbox"
@@ -417,6 +429,134 @@ export function ChannelsBridgeSection({
           </ul>
         )}
       </div>
+
+      {infoPlatform && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="channel-help-title"
+          onClick={() => setInfoPlatform(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-border-subtle bg-surface shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-5 py-3.5 bg-elevated/60">
+              <div className="flex items-center gap-2">
+                <Info className="h-4 w-4 text-accent" aria-hidden="true" />
+                <h3 id="channel-help-title" className="text-sm font-semibold text-foreground">
+                  {infoPlatform === "discord"
+                    ? "Cómo vincular Discord Bot"
+                    : "Cómo vincular Telegram Bot"}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInfoPlatform(null)}
+                aria-label="Cerrar guía"
+                className="rounded-lg p-1 text-muted hover:text-foreground hover:bg-surface-hover cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-secondary leading-relaxed max-h-[75vh] overflow-y-auto">
+              {infoPlatform === "discord" ? (
+                <ol className="list-decimal pl-4 space-y-2">
+                  <li>
+                    <strong className="text-foreground">Creá el bot en Discord:</strong> entrá a{" "}
+                    <span className="font-mono text-foreground">discord.com/developers/applications</span>,
+                    creá una aplicación, andá a <strong className="text-foreground">Bot</strong>, copiá el{" "}
+                    <strong className="text-foreground">Token</strong> y activá{" "}
+                    <strong className="text-foreground">Message Content Intent</strong>.
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Invitalo a tu servidor:</strong> en{" "}
+                    <strong className="text-foreground">OAuth2 → URL Generator</strong> marcá{" "}
+                    <span className="font-mono text-foreground">bot</span> y permisos para leer/enviar mensajes, y abrí el enlace para sumarlo a tu servidor.
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Guardá el token en ADE:</strong> arriba en{" "}
+                    <strong className="text-foreground">Secretos Cifrados</strong> guardá el token (ej:{" "}
+                    <span className="font-mono text-foreground">discord_bot_token</span>) y seleccionalo acá en{" "}
+                    <strong className="text-foreground">Discord Bot</strong>.
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Tu User ID autorizado:</strong> en Discord activá el{" "}
+                    <em>Modo Desarrollador</em> (Ajustes → Avanzado), clic derecho en tu usuario →{" "}
+                    <strong className="text-foreground">Copiar ID de usuario</strong> y pegalo en{" "}
+                    <em>User IDs autorizados</em> (obligatorio por seguridad).
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Sala por defecto o canal específico:</strong> elegí una sala por defecto (o abajo en{" "}
+                    <em>Vincular Chat / Canal externo</em> pegá el <strong className="text-foreground">ID del canal</strong> de Discord → clic en{" "}
+                    <strong className="text-foreground">Vincular</strong>).
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Activá el servicio en el worker:</strong> marcá{" "}
+                    <strong className="text-foreground">Habilitado</strong> → <strong className="text-foreground">Guardar</strong> →{" "}
+                    <strong className="text-foreground">Probar token</strong>, y asegurate de tener{" "}
+                    <span className="font-mono text-foreground">ADE_ENABLE_CHANNEL_BRIDGES=true</span> en tu{" "}
+                    <span className="font-mono text-foreground">.env</span> (reiniciando el contenedor{" "}
+                    <span className="font-mono text-foreground">worker</span>).
+                  </li>
+                </ol>
+              ) : (
+                <ol className="list-decimal pl-4 space-y-2">
+                  <li>
+                    <strong className="text-foreground">Creá el bot en Telegram:</strong> escribile a{" "}
+                    <span className="font-mono text-foreground">@BotFather</span> el comando{" "}
+                    <span className="font-mono text-foreground">/newbot</span> y copiá el token que te devuelve.
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Guardá el token en ADE:</strong> arriba en{" "}
+                    <strong className="text-foreground">Secretos Cifrados</strong> guardá el token (ej:{" "}
+                    <span className="font-mono text-foreground">telegram_bot_token</span>) y seleccionalo acá en{" "}
+                    <strong className="text-foreground">Telegram Bot</strong>.
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Tu User ID autorizado:</strong> escribile a{" "}
+                    <span className="font-mono text-foreground">@userinfobot</span> para obtener tu número de{" "}
+                    <strong className="text-foreground">Id</strong> y pegalo en <em>User IDs autorizados</em> (obligatorio por seguridad).
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Sala por defecto o grupo específico:</strong> elegí una sala por defecto o vinculá el{" "}
+                    <span className="font-mono text-foreground">Chat ID</span> abajo (los grupos suelen empezar con{" "}
+                    <span className="font-mono text-foreground">-100...</span>).
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Activá el servicio en el worker:</strong> marcá{" "}
+                    <strong className="text-foreground">Habilitado</strong> → <strong className="text-foreground">Guardar</strong> →{" "}
+                    <strong className="text-foreground">Probar token</strong>, y asegurate de tener{" "}
+                    <span className="font-mono text-foreground">ADE_ENABLE_CHANNEL_BRIDGES=true</span> en tu{" "}
+                    <span className="font-mono text-foreground">.env</span> (reiniciando el contenedor{" "}
+                    <span className="font-mono text-foreground">worker</span>).
+                  </li>
+                </ol>
+              )}
+
+              <div className="rounded-xl border border-border-subtle bg-elevated/70 p-3 text-[11px]">
+                <strong className="text-foreground">Comandos útiles desde el chat:</strong> escribí normal o usá{" "}
+                <span className="font-mono text-foreground">@coder</span> /{" "}
+                <span className="font-mono text-foreground">@todos</span> para dirigir un bot, y{" "}
+                <span className="font-mono text-foreground">{infoPlatform === "discord" ? "!status" : "/status"}</span>{" "}
+                para ver bots y aprobaciones pendientes.
+              </div>
+            </div>
+
+            <div className="flex justify-end border-t border-border-subtle px-5 py-3 bg-elevated/40">
+              <button
+                type="button"
+                onClick={() => setInfoPlatform(null)}
+                className="rounded-xl bg-accent px-4 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover cursor-pointer"
+              >
+                Entendido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
