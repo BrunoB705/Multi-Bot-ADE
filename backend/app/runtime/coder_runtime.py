@@ -32,12 +32,13 @@ from app.infrastructure.git.coder_git import (
     CoderGitError,
     clone_and_bootstrap_sandbox,
     detect_repo_commands,
+    discard_task_sandbox,
     inspect_sandbox_diff,
     resolve_safe_local_repo,
 )
 from app.infrastructure.llm.opencode_cli import OpenCodeToolEvent, compact_cli_output
 from app.infrastructure.queue.postgres_queue import enqueue_job
-from app.infrastructure.realtime.bus import RealtimeBus, chunk_utf8_text
+from app.infrastructure.realtime.bus import MAX_DELTA_CHUNK_BYTES, RealtimeBus, chunk_utf8_text
 from app.runtime.cli_session_runner import execute_cli_provider_run
 
 if TYPE_CHECKING:
@@ -199,13 +200,108 @@ def format_human_tool_step(
     }
 
 
-async def _emit_task_updated(
+def _tail_utf8_bytes(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[-max_bytes:].decode("utf-8", errors="ignore")
+
+
+class _CoderDeltaBuffer:
+    """Agrupa chunks de streaming de un turno Coder antes de emitir `coder_task_delta`."""
+
+    def __init__(
+        self,
+        *,
+        bus: RealtimeBus,
+        project_id: str,
+        task_id: str,
+        turn_id: str,
+        run_id: str,
+        flush_interval_ms: int = 120,
+        immediate_flush_bytes: int = MAX_DELTA_CHUNK_BYTES,
+    ) -> None:
+        self._bus = bus
+        self._project_id = project_id
+        self._task_id = task_id
+        self._turn_id = turn_id
+        self._run_id = run_id
+        self._flush_interval_s = max(20, flush_interval_ms) / 1000.0
+        self._immediate_flush_bytes = max(256, min(immediate_flush_bytes, MAX_DELTA_CHUNK_BYTES))
+
+        self._pending_parts: list[str] = []
+        self._pending_bytes = 0
+        self._timer_task: asyncio.Task[None] | None = None
+        self._buf_lock = asyncio.Lock()
+        self._emit_lock = asyncio.Lock()
+        self._closed = False
+
+    async def push(self, chunk: str) -> None:
+        if not chunk or self._closed:
+            return
+        should_flush_now = False
+        async with self._buf_lock:
+            if self._closed:
+                return
+            self._pending_parts.append(chunk)
+            self._pending_bytes += len(chunk.encode("utf-8"))
+            if self._pending_bytes >= self._immediate_flush_bytes:
+                should_flush_now = True
+            elif self._timer_task is None or self._timer_task.done():
+                self._timer_task = asyncio.create_task(self._delayed_flush())
+
+        if should_flush_now:
+            await self.flush()
+
+    async def _delayed_flush(self) -> None:
+        try:
+            await asyncio.sleep(self._flush_interval_s)
+            await self.flush()
+        except asyncio.CancelledError:
+            return
+
+    async def flush(self, *, close: bool = False) -> None:
+        async with self._emit_lock:
+            async with self._buf_lock:
+                if self._timer_task is not None and not self._timer_task.done():
+                    current = asyncio.current_task()
+                    if self._timer_task is not current:
+                        self._timer_task.cancel()
+                    self._timer_task = None
+                delta_text = "".join(self._pending_parts)
+                self._pending_parts.clear()
+                self._pending_bytes = 0
+                if close:
+                    self._closed = True
+
+            if not delta_text:
+                return
+
+            for piece in chunk_utf8_text(delta_text, MAX_DELTA_CHUNK_BYTES):
+                await self._bus.notify(
+                    "ade_events",
+                    {
+                        "event_type": "coder_task_delta",
+                        "project_id": self._project_id,
+                        "task_id": self._task_id,
+                        "turn_id": self._turn_id,
+                        "run_id": self._run_id,
+                        "delta": piece,
+                    },
+                )
+
+    async def close(self) -> None:
+        await self.flush(close=True)
+
+
+async def emit_coding_task_updated(
     session: AsyncSession,
     realtime_bus: RealtimeBus,
     task: CodingTask,
     *,
     turn_id: str | None = None,
 ) -> None:
+    files_changed = list(task.files_changed_json or [])
     payload: dict[str, Any] = {
         "event_type": "coder_task_updated",
         "project_id": task.project_id,
@@ -213,13 +309,17 @@ async def _emit_task_updated(
         "status": task.status,
         "current_agent_id": task.current_agent_id,
         "active_run_id": task.active_run_id,
-        "diff_stat": task.diff_stat,
-        "files_changed": list(task.files_changed_json or []),
-        "error_message": task.error_message,
+        "diff_stat": task.diff_stat[:1000] if task.diff_stat else None,
+        "files_changed": files_changed[:25],
+        "files_changed_count": len(files_changed),
+        "error_message": task.error_message[:500] if task.error_message else None,
     }
     if turn_id is not None:
         payload["turn_id"] = turn_id
     await realtime_bus.notify_in_session(session, "ade_events", payload)
+
+
+_emit_task_updated = emit_coding_task_updated
 
 
 async def _request_active_run_cancel(session: AsyncSession, task: CodingTask) -> None:
@@ -318,8 +418,7 @@ async def execute_prepare_coding_task(
     )
     setup_command = repo_cfg.setup_command if repo_cfg is not None else None
     auto_bootstrap = repo_cfg.auto_bootstrap if repo_cfg is not None else True
-    if repo_cfg is not None and not task.test_command and repo_cfg.test_command:
-        task.test_command = repo_cfg.test_command
+    repo_test_command = repo_cfg.test_command if repo_cfg is not None else None
 
     async def _on_bootstrap_step(message: str) -> None:
         await realtime_bus.notify(
@@ -356,6 +455,18 @@ async def execute_prepare_coding_task(
             on_step=_on_bootstrap_step,
         )
     except CoderGitError as exc:
+        await session.refresh(task)
+        if task.status == CodingTaskStatus.DISCARDED.value:
+            if task.sandbox_path:
+                try:
+                    await discard_task_sandbox(Path(task.sandbox_path))
+                except OSError:
+                    pass
+            return task
+        if task.status == CodingTaskStatus.READY_FOR_REVIEW.value:
+            task.bootstrap_log = str(exc)[:24_000]
+            await session.commit()
+            return task
         task.status = CodingTaskStatus.FAILED.value
         task.error_message = str(exc)[:2000]
         task.bootstrap_log = str(exc)[:24_000]
@@ -363,16 +474,39 @@ async def execute_prepare_coding_task(
         await session.commit()
         return task
     except Exception as exc:
+        await session.refresh(task)
+        if task.status == CodingTaskStatus.DISCARDED.value:
+            if task.sandbox_path:
+                try:
+                    await discard_task_sandbox(Path(task.sandbox_path))
+                except OSError:
+                    pass
+            return task
+        err_msg = redact_text(str(exc))[:2000] or "Error preparando sandbox"
+        if task.status == CodingTaskStatus.READY_FOR_REVIEW.value:
+            task.bootstrap_log = err_msg
+            await session.commit()
+            return task
         task.status = CodingTaskStatus.FAILED.value
-        task.error_message = redact_text(str(exc))[:2000] or "Error preparando sandbox"
-        task.bootstrap_log = task.error_message
+        task.error_message = err_msg
+        task.bootstrap_log = err_msg
         await _emit_task_updated(session, realtime_bus, task)
         await session.commit()
+        return task
+
+    await session.refresh(task)
+    if task.status == CodingTaskStatus.DISCARDED.value:
+        try:
+            await discard_task_sandbox(Path(bootstrap_res.sandbox_path))
+        except OSError:
+            pass
         return task
 
     task.sandbox_path = str(bootstrap_res.sandbox_path)
     task.branch_name = bootstrap_res.branch_name
     task.base_commit_sha = bootstrap_res.base_commit_sha
+    if not task.test_command and repo_test_command:
+        task.test_command = repo_test_command
     if not task.test_command:
         _, detected_test = detect_repo_commands(bootstrap_res.sandbox_path)
         if detected_test:
@@ -388,6 +522,11 @@ async def execute_prepare_coding_task(
         log_parts.append(setup_entry)
     task.bootstrap_log = "\n\n".join(log_parts)[:24_000] if log_parts else None
     task.error_message = None
+
+    if task.status == CodingTaskStatus.READY_FOR_REVIEW.value:
+        await _emit_task_updated(session, realtime_bus, task)
+        await session.commit()
+        return task
 
     turn = (
         await session.execute(
@@ -598,7 +737,7 @@ async def execute_coding_task_turn(
         prev_run = await session.get(AgentRun, prev_turn.run_id)
         if (
             prev_run is not None
-            and (prev_run.model_id or "") == selected_model
+            and (prev_turn.model_id or "") == selected_model
             and (prev_run.provider_name or "") == provider.provider_type
         ):
             ext_id = (prev_run.checkpoint_json or {}).get("external_session_id")
@@ -679,45 +818,46 @@ async def execute_coding_task_turn(
             },
         )
 
-    async def _on_live_delta(chunk: str) -> None:
-        for piece in chunk_utf8_text(chunk):
-            await bus.notify(
-                "ade_events",
-                {
-                    "event_type": "coder_task_delta",
-                    "project_id": task.project_id,
-                    "task_id": task.id,
-                    "turn_id": turn.id,
-                    "run_id": run.id,
-                    "delta": piece,
-                },
-            )
-
-    completed_run = await execute_cli_provider_run(
-        session,
-        run=run,
-        agent=agent,
-        provider=provider,
-        api_key=api_key,
-        settings=runtime._settings,
-        realtime_bus=bus,
-        cli_adapter=runtime._opencode_cli_adapter,
-        gemini_adapter=runtime._gemini_acp_adapter,
-        claude_code_adapter=runtime._claude_code_adapter,
-        codex_adapter=runtime._codex_adapter,
-        emit_event=runtime._emit_event,
-        next_sequence_fn=runtime._next_conversation_sequence,
-        notify_parent_fn=None,
-        workspace_override=sandbox_path,
-        model_override=selected_model,
-        reasoning_effort_override=selected_effort,
-        prompt_override=turn_prompt,
-        fallback_prompt_override=fallback_prompt,
-        external_session_id_override=reuse_external_session_id,
-        auto_approve_in_workspace=True,
-        on_live_tool_step=_on_live_step,
-        on_live_text_delta=_on_live_delta,
+    coder_delta_buffer = _CoderDeltaBuffer(
+        bus=bus,
+        project_id=task.project_id,
+        task_id=task.id,
+        turn_id=turn.id,
+        run_id=run.id,
+        flush_interval_ms=runtime._settings.delta_flush_interval_ms,
     )
+
+    async def _on_live_delta(chunk: str) -> None:
+        await coder_delta_buffer.push(chunk)
+
+    try:
+        completed_run = await execute_cli_provider_run(
+            session,
+            run=run,
+            agent=agent,
+            provider=provider,
+            api_key=api_key,
+            settings=runtime._settings,
+            realtime_bus=bus,
+            cli_adapter=runtime._opencode_cli_adapter,
+            gemini_adapter=runtime._gemini_acp_adapter,
+            claude_code_adapter=runtime._claude_code_adapter,
+            codex_adapter=runtime._codex_adapter,
+            emit_event=runtime._emit_event,
+            next_sequence_fn=runtime._next_conversation_sequence,
+            notify_parent_fn=None,
+            workspace_override=sandbox_path,
+            model_override=selected_model,
+            reasoning_effort_override=selected_effort,
+            prompt_override=turn_prompt,
+            fallback_prompt_override=fallback_prompt,
+            external_session_id_override=reuse_external_session_id,
+            auto_approve_in_workspace=True,
+            on_live_tool_step=_on_live_step,
+            on_live_text_delta=_on_live_delta,
+        )
+    finally:
+        await coder_delta_buffer.close()
 
     await session.refresh(task)
     has_newer_pending = await _has_newer_pending_turn(
@@ -835,7 +975,7 @@ async def redirect_coding_task(
     task = await session.get(CodingTask, task_id)
     if task is None:
         raise ValueError(f"CodingTask no encontrada: {task_id}")
-    if task.status == CodingTaskStatus.DISCARDED.value:
+    if task.status in (CodingTaskStatus.DISCARDED.value, CodingTaskStatus.PREPARING.value):
         raise ValueError(f"No se puede redirigir una tarea en estado '{task.status}'")
 
     clean_instruction = (instruction or "").strip()
@@ -895,7 +1035,7 @@ async def handoff_coding_task(
     task = await session.get(CodingTask, task_id)
     if task is None:
         raise ValueError(f"CodingTask no encontrada: {task_id}")
-    if task.status == CodingTaskStatus.DISCARDED.value:
+    if task.status in (CodingTaskStatus.DISCARDED.value, CodingTaskStatus.PREPARING.value):
         raise ValueError(f"No se puede pasar la posta de una tarea en estado '{task.status}'")
 
     target_agent = await session.get(AgentProfile, target_agent_id)
@@ -1002,7 +1142,7 @@ async def _emit_task_test_completed(
     *,
     command: str,
 ) -> None:
-    preview = task.last_test_output[-1500:] if task.last_test_output else None
+    preview = _tail_utf8_bytes(task.last_test_output, 1500) if task.last_test_output else None
     payload: dict[str, Any] = {
         "event_type": "coder_task_test_completed",
         "project_id": task.project_id,
@@ -1030,6 +1170,8 @@ async def run_coding_task_tests(
         raise ValueError(f"CodingTask no encontrada: {task_id}")
     if task.status == CodingTaskStatus.DISCARDED.value:
         raise ValueError("No se pueden ejecutar tests en una tarea descartada.")
+    if task.status == CodingTaskStatus.PREPARING.value:
+        raise ValueError("No se pueden ejecutar tests mientras el sandbox se está preparando.")
 
     raw_sandbox = (task.sandbox_path or "").strip()
     if not raw_sandbox:
@@ -1112,6 +1254,15 @@ async def run_coding_task_tests(
         partial = _combine_process_output(exc.stdout, exc.stderr)
         timeout_msg = f"Timeout: el comando superó el límite de {timeout_seconds:g}s."
         combined = f"{partial}\n\n{timeout_msg}" if partial else timeout_msg
+    except OSError as exc:
+        combined = f"Error ejecutando comando de tests: {exc}"
+        passed = False
+    except asyncio.CancelledError:
+        task.last_test_status = CodingTestStatus.FAILED.value
+        task.last_test_output = _truncate_test_output("Ejecución de tests cancelada.")
+        task.last_test_duration_ms = max(0, int((time.monotonic() - started_at) * 1000))
+        await session.commit()
+        raise
 
     task.last_test_status = (
         CodingTestStatus.PASSED.value if passed else CodingTestStatus.FAILED.value

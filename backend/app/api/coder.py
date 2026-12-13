@@ -43,6 +43,7 @@ from app.infrastructure.git.repo_manager import GitWorkspaceError, detect_curren
 from app.infrastructure.queue.postgres_queue import enqueue_job
 from app.infrastructure.realtime.bus import RealtimeBus, get_realtime_bus
 from app.runtime.coder_runtime import (
+    emit_coding_task_updated,
     handoff_coding_task,
     redirect_coding_task,
     run_coding_task_tests,
@@ -497,29 +498,6 @@ async def _resolve_task_branch_name(
     return f"{base_slug}-v{version}"
 
 
-async def _emit_task_updated_event(
-    session: AsyncSession,
-    realtime_bus: RealtimeBus,
-    task: CodingTask,
-    *,
-    turn_id: str | None = None,
-) -> None:
-    payload: dict[str, Any] = {
-        "event_type": "coder_task_updated",
-        "project_id": task.project_id,
-        "task_id": task.id,
-        "status": task.status,
-        "current_agent_id": task.current_agent_id,
-        "active_run_id": task.active_run_id,
-        "diff_stat": task.diff_stat,
-        "files_changed": list(task.files_changed_json or []),
-        "error_message": task.error_message,
-    }
-    if turn_id is not None:
-        payload["turn_id"] = turn_id
-    await realtime_bus.notify_in_session(session, "ade_events", payload)
-
-
 @router.get("/local-repos", response_model=LocalReposResponse)
 async def list_local_repos(
     project_id: str,
@@ -620,7 +598,11 @@ async def upsert_repo_config(
         )
     ).scalar_one_or_none()
 
-    clean_branch = payload.default_base_branch.strip() or "main"
+    raw_branch = payload.default_base_branch.strip() or "main"
+    try:
+        clean_branch = await _validate_branch_name(raw_branch, cwd=local_repo_path)
+    except CoderGitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     clean_test = _normalize_optional_command(payload.test_command)
     clean_setup = _normalize_optional_command(payload.setup_command)
 
@@ -741,14 +723,18 @@ async def create_coding_task(
     ).scalar_one_or_none()
 
     if payload.base_branch and payload.base_branch.strip():
-        effective_base_branch = payload.base_branch.strip()
+        raw_base_branch = payload.base_branch.strip()
     elif repo_cfg is not None and repo_cfg.default_base_branch.strip():
-        effective_base_branch = repo_cfg.default_base_branch.strip()
+        raw_base_branch = repo_cfg.default_base_branch.strip()
     else:
         detected_branch = await detect_current_branch(local_repo_path)
-        effective_base_branch = (
+        raw_base_branch = (
             detected_branch if detected_branch and detected_branch != "HEAD" else "main"
         )
+    try:
+        effective_base_branch = await _validate_branch_name(raw_base_branch, cwd=local_repo_path)
+    except CoderGitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     effective_branch = await _resolve_task_branch_name(
         session,
@@ -821,7 +807,7 @@ async def create_coding_task(
         agent_id=agent.id,
     )
     bus = _get_realtime_bus_from_request(request, settings)
-    await _emit_task_updated_event(session, bus, task, turn_id=initial_turn.id)
+    await emit_coding_task_updated(session, bus, task, turn_id=initial_turn.id)
     await session.commit()
     await session.refresh(task)
     return await _build_task_detail(session, task)
@@ -1035,6 +1021,16 @@ async def publish_coding_task_branch_endpoint(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No se puede publicar la rama de una tarea descartada.",
         )
+    if task.status in (
+        CodingTaskStatus.PREPARING.value,
+        CodingTaskStatus.QUEUED.value,
+        CodingTaskStatus.RUNNING.value,
+        CodingTaskStatus.IN_QA.value,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Detené la tarea antes de publicar la rama para evitar commits parciales.",
+        )
 
     host_dir = _require_host_projects_dir(settings)
     try:
@@ -1095,7 +1091,7 @@ async def publish_coding_task_branch_endpoint(
             pass
 
     bus = _get_realtime_bus_from_request(request, settings)
-    await _emit_task_updated_event(session, bus, task)
+    await emit_coding_task_updated(session, bus, task)
     await session.commit()
 
     return PublishBranchOut(
@@ -1147,7 +1143,7 @@ async def discard_coding_task_endpoint(
 
         task.status = CodingTaskStatus.DISCARDED.value
         bus = _get_realtime_bus_from_request(request, settings)
-        await _emit_task_updated_event(session, bus, task)
+        await emit_coding_task_updated(session, bus, task)
         await session.commit()
 
         if task.sandbox_path:

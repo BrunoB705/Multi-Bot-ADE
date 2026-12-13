@@ -32,11 +32,16 @@ import { CoderSidebarFilter, CoderTasksSidebar } from "./CoderTasksSidebar";
 import { CoderTaskTimeline } from "./CoderTaskTimeline";
 import { CoderEmptyReposState, CoderTopBar } from "./CoderTopBar";
 
+export interface CoderSseEvent {
+  type: string;
+  payload: Record<string, unknown>;
+}
+
 export interface CoderWorkspaceViewProps {
   projectId: string;
   agents: AgentProfile[];
   providers: ProviderItem[];
-  sseEvent: { type: string; payload: Record<string, unknown> } | null;
+  subscribeCoderSse: (listener: (ev: CoderSseEvent) => void) => () => void;
   onError: (msg: string | null) => void;
 }
 
@@ -59,7 +64,7 @@ export function CoderWorkspaceView({
   projectId,
   agents,
   providers,
-  sseEvent,
+  subscribeCoderSse,
   onError,
 }: CoderWorkspaceViewProps): ReactElement {
   const { confirm } = useDialog();
@@ -107,7 +112,6 @@ export function CoderWorkspaceView({
   const tasksReqIdRef = useRef(0);
   const detailReqIdRef = useRef(0);
   const diffReqIdRef = useRef(0);
-  const lastProcessedSseRef = useRef<CoderWorkspaceViewProps["sseEvent"]>(null);
 
   const cliProviders = useMemo(
     () => providers.filter((p) => p.is_enabled && CLI_PROVIDER_TYPES_SET.has(p.provider_type)),
@@ -336,92 +340,92 @@ export function CoderWorkspaceView({
   }, [selectedTaskId, loadTaskDetail, loadTaskDiff]);
 
   useEffect(() => {
-    if (!sseEvent || lastProcessedSseRef.current === sseEvent) return;
-    lastProcessedSseRef.current = sseEvent;
-    const { type, payload } = sseEvent;
-    if (
-      type !== "coder_task_step" &&
-      type !== "coder_task_delta" &&
-      type !== "coder_task_updated" &&
-      type !== "coder_task_test_completed"
-    ) {
-      return;
-    }
-    if (typeof payload.project_id === "string" && payload.project_id !== projectId) return;
-    const taskId = typeof payload.task_id === "string" ? payload.task_id : null;
-    if (!taskId) return;
+    return subscribeCoderSse((ev) => {
+      const { type, payload } = ev;
+      if (
+        type !== "coder_task_step" &&
+        type !== "coder_task_delta" &&
+        type !== "coder_task_updated" &&
+        type !== "coder_task_test_completed"
+      ) {
+        return;
+      }
+      if (typeof payload.project_id === "string" && payload.project_id !== projectId) return;
+      const taskId = typeof payload.task_id === "string" ? payload.task_id : null;
+      if (!taskId) return;
 
-    if (type === "coder_task_step") {
-      const step = parseStepPayload(payload.step);
-      if (!step) return;
-      const turnId = typeof payload.turn_id === "string" ? payload.turn_id : null;
-      const isBootstrap = payload.phase === "bootstrap" || step.kind === "bootstrap";
+      if (type === "coder_task_step") {
+        const step = parseStepPayload(payload.step);
+        if (!step) return;
+        const turnId = typeof payload.turn_id === "string" ? payload.turn_id : null;
+        const isBootstrap = payload.phase === "bootstrap" || step.kind === "bootstrap";
 
-      setTasks((prev) =>
-        prev.map((t) => (t.id === taskId ? { ...t, last_step_label: step.label } : t))
-      );
+        setTasks((prev) =>
+          prev.map((t) => (t.id === taskId ? { ...t, last_step_label: step.label } : t))
+        );
 
-      if (taskId === selectedTaskIdRef.current) {
-        if (isBootstrap) {
-          setLiveBootstrapByTask((prev) => ({
-            ...prev,
-            [taskId]: [...(prev[taskId] ?? []), step],
-          }));
-        } else {
-          setSelectedTask((prev) => {
-            if (!prev || prev.id !== taskId) return prev;
-            const targetTurnId = turnId || prev.turns[prev.turns.length - 1]?.id || null;
-            if (!targetTurnId) return { ...prev, last_step_label: step.label };
-            return {
+        if (taskId === selectedTaskIdRef.current) {
+          if (isBootstrap) {
+            setLiveBootstrapByTask((prev) => ({
               ...prev,
-              last_step_label: step.label,
-              turns: prev.turns.map((t) =>
-                t.id === targetTurnId ? { ...t, steps: [...t.steps, step] } : t
-              ),
-            };
+              [taskId]: [...(prev[taskId] ?? []), step],
+            }));
+          } else {
+            setSelectedTask((prev) => {
+              if (!prev || prev.id !== taskId) return prev;
+              const targetTurnId = turnId || prev.turns[prev.turns.length - 1]?.id || null;
+              if (!targetTurnId) return { ...prev, last_step_label: step.label };
+              return {
+                ...prev,
+                last_step_label: step.label,
+                turns: prev.turns.map((t) =>
+                  t.id === targetTurnId ? { ...t, steps: [...t.steps, step] } : t
+                ),
+              };
+            });
+          }
+        }
+        return;
+      }
+
+      if (type === "coder_task_delta") {
+        if (taskId !== selectedTaskIdRef.current) return;
+        const delta = typeof payload.delta === "string" ? payload.delta : "";
+        if (!delta) return;
+        const turnId = typeof payload.turn_id === "string" ? payload.turn_id : "";
+        setLiveStreamByTurn((prev) => {
+          const key = turnId || "__active__";
+          return { ...prev, [key]: (prev[key] ?? "") + delta };
+        });
+        return;
+      }
+
+      if (type === "coder_task_updated") {
+        if (payload.status !== "preparing") {
+          setLiveBootstrapByTask((prev) => {
+            if (!prev[taskId]) return prev;
+            const next = { ...prev };
+            delete next[taskId];
+            return next;
           });
         }
+        void loadTasksRef.current();
+        if (taskId === selectedTaskIdRef.current) {
+          void loadTaskDetailRef.current(taskId);
+          void loadTaskDiffRef.current(taskId);
+        }
+        return;
       }
-      return;
-    }
 
-    if (type === "coder_task_delta") {
-      if (taskId !== selectedTaskIdRef.current) return;
-      const delta = typeof payload.delta === "string" ? payload.delta : "";
-      if (!delta) return;
-      const turnId = typeof payload.turn_id === "string" ? payload.turn_id : "";
-      setLiveStreamByTurn((prev) => {
-        const key = turnId || "__active__";
-        return { ...prev, [key]: (prev[key] ?? "") + delta };
-      });
-      return;
-    }
-
-    if (type === "coder_task_updated") {
-      if (payload.status !== "preparing") {
-        setLiveBootstrapByTask((prev) => {
-          if (!prev[taskId]) return prev;
-          const next = { ...prev };
-          delete next[taskId];
-          return next;
-        });
+      if (type === "coder_task_test_completed") {
+        void loadTasksRef.current();
+        if (taskId === selectedTaskIdRef.current) {
+          void loadTaskDetailRef.current(taskId);
+          void loadTaskDiffRef.current(taskId);
+        }
       }
-      void loadTasksRef.current();
-      if (taskId === selectedTaskIdRef.current) {
-        void loadTaskDetailRef.current(taskId);
-        void loadTaskDiffRef.current(taskId);
-      }
-      return;
-    }
-
-    if (type === "coder_task_test_completed") {
-      void loadTasksRef.current();
-      if (taskId === selectedTaskIdRef.current) {
-        void loadTaskDetailRef.current(taskId);
-        void loadTaskDiffRef.current(taskId);
-      }
-    }
-  }, [sseEvent, projectId]);
+    });
+  }, [subscribeCoderSse, projectId]);
 
   const counters = useMemo(() => {
     let running = 0;

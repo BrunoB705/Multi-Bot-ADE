@@ -1060,3 +1060,408 @@ async def test_cli_session_resume_failure_falls_back_to_full_task_and_sandbox_co
         await engine.dispose()
 
 
+@pytest.mark.asyncio
+async def test_live_delta_coalesces_bursts_and_flushes_before_task_updated(tmp_path: Path) -> None:
+    settings, engine, session_factory, fake_bus, _ = await _setup_env(tmp_path)
+    settings.delta_flush_interval_ms = 250
+    try:
+        async def _burst_handler(kwargs: dict[str, Any]) -> OpenCodeCliResult:
+            on_delta = kwargs["on_text_delta"]
+            for i in range(10):
+                await on_delta(f"tok{i} ")
+            return OpenCodeCliResult(
+                content="tok0 tok1 tok2 tok3 tok4 tok5 tok6 tok7 tok8 tok9",
+                external_session_id="ses-burst",
+                model_id=kwargs["model_id"],
+            )
+
+        fake_cli = FakeCliAdapter(_burst_handler)
+        runtime = AgentRuntime(
+            settings=settings,
+            secret_vault=SecretVault(settings.master_key),
+            realtime_bus=fake_bus,
+            opencode_cli_adapter=fake_cli,
+        )
+
+        async with session_factory() as session:
+            project, provider, coder, _ = await _seed_base_entities(session)
+            session.add(
+                CoderRepoConfig(
+                    project_id=project.id,
+                    repo_rel_path="demo-app",
+                    auto_bootstrap=False,
+                )
+            )
+            task = CodingTask(
+                project_id=project.id,
+                title="Coalesce deltas",
+                initial_prompt="Emitir burst de tokens",
+                repo_name="demo-app",
+                repo_rel_path="demo-app",
+                base_branch="main",
+                branch_name="ade/coalesce-deltas",
+                sandbox_path=str(settings.sandbox_root / "coder_tasks" / "t-burst"),
+                status=CodingTaskStatus.PREPARING.value,
+                current_agent_id=coder.id,
+                provider_connection_id=provider.id,
+                model_id="openai/gpt-5",
+            )
+            session.add(task)
+            await session.commit()
+
+            await execute_prepare_coding_task(
+                session, task_id=task.id, settings=settings, realtime_bus=fake_bus
+            )
+            turn1 = (
+                await session.execute(
+                    select(CodingTaskTurn).where(CodingTaskTurn.task_id == task.id)
+                )
+            ).scalar_one()
+
+            fake_bus.events.clear()
+            await execute_coding_task_turn(
+                session, task_id=task.id, turn_id=turn1.id, runtime=runtime
+            )
+
+            delta_indices = [
+                idx
+                for idx, ev in enumerate(fake_bus.events)
+                if ev.get("event_type") == "coder_task_delta"
+            ]
+            final_updated_idx = max(
+                idx
+                for idx, ev in enumerate(fake_bus.events)
+                if ev.get("event_type") == "coder_task_updated"
+                and ev.get("status") == CodingTaskStatus.READY_FOR_REVIEW.value
+            )
+            assert 1 <= len(delta_indices) < 10
+            assert max(delta_indices) < final_updated_idx
+            combined_delta = "".join(fake_bus.events[i]["delta"] for i in delta_indices)
+            assert combined_delta == "".join(f"tok{i} " for i in range(10))
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_emit_task_updated_bounds_payload_and_bus_preserves_task_id_on_truncation(
+    tmp_path: Path,
+) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from app.runtime.coder_runtime import emit_coding_task_updated
+
+    settings, engine, session_factory, fake_bus, _ = await _setup_env(tmp_path)
+    try:
+        async with session_factory() as session:
+            project, provider, coder, _ = await _seed_base_entities(session)
+            task = CodingTask(
+                project_id=project.id,
+                title="Payload grande",
+                initial_prompt="Muchos cambios",
+                repo_name="demo-app",
+                repo_rel_path="demo-app",
+                base_branch="main",
+                branch_name="ade/payload-grande",
+                sandbox_path=str(settings.sandbox_root / "coder_tasks" / "t-big"),
+                status=CodingTaskStatus.READY_FOR_REVIEW.value,
+                current_agent_id=coder.id,
+                provider_connection_id=provider.id,
+                diff_stat="D" * 5000,
+                files_changed_json=[f"src/module_{i}/file_{i}.py" for i in range(80)],
+                error_message="E" * 2000,
+            )
+            session.add(task)
+            await session.commit()
+
+            fake_bus.events.clear()
+            await emit_coding_task_updated(session, fake_bus, task)
+            assert len(fake_bus.events) == 1
+            ev = fake_bus.events[0]
+            assert len(ev["diff_stat"]) == 1000
+            assert len(ev["files_changed"]) == 25
+            assert ev["files_changed_count"] == 80
+            assert len(ev["error_message"]) == 500
+
+        # Verificar que bus.notify_in_session preserva task_id y status si PG excede 7000 bytes
+        captured_raw: list[str] = []
+
+        class _FakePgSession:
+            def get_bind(self) -> Any:
+                return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+            async def execute(self, _stmt: Any, params: dict[str, Any]) -> None:
+                captured_raw.append(params["payload"])
+
+        pg_bus = RealtimeBus(database_url="postgresql://user:pass@localhost/db")
+        await pg_bus.notify_in_session(
+            _FakePgSession(),  # type: ignore[arg-type]
+            "ade_events",
+            {
+                "event_type": "coder_task_updated",
+                "project_id": "proj-1",
+                "task_id": "task-999",
+                "status": "ready_for_review",
+                "huge_field": "X" * 9000,
+            },
+        )
+        assert len(captured_raw) == 1
+        truncated = json.loads(captured_raw[0])
+        assert truncated["truncated"] is True
+        assert truncated["event_type"] == "coder_task_updated"
+        assert truncated["project_id"] == "proj-1"
+        assert truncated["task_id"] == "task-999"
+        assert truncated["status"] == "ready_for_review"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_race_respects_discarded_and_stopped_and_preparing_is_guarded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.infrastructure.git.coder_git import clone_and_bootstrap_sandbox as real_clone
+
+    settings, engine, session_factory, fake_bus, _ = await _setup_env(tmp_path)
+    try:
+        async with session_factory() as session:
+            project, provider, coder, qa = await _seed_base_entities(session)
+            session.add(
+                CoderRepoConfig(
+                    project_id=project.id,
+                    repo_rel_path="demo-app",
+                    auto_bootstrap=False,
+                )
+            )
+            sandbox_discard = settings.sandbox_root / "coder_tasks" / "t-disc-race"
+            task_disc = CodingTask(
+                project_id=project.id,
+                title="Descartada en vuelo",
+                initial_prompt="Algo",
+                repo_name="demo-app",
+                repo_rel_path="demo-app",
+                base_branch="main",
+                branch_name="ade/descartada-vuelo",
+                sandbox_path=str(sandbox_discard),
+                status=CodingTaskStatus.PREPARING.value,
+                current_agent_id=coder.id,
+                provider_connection_id=provider.id,
+                model_id="openai/gpt-5",
+            )
+            session.add(task_disc)
+            await session.commit()
+
+            # Mientras está PREPARING, redirect y handoff deben rechazarse
+            with pytest.raises(ValueError, match="preparing"):
+                await redirect_coding_task(
+                    session,
+                    task_id=task_disc.id,
+                    instruction="Cambiar rumbo",
+                    model_id=None,
+                    reasoning_effort=None,
+                    provider_connection_id=None,
+                    realtime_bus=fake_bus,
+                )
+            with pytest.raises(ValueError, match="preparing"):
+                await handoff_coding_task(
+                    session,
+                    task_id=task_disc.id,
+                    target_agent_id=qa.id,
+                    instruction="Revisar",
+                    model_id=None,
+                    reasoning_effort=None,
+                    provider_connection_id=None,
+                    realtime_bus=fake_bus,
+                )
+
+            # Simular discard en otra sesión mientras clone_and_bootstrap_sandbox se ejecuta
+            async def _clone_then_discard(**kwargs: Any) -> Any:
+                res = await real_clone(**kwargs)
+                async with session_factory() as other_sess:
+                    t_other = await other_sess.get(CodingTask, task_disc.id)
+                    assert t_other is not None
+                    t_other.status = CodingTaskStatus.DISCARDED.value
+                    await other_sess.commit()
+                return res
+
+            monkeypatch.setattr(
+                "app.runtime.coder_runtime.clone_and_bootstrap_sandbox", _clone_then_discard
+            )
+            res_disc = await execute_prepare_coding_task(
+                session, task_id=task_disc.id, settings=settings, realtime_bus=fake_bus
+            )
+            assert res_disc.status == CodingTaskStatus.DISCARDED.value
+            assert not sandbox_discard.exists()
+            jobs_disc = (
+                await session.execute(
+                    select(JobQueueItem).where(JobQueueItem.job_type == "run_coding_task_turn")
+                )
+            ).scalars().all()
+            assert jobs_disc == []
+
+            # Simular stop (READY_FOR_REVIEW) en otra sesión durante clone_and_bootstrap_sandbox
+            sandbox_stop = settings.sandbox_root / "coder_tasks" / "t-stop-race"
+            task_stop = CodingTask(
+                project_id=project.id,
+                title="Detenida en vuelo",
+                initial_prompt="Algo",
+                repo_name="demo-app",
+                repo_rel_path="demo-app",
+                base_branch="main",
+                branch_name="ade/detenida-vuelo",
+                sandbox_path=str(sandbox_stop),
+                status=CodingTaskStatus.PREPARING.value,
+                current_agent_id=coder.id,
+                provider_connection_id=provider.id,
+                model_id="openai/gpt-5",
+            )
+            session.add(task_stop)
+            await session.commit()
+
+            async def _clone_then_stop(**kwargs: Any) -> Any:
+                res = await real_clone(**kwargs)
+                async with session_factory() as other_sess:
+                    t_other = await other_sess.get(CodingTask, task_stop.id)
+                    assert t_other is not None
+                    t_other.status = CodingTaskStatus.READY_FOR_REVIEW.value
+                    await other_sess.commit()
+                return res
+
+            monkeypatch.setattr(
+                "app.runtime.coder_runtime.clone_and_bootstrap_sandbox", _clone_then_stop
+            )
+            res_stop = await execute_prepare_coding_task(
+                session, task_id=task_stop.id, settings=settings, realtime_bus=fake_bus
+            )
+            assert res_stop.status == CodingTaskStatus.READY_FOR_REVIEW.value
+            assert res_stop.base_commit_sha is not None
+            assert sandbox_stop.exists()
+            jobs_stop = (
+                await session.execute(
+                    select(JobQueueItem).where(JobQueueItem.job_type == "run_coding_task_turn")
+                )
+            ).scalars().all()
+            assert jobs_stop == []
+
+            # Simular fallo de bootstrap luego de que la tarea fue descartada en otra sesión
+            from app.infrastructure.git.coder_git import CoderGitError
+
+            sandbox_err = settings.sandbox_root / "coder_tasks" / "t-disc-err-race"
+            sandbox_err.mkdir(parents=True, exist_ok=True)
+            task_err = CodingTask(
+                project_id=project.id,
+                title="Descartada antes de fallar bootstrap",
+                initial_prompt="Algo",
+                repo_name="demo-app",
+                repo_rel_path="demo-app",
+                base_branch="main",
+                branch_name="ade/descartada-err",
+                sandbox_path=str(sandbox_err),
+                status=CodingTaskStatus.PREPARING.value,
+                current_agent_id=coder.id,
+                provider_connection_id=provider.id,
+                model_id="openai/gpt-5",
+            )
+            session.add(task_err)
+            await session.commit()
+
+            async def _clone_discard_then_fail(**_kwargs: Any) -> Any:
+                async with session_factory() as other_sess:
+                    t_other = await other_sess.get(CodingTask, task_err.id)
+                    assert t_other is not None
+                    t_other.status = CodingTaskStatus.DISCARDED.value
+                    await other_sess.commit()
+                raise CoderGitError("bootstrap falló")
+
+            monkeypatch.setattr(
+                "app.runtime.coder_runtime.clone_and_bootstrap_sandbox", _clone_discard_then_fail
+            )
+            res_err = await execute_prepare_coding_task(
+                session, task_id=task_err.id, settings=settings, realtime_bus=fake_bus
+            )
+            assert res_err.status == CodingTaskStatus.DISCARDED.value
+            assert not sandbox_err.exists()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cli_session_reuse_survives_adapter_resolved_model_id(tmp_path: Path) -> None:
+    settings, engine, session_factory, fake_bus, _ = await _setup_env(tmp_path)
+    try:
+        async def _resolving_model_handler(kwargs: dict[str, Any]) -> OpenCodeCliResult:
+            return OpenCodeCliResult(
+                content="Hecho",
+                external_session_id="ses-default-resolved",
+                # El adaptador reporta el modelo concreto aunque el turno pidió "default"
+                model_id="openai/gpt-5",
+            )
+
+        fake_cli = FakeCliAdapter(_resolving_model_handler)
+        runtime = AgentRuntime(
+            settings=settings,
+            secret_vault=SecretVault(settings.master_key),
+            realtime_bus=fake_bus,
+            opencode_cli_adapter=fake_cli,
+        )
+
+        async with session_factory() as session:
+            project, provider, coder, _ = await _seed_base_entities(session)
+            coder.model_id = "default"
+            session.add(
+                CoderRepoConfig(
+                    project_id=project.id,
+                    repo_rel_path="demo-app",
+                    auto_bootstrap=False,
+                )
+            )
+            task = CodingTask(
+                project_id=project.id,
+                title="Reusar sesion con default",
+                initial_prompt="Creá helper.py",
+                repo_name="demo-app",
+                repo_rel_path="demo-app",
+                base_branch="main",
+                branch_name="ade/reusar-default",
+                sandbox_path=str(settings.sandbox_root / "coder_tasks" / "t-default-reuse"),
+                status=CodingTaskStatus.PREPARING.value,
+                current_agent_id=coder.id,
+                provider_connection_id=provider.id,
+                model_id="default",
+            )
+            session.add(task)
+            await session.commit()
+
+            await execute_prepare_coding_task(
+                session, task_id=task.id, settings=settings, realtime_bus=fake_bus
+            )
+            turn1 = (
+                await session.execute(
+                    select(CodingTaskTurn).where(CodingTaskTurn.task_id == task.id)
+                )
+            ).scalar_one()
+            await execute_coding_task_turn(
+                session, task_id=task.id, turn_id=turn1.id, runtime=runtime
+            )
+
+            turn2 = await redirect_coding_task(
+                session,
+                task_id=task.id,
+                instruction="Sumá un test rápido",
+                model_id=None,
+                reasoning_effort=None,
+                provider_connection_id=None,
+                realtime_bus=fake_bus,
+            )
+            await execute_coding_task_turn(
+                session, task_id=task.id, turn_id=turn2.id, runtime=runtime
+            )
+
+            assert len(fake_cli.calls) == 2
+            assert fake_cli.calls[0]["external_session_id"] is None
+            assert fake_cli.calls[1]["external_session_id"] == "ses-default-resolved"
+    finally:
+        await engine.dispose()
+
+
+

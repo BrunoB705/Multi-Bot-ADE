@@ -408,7 +408,14 @@ export function CoderTaskTimeline({
 
             <button
               type="button"
-              disabled={sandboxUnavailable}
+              disabled={sandboxUnavailable || isActive}
+              title={
+                isActive
+                  ? "Detené la tarea antes de publicar la rama para evitar commits parciales."
+                  : isDiscarded
+                    ? "Esta tarea fue descartada."
+                    : "Publicar rama en el repositorio local"
+              }
               onClick={onOpenPublish}
               className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/18 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/28 disabled:opacity-40 cursor-pointer"
             >

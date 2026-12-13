@@ -87,13 +87,18 @@ class RealtimeBus:
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         if len(raw.encode("utf-8")) > MAX_PG_NOTIFY_BYTES:
             # Recorte defensivo si un evento excediera el límite de PG NOTIFY
+            truncated_payload: dict[str, Any] = {
+                "event_type": payload.get("event_type", "truncated"),
+                "project_id": payload.get("project_id"),
+                "run_id": payload.get("run_id"),
+                "truncated": True,
+            }
+            if "task_id" in payload:
+                truncated_payload["task_id"] = payload.get("task_id")
+            if "status" in payload:
+                truncated_payload["status"] = payload.get("status")
             raw = json.dumps(
-                {
-                    "event_type": payload.get("event_type", "truncated"),
-                    "project_id": payload.get("project_id"),
-                    "run_id": payload.get("run_id"),
-                    "truncated": True,
-                },
+                truncated_payload,
                 ensure_ascii=False,
                 separators=(",", ":"),
             )

@@ -376,3 +376,65 @@ async def test_publish_does_not_treat_clone_time_local_feature_branch_as_protect
     )
     assert pub.status == "published"
     assert pub.branch_name == "ade/feature-x"
+
+
+@pytest.mark.asyncio
+async def test_clone_rejects_invalid_base_branch_and_excludes_copied_env_on_publish(
+    tmp_path: Path,
+    init_git_repo: Callable[[Path, str], Path],
+    run_git_sync: Callable[..., subprocess.CompletedProcess[str]],
+) -> None:
+    repo = init_git_repo(tmp_path / "host" / "mi-app", "main")
+    # Sin .gitignore en el repo: .env.local sería untracked normal si no se excluye
+    assert not (repo / ".gitignore").exists()
+    (repo / ".env.local").write_text("API_SECRET=super-secret-value\n", encoding="utf-8")
+
+    with pytest.raises(CoderGitError):
+        await clone_and_bootstrap_sandbox(
+            local_repo_path=repo,
+            sandbox_path=tmp_path / "sandbox" / "bad-base",
+            base_branch="-bad-ref",
+            branch_name="ade/bad-base",
+            copy_globs=[],
+            setup_command=None,
+            auto_bootstrap=False,
+            timeout_seconds=30.0,
+        )
+
+    sandbox = tmp_path / "sandbox" / "env-safe"
+    boot = await clone_and_bootstrap_sandbox(
+        local_repo_path=repo,
+        sandbox_path=sandbox,
+        base_branch="main",
+        branch_name="ade/env-safe",
+        copy_globs=[".env.local"],
+        setup_command=None,
+        auto_bootstrap=False,
+        timeout_seconds=30.0,
+    )
+    assert boot.copied_files == [".env.local"]
+    assert (sandbox / ".env.local").exists()
+    exclude_text = (sandbox / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert "/.env.local" in exclude_text.splitlines()
+
+    (sandbox / "safe_change.py").write_text("VALUE = 42\n", encoding="utf-8")
+    diff = await inspect_sandbox_diff(sandbox, boot.base_commit_sha)
+    assert "safe_change.py" in diff.files_changed
+    assert ".env.local" not in diff.files_changed
+
+    pub = await publish_sandbox_branch(
+        sandbox_path=sandbox,
+        local_repo_path=repo,
+        branch_name="ade/env-safe",
+        commit_message="feat: cambio seguro sin secretos",
+    )
+    assert pub.status == "published"
+
+    tree_files = (
+        run_git_sync(["ls-tree", "-r", "--name-only", "ade/env-safe"], cwd=repo)
+        .stdout.strip()
+        .splitlines()
+    )
+    assert "safe_change.py" in tree_files
+    assert ".env.local" not in tree_files
+

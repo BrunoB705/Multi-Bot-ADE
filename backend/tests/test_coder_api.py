@@ -661,3 +661,62 @@ async def test_coder_api_discard_active_task_handles_sandbox_permission_error(
             assert refreshed_run is not None
             assert refreshed_run.cancel_requested_at is not None
             assert turns[0].status == "cancelled"
+
+
+async def test_coder_api_rejects_invalid_base_branch_and_active_publish(tmp_path: Path) -> None:
+    host_dir = tmp_path / "host_projects"
+    _init_git_repo(host_dir / "mi-app", "main")
+    settings = _make_settings(tmp_path, host_projects_dir=host_dir)
+    app = _make_app(settings)
+
+    with TestClient(app) as client:
+        ids = _login_and_seed_project(client)
+        pid = ids["project_id"]
+
+        bad_repo_cfg = client.put(
+            f"/api/v1/projects/{pid}/coder/repos/config",
+            json={"repo_rel_path": "mi-app", "default_base_branch": "-bad-ref"},
+        )
+        assert bad_repo_cfg.status_code == 400
+
+        bad_task = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks",
+            json={
+                "title": "Bad base branch",
+                "prompt": "Algo",
+                "repo_rel_path": "mi-app",
+                "agent_id": ids["cli_agent_id"],
+                "base_branch": "-bad-ref",
+            },
+        )
+        assert bad_task.status_code == 400
+
+        created = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks",
+            json={
+                "title": "Active Publish Guard",
+                "prompt": "Cambios en progreso",
+                "repo_rel_path": "mi-app",
+                "agent_id": ids["cli_agent_id"],
+            },
+        ).json()
+        task_id = created["id"]
+
+        for active_status in (
+            CodingTaskStatus.PREPARING.value,
+            CodingTaskStatus.QUEUED.value,
+            CodingTaskStatus.RUNNING.value,
+            CodingTaskStatus.IN_QA.value,
+        ):
+            async with app.state.session_factory() as session:
+                task = await session.get(CodingTask, task_id)
+                assert task is not None
+                task.status = active_status
+                await session.commit()
+
+            pub_res = client.post(f"/api/v1/projects/{pid}/coder/tasks/{task_id}/publish-branch")
+            assert pub_res.status_code == 409, (
+                f"Esperado 409 para {active_status}, got {pub_res.status_code}"
+            )
+            assert "Detené" in pub_res.json()["detail"]
+

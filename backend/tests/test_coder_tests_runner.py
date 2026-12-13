@@ -462,5 +462,117 @@ async def test_run_coding_task_tests_validates_missing_task_sandbox_and_command(
                     settings=settings,
                     realtime_bus=fake_bus,
                 )
+
+            preparing_dir = settings.sandbox_root / "coder_tasks" / "preparing-task"
+            preparing_dir.mkdir(parents=True, exist_ok=True)
+            preparing_task = CodingTask(
+                project_id=task_missing_sb.project_id,
+                title="En preparación",
+                initial_prompt="Algo",
+                repo_name="demo-app",
+                repo_rel_path="demo-app",
+                base_branch="main",
+                branch_name="ade/preparing",
+                sandbox_path=str(preparing_dir),
+                status=CodingTaskStatus.PREPARING.value,
+                test_command="pytest",
+            )
+            session.add(preparing_task)
+            await session.commit()
+            with pytest.raises(ValueError, match="preparando"):
+                await run_coding_task_tests(
+                    session,
+                    task_id=preparing_task.id,
+                    command=None,
+                    save_as_repo_default=False,
+                    settings=settings,
+                    realtime_bus=fake_bus,
+                )
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_run_coding_task_tests_oserror_and_cancelled_do_not_leave_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import subprocess
+
+    settings, engine, session_factory, fake_bus = await _setup_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            sandbox_dir = settings.sandbox_root / "coder_tasks" / "t-oserr"
+            _, task = await _seed_task(session, sandbox_dir=sandbox_dir)
+
+            def _raise_oserror(*_args: Any, **_kwargs: Any) -> Any:
+                raise OSError("spawn failed: binary missing")
+
+            monkeypatch.setattr(subprocess, "run", _raise_oserror)
+            updated = await run_coding_task_tests(
+                session,
+                task_id=task.id,
+                command="pytest",
+                save_as_repo_default=False,
+                settings=settings,
+                realtime_bus=fake_bus,
+            )
+            assert updated.last_test_status == CodingTestStatus.FAILED.value
+            assert "spawn failed" in (updated.last_test_output or "")
+            assert any(
+                ev.get("event_type") == "coder_task_test_completed"
+                and ev.get("last_test_status") == CodingTestStatus.FAILED.value
+                for ev in fake_bus.events
+            )
+
+            async def _raise_cancelled(*_args: Any, **_kwargs: Any) -> Any:
+                raise asyncio.CancelledError
+
+            monkeypatch.setattr(asyncio, "to_thread", _raise_cancelled)
+            with pytest.raises(asyncio.CancelledError):
+                await run_coding_task_tests(
+                    session,
+                    task_id=task.id,
+                    command="pytest",
+                    save_as_repo_default=False,
+                    settings=settings,
+                    realtime_bus=fake_bus,
+                )
+            await session.refresh(task)
+            assert task.last_test_status == CodingTestStatus.FAILED.value
+            assert "cancelada" in (task.last_test_output or "").lower()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_run_coding_task_tests_bounds_multibyte_output_preview(tmp_path: Path) -> None:
+    settings, engine, session_factory, fake_bus = await _setup_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            sandbox_dir = settings.sandbox_root / "coder_tasks" / "t-utf8"
+            _, task = await _seed_task(session, sandbox_dir=sandbox_dir)
+
+            cmd = (
+                f'"{sys.executable}" -c '
+                '"import sys; sys.stdout.buffer.write((\'🔥\' * 800).encode(\'utf-8\'))"'
+            )
+            updated = await run_coding_task_tests(
+                session,
+                task_id=task.id,
+                command=cmd,
+                save_as_repo_default=False,
+                settings=settings,
+                realtime_bus=fake_bus,
+            )
+            assert updated.last_test_status == CodingTestStatus.PASSED.value
+            completed_events = [
+                ev for ev in fake_bus.events if ev.get("event_type") == "coder_task_test_completed"
+            ]
+            assert len(completed_events) == 1
+            preview = completed_events[0]["output_preview"]
+            assert isinstance(preview, str)
+            assert len(preview.encode("utf-8")) <= 1500
+    finally:
+        await engine.dispose()
+

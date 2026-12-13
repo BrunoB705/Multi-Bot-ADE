@@ -70,6 +70,8 @@ export function CoderTopBar({
         auto_bootstrap: cfgAutoBootstrap,
       });
       setShowRepoConfig(false);
+    } catch {
+      // Error ya reportado por onSaveRepoConfig vía onError
     } finally {
       setSavingRepoCfg(false);
     }

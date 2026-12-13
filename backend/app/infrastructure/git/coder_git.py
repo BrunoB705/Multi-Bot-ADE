@@ -317,6 +317,31 @@ def _copy_allowlisted_files(
     return copied
 
 
+def _append_sandbox_git_excludes(sandbox_path: Path, rel_posix_paths: list[str]) -> None:
+    """Agrega archivos copiados a `.git/info/exclude` del sandbox para evitar commitear secretos."""
+    if not rel_posix_paths:
+        return
+    exclude_file = sandbox_path / ".git" / "info" / "exclude"
+    exclude_file.parent.mkdir(parents=True, exist_ok=True)
+    existing_lines: list[str] = []
+    if exclude_file.exists():
+        existing_lines = exclude_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    existing_set = {line.strip() for line in existing_lines}
+    to_add: list[str] = []
+    for rel in rel_posix_paths:
+        entry = f"/{rel.lstrip('/')}"
+        if entry not in existing_set and rel not in existing_set:
+            existing_set.add(entry)
+            to_add.append(entry)
+    if not to_add:
+        return
+    content = "\n".join(existing_lines)
+    if content and not content.endswith("\n"):
+        content += "\n"
+    content += "\n".join(to_add) + "\n"
+    exclude_file.write_text(content, encoding="utf-8")
+
+
 async def _run_setup_command(
     *, command: str, cwd: Path, timeout_seconds: float
 ) -> tuple[int, str]:
@@ -360,7 +385,8 @@ async def clone_and_bootstrap_sandbox(
     if not local_root.exists() or not (local_root / ".git").exists():
         raise CoderGitError(f"Repositorio local inválido: '{local_repo_path}'")
 
-    clean_base = (base_branch or "").strip() or "main"
+    raw_base = (base_branch or "").strip() or "main"
+    clean_base = await _validate_branch_name(raw_base, cwd=local_root)
     clean_branch = await _validate_branch_name(branch_name, cwd=local_root)
     protected = await _get_protected_branch_names(local_root)
     if clean_branch.lower() in protected:
@@ -414,6 +440,7 @@ async def clone_and_bootstrap_sandbox(
 
     copied_files = _copy_allowlisted_files(local_root, target_sandbox, copy_globs)
     if copied_files:
+        _append_sandbox_git_excludes(target_sandbox, copied_files)
         await _emit(f"Copiados {len(copied_files)} archivo(s) de entorno/configuración...")
 
     effective_setup: str | None = (

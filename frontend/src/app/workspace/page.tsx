@@ -106,10 +106,18 @@ const VALID_INSPECTOR_TABS: ReadonlySet<string> = new Set([
 
 export default function WorkspacePage() {
   const [mainView, setMainView] = useState<"chat" | "coder" | "workflows" | "settings">("chat");
-  const [coderSseEvent, setCoderSseEvent] = useState<{
-    type: string;
-    payload: Record<string, unknown>;
-  } | null>(null);
+  const coderSseListenersRef = useRef<
+    Set<(ev: { type: string; payload: Record<string, unknown> }) => void>
+  >(new Set());
+  const subscribeCoderSse = useCallback(
+    (listener: (ev: { type: string; payload: Record<string, unknown> }) => void) => {
+      coderSseListenersRef.current.add(listener);
+      return () => {
+        coderSseListenersRef.current.delete(listener);
+      };
+    },
+    []
+  );
   const [rightTab, setRightTab] = useState<InspectorTabId>("pending");
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightPanelWidth, setRightPanelWidth] = useState(RIGHT_PANEL_DEFAULT_WIDTH);
@@ -595,7 +603,6 @@ export default function WorkspacePage() {
     setReplyToMsg(null);
     setCreateConvModalMode(null);
     setShowCreateBotModal(false);
-    setCoderSseEvent(null);
     deltaSeqRef.current.clear();
     void loadProjectData(activeProjectId);
 
@@ -761,7 +768,10 @@ export default function WorkspacePage() {
       es.addEventListener(eventType, (ev) => {
         try {
           const payload = JSON.parse((ev as MessageEvent).data) as Record<string, unknown>;
-          setCoderSseEvent({ type: eventType, payload });
+          const event = { type: eventType, payload };
+          for (const listener of Array.from(coderSseListenersRef.current)) {
+            listener(event);
+          }
         } catch {
           // Ignorar evento coder malformado
         }
@@ -1848,7 +1858,7 @@ export default function WorkspacePage() {
               projectId={activeProject.id}
               agents={agents}
               providers={providers}
-              sseEvent={coderSseEvent}
+              subscribeCoderSse={subscribeCoderSse}
               onError={setError}
             />
           </div>
