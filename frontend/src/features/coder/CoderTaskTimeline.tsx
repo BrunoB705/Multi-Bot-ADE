@@ -26,7 +26,7 @@ import {
   ProviderItem,
   ProviderModelItem,
 } from "@/lib/api";
-import { VARIANT_LABELS } from "./CoderModals";
+import { VARIANT_LABELS } from "./coderModalShared";
 import { getStatusMeta, isTaskActiveStatus } from "./CoderTasksSidebar";
 import { CoderTurnCard } from "./CoderTurnCard";
 
@@ -39,7 +39,7 @@ interface CoderTaskTimelineProps {
   onFetchProviderModels: (providerId: string, force?: boolean) => void;
   busyAction: string | null;
   onStop: () => Promise<void>;
-  onRedirect: (body: CodingTaskRedirectRequestBody) => Promise<void>;
+  onRedirect: (body: CodingTaskRedirectRequestBody) => Promise<boolean>;
   onOpenHandoff: () => void;
   onRunTestsQuick: () => Promise<void>;
   onOpenPublish: () => void;
@@ -76,9 +76,12 @@ export function CoderTaskTimeline({
 
   useEffect(() => {
     setInstruction("");
+    setShowBootstrapLog(false);
+  }, [taskId]);
+
+  useEffect(() => {
     setModelId(taskModelId);
     setVariant(taskEffort || "default");
-    setShowBootstrapLog(false);
     if (taskProviderId) {
       onFetchProviderModels(taskProviderId);
     }
@@ -123,6 +126,8 @@ export function CoderTaskTimeline({
 
   const isActive = isTaskActiveStatus(task.status);
   const isDiscarded = task.status === "discarded";
+  const isPreparing = task.status === "preparing";
+  const sandboxUnavailable = isDiscarded || isPreparing;
   const statusMeta = getStatusMeta(task.status);
   const providerObj = cliProviders.find((p) => p.id === task.provider_connection_id);
   const providerModels = task.provider_connection_id
@@ -133,14 +138,16 @@ export function CoderTaskTimeline({
   async function handleSubmitRedirect(e: FormEvent) {
     e.preventDefault();
     const clean = instruction.trim();
-    if (!clean || isDiscarded) return;
-    await onRedirect({
+    if (!clean || sandboxUnavailable) return;
+    const ok = await onRedirect({
       instruction: clean,
       model_id: modelId.trim() || null,
       reasoning_effort: variant || "default",
       provider_connection_id: task?.provider_connection_id ?? null,
     });
-    setInstruction("");
+    if (ok) {
+      setInstruction("");
+    }
   }
 
   return (
@@ -303,7 +310,7 @@ export function CoderTaskTimeline({
             {providerModels.length > 0 ? (
               <select
                 aria-label="Modelo para el siguiente turno"
-                disabled={isDiscarded || busyAction === "redirect"}
+                disabled={sandboxUnavailable || busyAction === "redirect"}
                 value={modelId}
                 onChange={(e) => setModelId(e.target.value)}
                 className="max-w-[200px] rounded-lg border border-border-strong bg-input px-2 py-1 text-[11px] text-foreground focus:border-accent"
@@ -318,7 +325,7 @@ export function CoderTaskTimeline({
             ) : (
               <input
                 aria-label="Modelo para el siguiente turno"
-                disabled={isDiscarded || busyAction === "redirect"}
+                disabled={sandboxUnavailable || busyAction === "redirect"}
                 value={modelId}
                 onChange={(e) => setModelId(e.target.value)}
                 placeholder="Modelo"
@@ -328,7 +335,7 @@ export function CoderTaskTimeline({
 
             <select
               aria-label="Variante de esfuerzo para el siguiente turno"
-              disabled={isDiscarded || busyAction === "redirect"}
+              disabled={sandboxUnavailable || busyAction === "redirect"}
               value={variant}
               onChange={(e) => setVariant(e.target.value)}
               className="rounded-lg border border-border-strong bg-input px-2 py-1 text-[11px] text-foreground focus:border-accent"
@@ -344,21 +351,23 @@ export function CoderTaskTimeline({
           <div className="flex items-center gap-2">
             <input
               aria-label={isActive ? "Frenar y redirigir" : "Pedir ajustes"}
-              disabled={isDiscarded || busyAction === "redirect"}
+              disabled={sandboxUnavailable || busyAction === "redirect"}
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
               placeholder={
                 isDiscarded
                   ? "Esta tarea fue descartada."
-                  : isActive
-                    ? 'Frenar y redirigir: ej. "Usá también el fallback de cookie…"'
-                    : 'Pedir ajustes: ej. "Agregá validación para campos vacíos…"'
+                  : isPreparing
+                    ? "Esperando que termine de prepararse el sandbox…"
+                    : isActive
+                      ? 'Frenar y redirigir: ej. "Usá también el fallback de cookie…"'
+                      : 'Pedir ajustes: ej. "Agregá validación para campos vacíos…"'
               }
               className="flex-1 rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent disabled:opacity-50"
             />
             <button
               type="submit"
-              disabled={isDiscarded || !instruction.trim() || busyAction === "redirect"}
+              disabled={sandboxUnavailable || !instruction.trim() || busyAction === "redirect"}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-45 cursor-pointer"
             >
               {busyAction === "redirect" ? (
@@ -375,7 +384,7 @@ export function CoderTaskTimeline({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={isDiscarded}
+              disabled={sandboxUnavailable}
               onClick={onOpenHandoff}
               className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 disabled:opacity-40 cursor-pointer"
             >
@@ -385,7 +394,7 @@ export function CoderTaskTimeline({
 
             <button
               type="button"
-              disabled={isDiscarded || busyAction === "run-tests"}
+              disabled={sandboxUnavailable || busyAction === "run-tests"}
               onClick={() => void onRunTestsQuick()}
               className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-elevated px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface disabled:opacity-40 cursor-pointer"
             >
@@ -399,7 +408,7 @@ export function CoderTaskTimeline({
 
             <button
               type="button"
-              disabled={isDiscarded || task.status === "preparing"}
+              disabled={sandboxUnavailable}
               onClick={onOpenPublish}
               className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/18 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/28 disabled:opacity-40 cursor-pointer"
             >

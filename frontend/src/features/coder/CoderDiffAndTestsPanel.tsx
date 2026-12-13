@@ -95,7 +95,7 @@ export function CoderDiffAndTestsPanel({
 
   async function handleRunTestsSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!task || task.status === "discarded") return;
+    if (!task || task.status === "discarded" || task.status === "preparing") return;
     await onRunTests({
       command: testCmdInput.trim() || null,
       save_as_repo_default: saveAsRepoDefault,
@@ -208,15 +208,19 @@ export function CoderDiffAndTestsPanel({
             <div className="flex items-center gap-1.5">
               <input
                 id="coder-test-cmd"
-                disabled={task.status === "discarded" || runningTests}
+                disabled={
+                  task.status === "discarded" || task.status === "preparing" || runningTests
+                }
                 value={testCmdInput}
                 onChange={(e) => setTestCmdInput(e.target.value)}
                 placeholder="Ej. uv run pytest o pnpm test"
-                className="flex-1 rounded-xl border border-border-strong bg-input px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted focus:border-accent"
+                className="flex-1 rounded-xl border border-border-strong bg-input px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted focus:border-accent disabled:opacity-50"
               />
               <button
                 type="submit"
-                disabled={task.status === "discarded" || runningTests}
+                disabled={
+                  task.status === "discarded" || task.status === "preparing" || runningTests
+                }
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-45 cursor-pointer"
               >
                 {runningTests || task.last_test_status === "running" ? (
@@ -232,7 +236,9 @@ export function CoderDiffAndTestsPanel({
                 type="checkbox"
                 checked={saveAsRepoDefault}
                 onChange={(e) => setSaveAsRepoDefault(e.target.checked)}
-                disabled={task.status === "discarded" || runningTests}
+                disabled={
+                  task.status === "discarded" || task.status === "preparing" || runningTests
+                }
                 className="rounded border-border-strong accent-accent"
               />
               <span>Guardar por defecto para este repo</span>
@@ -265,7 +271,9 @@ export function CoderDiffAndTestsPanel({
                 )}
               </div>
 
-              {task.last_test_status === "failed" && task.status !== "discarded" && (
+              {task.last_test_status === "failed" &&
+                task.status !== "discarded" &&
+                task.status !== "preparing" && (
                 <button
                   type="button"
                   disabled={sendingFailure}

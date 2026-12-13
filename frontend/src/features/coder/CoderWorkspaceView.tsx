@@ -98,6 +98,16 @@ export function CoderWorkspaceView({
 
   const selectedTaskIdRef = useRef<string | null>(null);
   selectedTaskIdRef.current = selectedTaskId;
+  const projectIdRef = useRef<string>(projectId);
+  projectIdRef.current = projectId;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
+  const reposReqIdRef = useRef(0);
+  const tasksReqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+  const diffReqIdRef = useRef(0);
+  const lastProcessedSseRef = useRef<CoderWorkspaceViewProps["sseEvent"]>(null);
 
   const cliProviders = useMemo(
     () => providers.filter((p) => p.is_enabled && CLI_PROVIDER_TYPES_SET.has(p.provider_type)),
@@ -118,29 +128,37 @@ export function CoderWorkspaceView({
     async (providerId: string, force = false) => {
       if (!providerId) return;
       if (!force && modelsCacheRef.current[providerId] !== undefined) return;
+      const reqProjectId = projectId;
       setLoadingModelsByProvider((prev) => ({ ...prev, [providerId]: true }));
       try {
         const list = await apiFetch<ProviderModelItem[]>(
-          `/api/v1/projects/${projectId}/providers/${providerId}/models`
+          `/api/v1/projects/${reqProjectId}/providers/${providerId}/models`
         );
+        if (projectIdRef.current !== reqProjectId) return;
         modelsCacheRef.current[providerId] = list;
         setModelsByProvider((prev) => ({ ...prev, [providerId]: list }));
       } catch {
+        if (projectIdRef.current !== reqProjectId) return;
         modelsCacheRef.current[providerId] = [];
         setModelsByProvider((prev) => ({ ...prev, [providerId]: [] }));
       } finally {
-        setLoadingModelsByProvider((prev) => ({ ...prev, [providerId]: false }));
+        if (projectIdRef.current === reqProjectId) {
+          setLoadingModelsByProvider((prev) => ({ ...prev, [providerId]: false }));
+        }
       }
     },
     [projectId]
   );
 
   const loadLocalRepos = useCallback(async () => {
+    const reqId = ++reposReqIdRef.current;
+    const reqProjectId = projectId;
     setLoadingRepos(true);
     try {
       const res = await apiFetch<LocalReposResponse>(
-        `/api/v1/projects/${projectId}/coder/local-repos`
+        `/api/v1/projects/${reqProjectId}/coder/local-repos`
       );
+      if (reqId !== reposReqIdRef.current || projectIdRef.current !== reqProjectId) return;
       setHostConfigured(res.host_projects_configured);
       setRepos(res.repos);
       setSelectedRepoRelPath((prev) => {
@@ -148,13 +166,20 @@ export function CoderWorkspaceView({
         return res.repos[0]?.rel_path ?? "";
       });
     } catch (err) {
-      onError(err instanceof Error ? err.message : "No se pudieron cargar los repositorios locales");
+      if (reqId !== reposReqIdRef.current || projectIdRef.current !== reqProjectId) return;
+      onErrorRef.current(
+        err instanceof Error ? err.message : "No se pudieron cargar los repositorios locales"
+      );
     } finally {
-      setLoadingRepos(false);
+      if (reqId === reposReqIdRef.current && projectIdRef.current === reqProjectId) {
+        setLoadingRepos(false);
+      }
     }
-  }, [projectId, onError]);
+  }, [projectId]);
 
   const loadTasks = useCallback(async () => {
+    const reqId = ++tasksReqIdRef.current;
+    const reqProjectId = projectId;
     setLoadingTasks(true);
     try {
       const qs = new URLSearchParams();
@@ -162,26 +187,41 @@ export function CoderWorkspaceView({
       if (sidebarFilter === "all") qs.set("include_discarded", "true");
       const query = qs.toString();
       const list = await apiFetch<CodingTaskItem[]>(
-        `/api/v1/projects/${projectId}/coder/tasks${query ? `?${query}` : ""}`
+        `/api/v1/projects/${reqProjectId}/coder/tasks${query ? `?${query}` : ""}`
       );
+      if (reqId !== tasksReqIdRef.current || projectIdRef.current !== reqProjectId) return;
       setTasks(list);
       setSelectedTaskId((prev) => {
         if (prev && list.some((t) => t.id === prev)) return prev;
         return list[0]?.id ?? null;
       });
     } catch (err) {
-      onError(err instanceof Error ? err.message : "No se pudieron cargar las tareas de código");
+      if (reqId !== tasksReqIdRef.current || projectIdRef.current !== reqProjectId) return;
+      onErrorRef.current(
+        err instanceof Error ? err.message : "No se pudieron cargar las tareas de código"
+      );
     } finally {
-      setLoadingTasks(false);
+      if (reqId === tasksReqIdRef.current && projectIdRef.current === reqProjectId) {
+        setLoadingTasks(false);
+      }
     }
-  }, [projectId, selectedRepoRelPath, sidebarFilter, onError]);
+  }, [projectId, selectedRepoRelPath, sidebarFilter]);
 
   const loadTaskDetail = useCallback(
     async (taskId: string) => {
+      const reqId = ++detailReqIdRef.current;
+      const reqProjectId = projectId;
       try {
         const detail = await apiFetch<CodingTaskDetail>(
-          `/api/v1/projects/${projectId}/coder/tasks/${taskId}`
+          `/api/v1/projects/${reqProjectId}/coder/tasks/${taskId}`
         );
+        if (
+          reqId !== detailReqIdRef.current ||
+          projectIdRef.current !== reqProjectId ||
+          selectedTaskIdRef.current !== taskId
+        ) {
+          return;
+        }
         setSelectedTask(detail);
         setLiveStreamByTurn((prev) => {
           const next = { ...prev };
@@ -200,33 +240,74 @@ export function CoderWorkspaceView({
           return changed ? next : prev;
         });
       } catch (err) {
-        onError(err instanceof Error ? err.message : "No se pudo cargar el detalle de la tarea");
-      }
-    },
-    [projectId, onError]
-  );
-
-  const loadTaskDiff = useCallback(
-    async (taskId: string) => {
-      setLoadingDiff(true);
-      try {
-        const diffData = await apiFetch<CodingTaskDiff>(
-          `/api/v1/projects/${projectId}/coder/tasks/${taskId}/diff`
+        if (
+          reqId !== detailReqIdRef.current ||
+          projectIdRef.current !== reqProjectId ||
+          selectedTaskIdRef.current !== taskId
+        ) {
+          return;
+        }
+        onErrorRef.current(
+          err instanceof Error ? err.message : "No se pudo cargar el detalle de la tarea"
         );
-        setSelectedDiff(diffData);
-      } catch {
-        setSelectedDiff(null);
-      } finally {
-        setLoadingDiff(false);
       }
     },
     [projectId]
   );
 
+  const loadTaskDiff = useCallback(
+    async (taskId: string) => {
+      const reqId = ++diffReqIdRef.current;
+      const reqProjectId = projectId;
+      setLoadingDiff(true);
+      try {
+        const diffData = await apiFetch<CodingTaskDiff>(
+          `/api/v1/projects/${reqProjectId}/coder/tasks/${taskId}/diff`
+        );
+        if (
+          reqId !== diffReqIdRef.current ||
+          projectIdRef.current !== reqProjectId ||
+          selectedTaskIdRef.current !== taskId
+        ) {
+          return;
+        }
+        setSelectedDiff(diffData);
+      } catch {
+        if (
+          reqId !== diffReqIdRef.current ||
+          projectIdRef.current !== reqProjectId ||
+          selectedTaskIdRef.current !== taskId
+        ) {
+          return;
+        }
+        setSelectedDiff(null);
+      } finally {
+        if (
+          reqId === diffReqIdRef.current &&
+          projectIdRef.current === reqProjectId &&
+          selectedTaskIdRef.current === taskId
+        ) {
+          setLoadingDiff(false);
+        }
+      }
+    },
+    [projectId]
+  );
+
+  const loadTasksRef = useRef(loadTasks);
+  loadTasksRef.current = loadTasks;
+  const loadTaskDetailRef = useRef(loadTaskDetail);
+  loadTaskDetailRef.current = loadTaskDetail;
+  const loadTaskDiffRef = useRef(loadTaskDiff);
+  loadTaskDiffRef.current = loadTaskDiff;
+
   useEffect(() => {
     modelsCacheRef.current = {};
     setModelsByProvider({});
     setLoadingModelsByProvider({});
+    setRepos([]);
+    setSelectedRepoRelPath("");
+    setTasks([]);
     setSelectedTaskId(null);
     setSelectedTask(null);
     setSelectedDiff(null);
@@ -240,7 +321,7 @@ export function CoderWorkspaceView({
   }, [loadLocalRepos]);
 
   useEffect(() => {
-    if (hostConfigured === false) return;
+    if (hostConfigured !== true) return;
     void loadTasks();
   }, [hostConfigured, loadTasks]);
 
@@ -255,7 +336,8 @@ export function CoderWorkspaceView({
   }, [selectedTaskId, loadTaskDetail, loadTaskDiff]);
 
   useEffect(() => {
-    if (!sseEvent) return;
+    if (!sseEvent || lastProcessedSseRef.current === sseEvent) return;
+    lastProcessedSseRef.current = sseEvent;
     const { type, payload } = sseEvent;
     if (
       type !== "coder_task_step" &&
@@ -324,22 +406,22 @@ export function CoderWorkspaceView({
           return next;
         });
       }
-      void loadTasks();
+      void loadTasksRef.current();
       if (taskId === selectedTaskIdRef.current) {
-        void loadTaskDetail(taskId);
-        void loadTaskDiff(taskId);
+        void loadTaskDetailRef.current(taskId);
+        void loadTaskDiffRef.current(taskId);
       }
       return;
     }
 
     if (type === "coder_task_test_completed") {
-      void loadTasks();
+      void loadTasksRef.current();
       if (taskId === selectedTaskIdRef.current) {
-        void loadTaskDetail(taskId);
-        void loadTaskDiff(taskId);
+        void loadTaskDetailRef.current(taskId);
+        void loadTaskDiffRef.current(taskId);
       }
     }
-  }, [sseEvent, projectId, loadTasks, loadTaskDetail, loadTaskDiff]);
+  }, [sseEvent, projectId]);
 
   const counters = useMemo(() => {
     let running = 0;
@@ -411,8 +493,8 @@ export function CoderWorkspaceView({
     }
   }
 
-  async function handleRedirectTask(body: CodingTaskRedirectRequestBody) {
-    if (!selectedTask) return;
+  async function handleRedirectTask(body: CodingTaskRedirectRequestBody): Promise<boolean> {
+    if (!selectedTask) return false;
     setBusyAction("redirect");
     onError(null);
     try {
@@ -422,8 +504,10 @@ export function CoderWorkspaceView({
       );
       setSelectedTask(updated);
       await loadTasks();
+      return true;
     } catch (err) {
       onError(err instanceof Error ? err.message : "No se pudo redirigir la tarea");
+      return false;
     } finally {
       setBusyAction(null);
     }

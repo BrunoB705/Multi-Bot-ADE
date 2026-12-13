@@ -9,7 +9,7 @@ import {
   Loader2,
   X,
 } from "lucide-react";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import {
   AgentProfile,
   CodingTaskHandoffRequestBody,
@@ -24,7 +24,7 @@ import {
   getAgentDefaultEffort,
   isQaOrReviewer,
   ProviderModelFields,
-} from "./CoderModals";
+} from "./coderModalShared";
 
 export interface HandoffTaskModalProps {
   open: boolean;
@@ -57,6 +57,7 @@ export function HandoffTaskModal({
   const [editedPrompt, setEditedPrompt] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
 
   const suggestPromptFor = (agent: AgentProfile | undefined) => {
     if (agent && isQaOrReviewer(agent)) {
@@ -66,7 +67,10 @@ export function HandoffTaskModal({
   };
 
   useEffect(() => {
-    if (!open || !task) return;
+    const isVisible = open && Boolean(task);
+    const justOpened = isVisible && !wasOpenRef.current;
+    wasOpenRef.current = isVisible;
+    if (!justOpened || !task) return;
     const preferred =
       cliAgents.find((a) => a.id !== task.current_agent_id && isQaOrReviewer(a)) ??
       cliAgents.find((a) => a.id !== task.current_agent_id) ??
@@ -278,9 +282,13 @@ export function PublishBranchModal({
   const [published, setPublished] = useState<PublishBranchResponse | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open || !task) return;
+    const isVisible = open && Boolean(task);
+    const justOpened = isVisible && !wasOpenRef.current;
+    wasOpenRef.current = isVisible;
+    if (!justOpened || !task) return;
     setBranchName(task.branch_name);
     setCommitMessage(`Cambios de Modo Coder: ${task.title}`);
     setCollision(null);

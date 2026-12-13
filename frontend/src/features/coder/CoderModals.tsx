@@ -1,181 +1,24 @@
 "use client";
 
-import { Loader2, Plus, RefreshCw, X } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { Loader2, Plus, X } from "lucide-react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   AgentProfile,
-  CODER_VARIANTS,
   CodingTaskCreateRequestBody,
   LocalRepoItem,
   ProviderItem,
   ProviderModelItem,
 } from "@/lib/api";
+import {
+  coderModalFieldClass,
+  getAgentDefaultEffort,
+  isQaOrReviewer,
+  ProviderModelFields,
+} from "./coderModalShared";
 
 export { HandoffTaskModal, PublishBranchModal } from "./CoderActionModals";
 export type { HandoffTaskModalProps, PublishBranchModalProps } from "./CoderActionModals";
-
-export const VARIANT_LABELS: Record<string, string> = {
-  default: "Normal (por defecto)",
-  low: "Bajo (rápido)",
-  medium: "Medio",
-  high: "Alto",
-  xhigh: "Muy alto (xhigh)",
-  thinking: "Thinking",
-};
-
-export const coderModalFieldClass =
-  "w-full rounded-xl border border-border-strong bg-input px-3 py-2 text-xs text-foreground placeholder:text-muted focus:border-accent";
-
-export function getAgentDefaultEffort(agent: AgentProfile | undefined): string {
-  const raw = agent?.config_json?.reasoning_effort;
-  if (typeof raw === "string" && (CODER_VARIANTS as readonly string[]).includes(raw)) {
-    return raw;
-  }
-  return "default";
-}
-
-export function isQaOrReviewer(agent: AgentProfile): boolean {
-  const role = String(agent.config_json?.role ?? "").toLowerCase();
-  const slug = agent.slug.toLowerCase();
-  return (
-    role === "qa" ||
-    role === "reviewer" ||
-    slug === "qa" ||
-    slug === "reviewer" ||
-    slug.startsWith("qa-") ||
-    slug.startsWith("qa_") ||
-    slug.startsWith("reviewer-") ||
-    slug.startsWith("reviewer_")
-  );
-}
-
-export interface ProviderModelFieldsProps {
-  idPrefix: string;
-  cliProviders: ProviderItem[];
-  providerId: string;
-  onProviderChange: (nextProviderId: string) => void;
-  modelId: string;
-  onModelChange: (nextModelId: string) => void;
-  variant: string;
-  onVariantChange: (nextVariant: string) => void;
-  modelsByProvider: Record<string, ProviderModelItem[]>;
-  loadingProviders: Record<string, boolean>;
-  onFetchProviderModels: (providerId: string, force?: boolean) => void;
-  disabled?: boolean;
-}
-
-export function ProviderModelFields({
-  idPrefix,
-  cliProviders,
-  providerId,
-  onProviderChange,
-  modelId,
-  onModelChange,
-  variant,
-  onVariantChange,
-  modelsByProvider,
-  loadingProviders,
-  onFetchProviderModels,
-  disabled = false,
-}: ProviderModelFieldsProps) {
-  const models = providerId ? modelsByProvider[providerId] ?? [] : [];
-  const isLoading = Boolean(providerId && loadingProviders[providerId]);
-  const hasModelInList = models.some((m) => m.id === modelId);
-
-  return (
-    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-      <div className="space-y-1">
-        <label htmlFor={`${idPrefix}-provider`} className="block text-[11px] font-medium text-secondary">
-          Proveedor CLI/ACP
-        </label>
-        <select
-          id={`${idPrefix}-provider`}
-          disabled={disabled}
-          value={providerId}
-          onChange={(e) => {
-            const nextPid = e.target.value;
-            onProviderChange(nextPid);
-            if (nextPid) onFetchProviderModels(nextPid);
-          }}
-          className={coderModalFieldClass}
-        >
-          {cliProviders.length === 0 && <option value="">Sin proveedores CLI</option>}
-          {cliProviders.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} ({p.provider_type})
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="space-y-1">
-        <div className="flex items-center justify-between">
-          <label htmlFor={`${idPrefix}-model`} className="block text-[11px] font-medium text-secondary">
-            Modelo
-          </label>
-          {providerId && (
-            <button
-              type="button"
-              disabled={disabled || isLoading}
-              onClick={() => onFetchProviderModels(providerId, true)}
-              title="Recargar modelos del proveedor"
-              className="inline-flex items-center gap-1 text-[10px] text-muted hover:text-foreground disabled:opacity-40 cursor-pointer"
-            >
-              <RefreshCw className={`h-3 w-3 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
-              <span>Actualizar</span>
-            </button>
-          )}
-        </div>
-        {models.length > 0 ? (
-          <select
-            id={`${idPrefix}-model`}
-            disabled={disabled}
-            value={modelId}
-            onChange={(e) => onModelChange(e.target.value)}
-            className={coderModalFieldClass}
-          >
-            {!hasModelInList && modelId && (
-              <option value={modelId}>{modelId} (actual)</option>
-            )}
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.id}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            id={`${idPrefix}-model`}
-            disabled={disabled}
-            value={modelId}
-            onChange={(e) => onModelChange(e.target.value)}
-            placeholder="Ej. claude-sonnet-4-5"
-            className={coderModalFieldClass}
-          />
-        )}
-      </div>
-
-      <div className="space-y-1">
-        <label htmlFor={`${idPrefix}-variant`} className="block text-[11px] font-medium text-secondary">
-          Variante / Esfuerzo
-        </label>
-        <select
-          id={`${idPrefix}-variant`}
-          disabled={disabled}
-          value={variant}
-          onChange={(e) => onVariantChange(e.target.value)}
-          className={coderModalFieldClass}
-        >
-          {CODER_VARIANTS.map((v) => (
-            <option key={v} value={v}>
-              {VARIANT_LABELS[v] ?? v}
-            </option>
-          ))}
-        </select>
-      </div>
-    </div>
-  );
-}
+export { VARIANT_LABELS } from "./coderModalShared";
 
 export interface NewCodingTaskModalProps {
   open: boolean;
@@ -212,6 +55,7 @@ export function NewCodingTaskModal({
   const [baseBranch, setBaseBranch] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
 
   const selectedRepo = useMemo(
     () => repos.find((r) => r.rel_path === repoRelPath) ?? repos[0] ?? null,
@@ -219,7 +63,10 @@ export function NewCodingTaskModal({
   );
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+
     const defaultRepo =
       (activeRepoRelPath && repos.some((r) => r.rel_path === activeRepoRelPath)
         ? activeRepoRelPath
@@ -346,7 +193,10 @@ export function NewCodingTaskModal({
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="space-y-1">
-                <label htmlFor="new-task-repo" className="block text-[11px] font-medium text-secondary">
+                <label
+                  htmlFor="new-task-repo"
+                  className="block text-[11px] font-medium text-secondary"
+                >
                   Repositorio local
                 </label>
                 <select
@@ -384,7 +234,10 @@ export function NewCodingTaskModal({
             </div>
 
             <div className="space-y-1">
-              <label htmlFor="new-task-title" className="block text-[11px] font-medium text-secondary">
+              <label
+                htmlFor="new-task-title"
+                className="block text-[11px] font-medium text-secondary"
+              >
                 Título de la tarea
               </label>
               <input
@@ -400,7 +253,10 @@ export function NewCodingTaskModal({
             </div>
 
             <div className="space-y-1">
-              <label htmlFor="new-task-prompt" className="block text-[11px] font-medium text-secondary">
+              <label
+                htmlFor="new-task-prompt"
+                className="block text-[11px] font-medium text-secondary"
+              >
                 Instrucciones para el agente
               </label>
               <textarea
@@ -416,7 +272,10 @@ export function NewCodingTaskModal({
             </div>
 
             <div className="space-y-1">
-              <label htmlFor="new-task-agent" className="block text-[11px] font-medium text-secondary">
+              <label
+                htmlFor="new-task-agent"
+                className="block text-[11px] font-medium text-secondary"
+              >
                 Agente inicial (CLI/ACP)
               </label>
               <select
