@@ -1,0 +1,585 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.core.config import Settings
+from app.domain.enums import CodingTaskStatus, CodingTestStatus
+from app.infrastructure.db.models import CodingTask, JobQueueItem
+from app.runtime.coder_runtime import execute_prepare_coding_task
+
+TEST_MASTER_KEY = "o7G4c3m8r2Q5x9V1b6N0k3L7p4T8w2Z5j1H6d9F0a4E="
+
+
+def _make_app(settings: Settings) -> Any:
+    os.environ.setdefault("ADE_MASTER_KEY", TEST_MASTER_KEY)
+    from app.main import create_app
+
+    return create_app(settings_override=settings)
+
+
+def _init_git_repo(repo_dir: Path, branch: str = "main") -> Path:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", branch], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Tester"], cwd=repo_dir, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "tester@local.dev"],
+        cwd=repo_dir,
+        check=True,
+        capture_output=True,
+    )
+    (repo_dir / "README.md").write_text("# Mi App\n", encoding="utf-8")
+    (repo_dir / "pyproject.toml").write_text(
+        '[project]\nname = "mi-app"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (repo_dir / "tests").mkdir(exist_ok=True)
+    (repo_dir / "tests" / "test_ok.py").write_text(
+        "def test_ok():\n    assert 1 == 1\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "Commit inicial"],
+        cwd=repo_dir,
+        check=True,
+        capture_output=True,
+    )
+    return repo_dir
+
+
+def _make_settings(tmp_path: Path, *, host_projects_dir: Path | None) -> Settings:
+    db_file = tmp_path / "coder_api.db"
+    return Settings(
+        master_key=TEST_MASTER_KEY,
+        database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        owner_email="owner@local.ade",
+        owner_password="secret-password-123",
+        session_secret="test-session-secret",
+        sandbox_root=tmp_path / "sandbox_root",
+        host_projects_dir=host_projects_dir,
+        coder_bootstrap_timeout_seconds=30.0,
+        coder_test_timeout_seconds=30.0,
+    )
+
+
+def _login_and_seed_project(client: TestClient) -> dict[str, str]:
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "owner@local.ade", "password": "secret-password-123"},
+    )
+    assert login.status_code == 200
+    pid = client.post("/api/v1/projects", json={"name": "Proyecto Coder API"}).json()["id"]
+
+    http_prov = client.post(
+        f"/api/v1/projects/{pid}/providers",
+        json={
+            "name": "OpenAI HTTP",
+            "provider_type": "openai_compatible",
+            "base_url": "http://localhost:11434/v1",
+        },
+    ).json()["id"]
+    cli_prov_resp = client.post(
+        f"/api/v1/projects/{pid}/providers",
+        json={
+            "name": "OpenCode CLI",
+            "provider_type": "opencode_cli",
+            "base_url": "http://127.0.0.1:4096",
+        },
+    )
+    assert cli_prov_resp.status_code == 201, cli_prov_resp.text
+    cli_prov = cli_prov_resp.json()["id"]
+
+    http_agent = client.post(
+        f"/api/v1/projects/{pid}/agents",
+        json={
+            "slug": "http-bot",
+            "name": "HTTP Bot",
+            "provider_connection_id": http_prov,
+            "model_id": "gpt-4o",
+        },
+    ).json()["id"]
+    cli_agent = client.post(
+        f"/api/v1/projects/{pid}/agents",
+        json={
+            "slug": "coder",
+            "name": "Coder",
+            "provider_connection_id": cli_prov,
+            "model_id": "openai/gpt-5",
+            "config_json": {"role": "coder", "reasoning_effort": "medium"},
+        },
+    ).json()["id"]
+    qa_cli_agent = client.post(
+        f"/api/v1/projects/{pid}/agents",
+        json={
+            "slug": "qa",
+            "name": "QA",
+            "provider_connection_id": cli_prov,
+            "model_id": "openai/gpt-5",
+            "config_json": {"role": "qa", "reasoning_effort": "low"},
+        },
+    ).json()["id"]
+
+    return {
+        "project_id": pid,
+        "http_provider_id": http_prov,
+        "cli_provider_id": cli_prov,
+        "http_agent_id": http_agent,
+        "cli_agent_id": cli_agent,
+        "qa_cli_agent_id": qa_cli_agent,
+    }
+
+
+def test_coder_api_local_repos_unconfigured_and_config_upsert(tmp_path: Path) -> None:
+    app_unset = _make_app(_make_settings(tmp_path / "unset", host_projects_dir=None))
+    with TestClient(app_unset) as client:
+        ids = _login_and_seed_project(client)
+        r = client.get(f"/api/v1/projects/{ids['project_id']}/coder/local-repos")
+        assert r.status_code == 200
+        assert r.json() == {"host_projects_configured": False, "repos": []}
+
+    # ADE_HOST_PROJECTS_DIR="" se convierte a Path("."); verificar que cuente como no configurado
+    app_empty = _make_app(_make_settings(tmp_path / "empty", host_projects_dir=Path("")))
+    with TestClient(app_empty) as client:
+        ids = _login_and_seed_project(client)
+        r_empty = client.get(f"/api/v1/projects/{ids['project_id']}/coder/local-repos")
+        assert r_empty.status_code == 200
+        assert r_empty.json() == {"host_projects_configured": False, "repos": []}
+
+    host_dir = tmp_path / "host_projects"
+    _init_git_repo(host_dir / "mi-app", "main")
+    app = _make_app(_make_settings(tmp_path / "cfg", host_projects_dir=host_dir))
+    with TestClient(app) as client:
+        ids = _login_and_seed_project(client)
+        pid = ids["project_id"]
+
+        repos_res = client.get(f"/api/v1/projects/{pid}/coder/local-repos")
+        assert repos_res.status_code == 200
+        data = repos_res.json()
+        assert data["host_projects_configured"] is True
+        assert len(data["repos"]) == 1
+        repo = data["repos"][0]
+        assert repo["rel_path"] == "mi-app"
+        assert repo["default_base_branch"] == "main"
+        assert repo["test_command"] == "pytest"
+        assert repo["setup_command"] == "pip install -e ."
+        assert repo["copy_untracked_globs"] == [".env", ".env.local"]
+        assert repo["auto_bootstrap"] is True
+
+        bad_cfg = client.put(
+            f"/api/v1/projects/{pid}/coder/repos/config",
+            json={"repo_rel_path": "../../etc", "default_base_branch": "main"},
+        )
+        assert bad_cfg.status_code == 400
+
+        upsert = client.put(
+            f"/api/v1/projects/{pid}/coder/repos/config",
+            json={
+                "repo_rel_path": "mi-app",
+                "default_base_branch": "main",
+                "test_command": "pytest -q",
+                "setup_command": "echo bootstrap",
+                "copy_untracked_globs": [".env.test"],
+                "auto_bootstrap": False,
+            },
+        )
+        assert upsert.status_code == 200
+        assert upsert.json()["test_command"] == "pytest -q"
+        assert upsert.json()["auto_bootstrap"] is False
+
+        repos_after = client.get(f"/api/v1/projects/{pid}/coder/local-repos").json()
+        assert repos_after["repos"][0]["test_command"] == "pytest -q"
+        assert repos_after["repos"][0]["setup_command"] == "echo bootstrap"
+        assert repos_after["repos"][0]["copy_untracked_globs"] == [".env.test"]
+        assert repos_after["repos"][0]["auto_bootstrap"] is False
+
+
+def test_coder_api_rejects_non_cli_agent_and_path_traversal(tmp_path: Path) -> None:
+    host_dir = tmp_path / "host_projects"
+    _init_git_repo(host_dir / "mi-app", "main")
+    app = _make_app(_make_settings(tmp_path, host_projects_dir=host_dir))
+
+    with TestClient(app) as client:
+        ids = _login_and_seed_project(client)
+        pid = ids["project_id"]
+
+        r1 = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks",
+            json={
+                "title": "Test",
+                "prompt": "Hola",
+                "repo_rel_path": "mi-app",
+                "agent_id": ids["http_agent_id"],
+            },
+        )
+        assert r1.status_code == 400
+        assert "CLI" in r1.json()["detail"]
+
+        r2 = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks",
+            json={
+                "title": "Test",
+                "prompt": "Hola",
+                "repo_rel_path": "../../etc",
+                "agent_id": ids["cli_agent_id"],
+            },
+        )
+        assert r2.status_code == 400
+
+        r3 = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks",
+            json={
+                "title": "Test",
+                "prompt": "Hola",
+                "repo_rel_path": "mi-app",
+                "agent_id": ids["cli_agent_id"],
+                "branch_name": "main",
+            },
+        )
+        assert r3.status_code == 400
+
+
+async def test_coder_api_full_lifecycle_diff_stop_redirect_handoff_tests_and_discard(
+    tmp_path: Path,
+) -> None:
+    host_dir = tmp_path / "host_projects"
+    _init_git_repo(host_dir / "mi-app", "main")
+    settings = _make_settings(tmp_path, host_projects_dir=host_dir)
+    app = _make_app(settings)
+
+    with TestClient(app) as client:
+        ids = _login_and_seed_project(client)
+        pid = ids["project_id"]
+
+        # Disable auto_bootstrap to avoid running pip install in offline test sandbox
+        client.put(
+            f"/api/v1/projects/{pid}/coder/repos/config",
+            json={
+                "repo_rel_path": "mi-app",
+                "default_base_branch": "main",
+                "auto_bootstrap": False,
+            },
+        )
+
+        created = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks",
+            json={
+                "title": "Fix OAuth",
+                "prompt": "Corregir token UTC",
+                "repo_rel_path": "mi-app",
+                "agent_id": ids["cli_agent_id"],
+                "model_id": "openai/gpt-5",
+                "reasoning_effort": "high",
+            },
+        )
+        assert created.status_code == 201
+        task_data = created.json()
+        task_id = task_data["id"]
+        assert task_data["branch_name"] == "ade/fix-oauth"
+        assert task_data["status"] == CodingTaskStatus.PREPARING.value
+        assert task_data["reasoning_effort"] == "high"
+        assert len(task_data["turns"]) == 1
+        assert task_data["turns"][0]["kind"] == "initial"
+        assert task_data["turns"][0]["status"] == "queued"
+
+        # Verify job enqueued
+        async with app.state.session_factory() as session:
+            jobs = (
+                await session.execute(
+                    select(JobQueueItem).where(JobQueueItem.job_type == "prepare_coding_task")
+                )
+            ).scalars().all()
+            assert len(jobs) == 1
+            assert jobs[0].payload_json == {"task_id": task_id}
+
+            await execute_prepare_coding_task(
+                session,
+                task_id=task_id,
+                settings=settings,
+                realtime_bus=app.state.realtime_bus,
+            )
+
+        # Modify a file inside the task sandbox to inspect diff
+        detail = client.get(f"/api/v1/projects/{pid}/coder/tasks/{task_id}")
+        assert detail.status_code == 200
+        sandbox_path = Path(detail.json()["sandbox_path"])
+        assert sandbox_path.exists()
+        (sandbox_path / "oauth_fix.py").write_text("TOKEN_TZ = 'UTC'\n", encoding="utf-8")
+
+        diff_res = client.get(f"/api/v1/projects/{pid}/coder/tasks/{task_id}/diff")
+        assert diff_res.status_code == 200
+        diff_json = diff_res.json()
+        assert diff_json["has_changes"] is True
+        assert "oauth_fix.py" in diff_json["files_changed"]
+        assert diff_json["branch_name"] == "ade/fix-oauth"
+        assert diff_json["base_branch"] == "main"
+
+        listed = client.get(f"/api/v1/projects/{pid}/coder/tasks").json()
+        assert len(listed) == 1
+        assert client.get(f"/api/v1/projects/{pid}/coder/tasks?repo_rel_path=other").json() == []
+
+        # Stop preserves sandbox & sets ready_for_review
+        stop_res = client.post(f"/api/v1/projects/{pid}/coder/tasks/{task_id}/stop")
+        assert stop_res.status_code == 200
+        assert stop_res.json()["status"] == CodingTaskStatus.READY_FOR_REVIEW.value
+        assert sandbox_path.exists()
+
+        # Redirect creates turn 2
+        redir_res = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks/{task_id}/redirect",
+            json={
+                "instruction": "Agregá tests unitarios para UTC",
+                "model_id": "openai/gpt-5-codex",
+                "reasoning_effort": "medium",
+            },
+        )
+        assert redir_res.status_code == 200
+        assert redir_res.json()["status"] == CodingTaskStatus.QUEUED.value
+        assert len(redir_res.json()["turns"]) == 2
+        assert redir_res.json()["turns"][1]["kind"] == "redirect"
+        assert redir_res.json()["turns"][1]["model_id"] == "openai/gpt-5-codex"
+
+        # Handoff rejects non-CLI target agent
+        bad_handoff = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks/{task_id}/handoff",
+            json={
+                "target_agent_id": ids["http_agent_id"],
+                "instruction": "Revisá esto",
+            },
+        )
+        assert bad_handoff.status_code == 400
+        assert "CLI" in bad_handoff.json()["detail"]
+
+        # Handoff to QA CLI agent succeeds and moves to in_qa
+        handoff_res = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks/{task_id}/handoff",
+            json={
+                "target_agent_id": ids["qa_cli_agent_id"],
+                "instruction": "Revisá y corré la suite de tests",
+            },
+        )
+        assert handoff_res.status_code == 200
+        assert handoff_res.json()["status"] == CodingTaskStatus.IN_QA.value
+        assert len(handoff_res.json()["turns"]) == 3
+        assert handoff_res.json()["turns"][2]["kind"] == "handoff"
+
+        # Run tests in sandbox and persist default command
+        test_res = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks/{task_id}/run-tests",
+            json={
+                "command": 'python -c "print(\'tests ok\')"',
+                "save_as_repo_default": True,
+            },
+        )
+        assert test_res.status_code == 200
+        assert test_res.json()["last_test_status"] == CodingTestStatus.PASSED.value
+        assert "tests ok" in (test_res.json()["last_test_output"] or "")
+
+        # Discard deletes sandbox and hides from default list
+        del_res = client.delete(f"/api/v1/projects/{pid}/coder/tasks/{task_id}")
+        assert del_res.status_code == 200
+        assert del_res.json() == {"discarded": True}
+        assert not sandbox_path.exists()
+        assert client.get(f"/api/v1/projects/{pid}/coder/tasks").json() == []
+        with_disc = client.get(
+            f"/api/v1/projects/{pid}/coder/tasks?include_discarded=true"
+        ).json()
+        assert len(with_disc) == 1
+        assert with_disc[0]["status"] == CodingTaskStatus.DISCARDED.value
+
+
+async def test_coder_api_publish_branch_collision_and_post_publish_iterability(
+    tmp_path: Path,
+) -> None:
+    host_dir = tmp_path / "host_projects"
+    local_repo = _init_git_repo(host_dir / "mi-app", "main")
+    settings = _make_settings(tmp_path, host_projects_dir=host_dir)
+    app = _make_app(settings)
+
+    with TestClient(app) as client:
+        ids = _login_and_seed_project(client)
+        pid = ids["project_id"]
+
+        client.put(
+            f"/api/v1/projects/{pid}/coder/repos/config",
+            json={
+                "repo_rel_path": "mi-app",
+                "default_base_branch": "main",
+                "auto_bootstrap": False,
+            },
+        )
+
+        created = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks",
+            json={
+                "title": "Feature Export",
+                "prompt": "Agregar exportador CSV",
+                "repo_rel_path": "mi-app",
+                "agent_id": ids["cli_agent_id"],
+            },
+        ).json()
+        task_id = created["id"]
+
+        async with app.state.session_factory() as session:
+            await execute_prepare_coding_task(
+                session,
+                task_id=task_id,
+                settings=settings,
+                realtime_bus=app.state.realtime_bus,
+            )
+            task = await session.get(CodingTask, task_id)
+            assert task is not None
+            task.status = CodingTaskStatus.READY_FOR_REVIEW.value
+            await session.commit()
+            sandbox_path = Path(task.sandbox_path)
+
+        (sandbox_path / "export.py").write_text(
+            "def export():\n    return 'csv'\n", encoding="utf-8"
+        )
+
+        # Create a divergent branch in local_repo with the same name to force 409 collision
+        subprocess.run(
+            ["git", "branch", "ade/feature-export"],
+            cwd=local_repo,
+            check=True,
+            capture_output=True,
+        )
+        # Add an extra commit on local ade/feature-export so it's divergent from sandbox
+        subprocess.run(
+            ["git", "checkout", "ade/feature-export"],
+            cwd=local_repo,
+            check=True,
+            capture_output=True,
+        )
+        (local_repo / "other.txt").write_text("divergent\n", encoding="utf-8")
+        subprocess.run(["git", "add", "other.txt"], cwd=local_repo, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "Divergent"],
+            cwd=local_repo,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(["git", "checkout", "main"], cwd=local_repo, check=True, capture_output=True)
+
+        # First publish hits 409 collision with suggested_branch_name
+        coll = client.post(f"/api/v1/projects/{pid}/coder/tasks/{task_id}/publish-branch")
+        assert coll.status_code == 409
+        coll_json = coll.json()
+        assert coll_json["status"] == "collision"
+        assert coll_json["suggested_branch_name"] == "ade/feature-export-v2"
+        assert "detail" in coll_json
+
+        # Publish with suggested branch name succeeds (200)
+        pub = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks/{task_id}/publish-branch",
+            json={"branch_name": coll_json["suggested_branch_name"]},
+        )
+        assert pub.status_code == 200
+        pub_json = pub.json()
+        assert pub_json["status"] == "published"
+        assert pub_json["branch_name"] == "ade/feature-export-v2"
+
+        detail_after_pub = client.get(f"/api/v1/projects/{pid}/coder/tasks/{task_id}").json()
+        assert detail_after_pub["status"] == CodingTaskStatus.BRANCH_PUBLISHED.value
+        assert detail_after_pub["published_branch_name"] == "ade/feature-export-v2"
+
+        # Spec §5.2: Post-publish iterability via redirect and handoff
+        redir_after = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks/{task_id}/redirect",
+            json={"instruction": "Ajustar formato de fechas en CSV"},
+        )
+        assert redir_after.status_code == 200
+        assert redir_after.json()["status"] == CodingTaskStatus.QUEUED.value
+
+        handoff_after = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks/{task_id}/handoff",
+            json={
+                "target_agent_id": ids["qa_cli_agent_id"],
+                "instruction": "Validar nuevo ajuste post-publicación",
+            },
+        )
+        assert handoff_after.status_code == 200
+        assert handoff_after.json()["status"] == CodingTaskStatus.IN_QA.value
+
+
+async def test_coder_sse_forwarding_emits_coder_events(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path, host_projects_dir=None)
+    app = _make_app(settings)
+
+    with TestClient(app) as client:
+        ids = _login_and_seed_project(client)
+        pid = ids["project_id"]
+        bus = app.state.realtime_bus
+
+        async def _emit_later() -> None:
+            await asyncio.sleep(0.05)
+            await bus.notify(
+                "ade_events",
+                {
+                    "event_type": "coder_task_step",
+                    "project_id": pid,
+                    "task_id": "t1",
+                    "step": {"kind": "read", "label": "Leyendo app.py", "status": "completed"},
+                },
+            )
+            await bus.notify(
+                "ade_events",
+                {
+                    "event_type": "coder_task_delta",
+                    "project_id": pid,
+                    "task_id": "t1",
+                    "delta": "Analizando...",
+                },
+            )
+            await bus.notify(
+                "ade_events",
+                {
+                    "event_type": "coder_task_updated",
+                    "project_id": pid,
+                    "task_id": "t1",
+                    "status": "ready_for_review",
+                },
+            )
+            await bus.notify(
+                "ade_events",
+                {
+                    "event_type": "coder_task_test_completed",
+                    "project_id": pid,
+                    "task_id": "t1",
+                    "last_test_status": "passed",
+                },
+            )
+
+        received_events: list[tuple[str, dict[str, Any]]] = []
+
+        def _read_stream() -> None:
+            with client.stream("GET", f"/api/v1/projects/{pid}/events/stream") as resp:
+                assert resp.status_code == 200
+                cur_event = ""
+                for line in resp.iter_lines():
+                    if line.startswith("event: "):
+                        cur_event = line.removeprefix("event: ").strip()
+                    elif line.startswith("data: "):
+                        payload = json.loads(line.removeprefix("data: ").strip())
+                        received_events.append((cur_event, payload))
+                        if len(received_events) >= 4:
+                            break
+
+        reader_task = asyncio.create_task(asyncio.to_thread(_read_stream))
+        emitter_task = asyncio.create_task(_emit_later())
+        await asyncio.wait_for(asyncio.gather(reader_task, emitter_task), timeout=5.0)
+
+        event_names = [ev for ev, _ in received_events]
+        assert event_names == [
+            "coder_task_step",
+            "coder_task_delta",
+            "coder_task_updated",
+            "coder_task_test_completed",
+        ]

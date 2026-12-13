@@ -578,7 +578,14 @@ async def stream_project_events(
                 continue
 
             ev_type = str(notification.get("event_type", ""))
-            if ev_type in ("message_delta", "agent_queue_updated"):
+            if ev_type in (
+                "message_delta",
+                "agent_queue_updated",
+                "coder_task_step",
+                "coder_task_delta",
+                "coder_task_updated",
+                "coder_task_test_completed",
+            ):
                 data = json.dumps(notification, ensure_ascii=False)
                 yield f"event: {ev_type}\ndata: {data}\n\n"
                 continue

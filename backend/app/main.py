@@ -17,6 +17,7 @@ from app.api.automation import global_router as global_routines_router
 from app.api.automation import router as automation_router
 from app.api.browser_live import router as browser_live_router
 from app.api.channels import router as channels_router
+from app.api.coder import router as coder_router
 from app.api.conversations import router as conversations_router
 from app.api.deps import bootstrap_owner_user
 from app.api.files import router as files_router
@@ -111,6 +112,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(webhooks_router)
     app.include_router(library_router)
     app.include_router(channels_router)
+    app.include_router(coder_router)
     app.include_router(onboarding_router)
     return app
 

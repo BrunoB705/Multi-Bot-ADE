@@ -835,10 +835,7 @@ async def redirect_coding_task(
     task = await session.get(CodingTask, task_id)
     if task is None:
         raise ValueError(f"CodingTask no encontrada: {task_id}")
-    if task.status in (
-        CodingTaskStatus.DISCARDED.value,
-        CodingTaskStatus.BRANCH_PUBLISHED.value,
-    ):
+    if task.status == CodingTaskStatus.DISCARDED.value:
         raise ValueError(f"No se puede redirigir una tarea en estado '{task.status}'")
 
     clean_instruction = (instruction or "").strip()
@@ -898,10 +895,7 @@ async def handoff_coding_task(
     task = await session.get(CodingTask, task_id)
     if task is None:
         raise ValueError(f"CodingTask no encontrada: {task_id}")
-    if task.status in (
-        CodingTaskStatus.DISCARDED.value,
-        CodingTaskStatus.BRANCH_PUBLISHED.value,
-    ):
+    if task.status == CodingTaskStatus.DISCARDED.value:
         raise ValueError(f"No se puede pasar la posta de una tarea en estado '{task.status}'")
 
     target_agent = await session.get(AgentProfile, target_agent_id)
