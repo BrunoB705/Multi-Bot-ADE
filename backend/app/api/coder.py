@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -49,6 +50,7 @@ from app.runtime.coder_runtime import (
 )
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/coder", tags=["coder"])
+logger = logging.getLogger(__name__)
 
 _ACTIVE_RUN_STATUSES = (
     RunStatus.QUEUED.value,
@@ -1143,12 +1145,20 @@ async def discard_coding_task_endpoint(
         for qturn in queued_turns:
             qturn.status = "cancelled"
 
-        if task.sandbox_path:
-            await discard_task_sandbox(Path(task.sandbox_path))
-
         task.status = CodingTaskStatus.DISCARDED.value
         bus = _get_realtime_bus_from_request(request, settings)
         await _emit_task_updated_event(session, bus, task)
         await session.commit()
+
+        if task.sandbox_path:
+            try:
+                await discard_task_sandbox(Path(task.sandbox_path))
+            except OSError as exc:
+                logger.warning(
+                    "No se pudo eliminar el sandbox de la tarea descartada %s (%s): %s",
+                    task.id,
+                    task.sandbox_path,
+                    exc,
+                )
 
     return DiscardTaskOut(discarded=True)

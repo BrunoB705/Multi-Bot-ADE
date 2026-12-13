@@ -11,8 +11,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.config import Settings
-from app.domain.enums import CodingTaskStatus, CodingTestStatus
-from app.infrastructure.db.models import CodingTask, JobQueueItem
+from app.domain.enums import CodingTaskStatus, CodingTestStatus, RunStatus, RunTriggerType
+from app.infrastructure.db.models import AgentRun, CodingTask, CodingTaskTurn, JobQueueItem
 from app.runtime.coder_runtime import execute_prepare_coding_task
 
 TEST_MASTER_KEY = "o7G4c3m8r2Q5x9V1b6N0k3L7p4T8w2Z5j1H6d9F0a4E="
@@ -583,3 +583,81 @@ async def test_coder_sse_forwarding_emits_coder_events(tmp_path: Path) -> None:
             "coder_task_updated",
             "coder_task_test_completed",
         ]
+
+
+async def test_coder_api_discard_active_task_handles_sandbox_permission_error(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    host_dir = tmp_path / "host_projects"
+    _init_git_repo(host_dir / "mi-app", "main")
+    settings = _make_settings(tmp_path, host_projects_dir=host_dir)
+    app = _make_app(settings)
+
+    with TestClient(app) as client:
+        ids = _login_and_seed_project(client)
+        pid = ids["project_id"]
+
+        client.put(
+            f"/api/v1/projects/{pid}/coder/repos/config",
+            json={
+                "repo_rel_path": "mi-app",
+                "default_base_branch": "main",
+                "auto_bootstrap": False,
+            },
+        )
+        created = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks",
+            json={
+                "title": "Active Locked Task",
+                "prompt": "Correr cambios",
+                "repo_rel_path": "mi-app",
+                "agent_id": ids["cli_agent_id"],
+            },
+        ).json()
+        task_id = created["id"]
+
+        async with app.state.session_factory() as session:
+            run = AgentRun(
+                project_id=pid,
+                agent_id=ids["cli_agent_id"],
+                conversation_id=None,
+                status=RunStatus.RUNNING.value,
+                trigger_type=RunTriggerType.MANUAL_TASK.value,
+                input_json={"coding_task_id": task_id},
+            )
+            session.add(run)
+            await session.flush()
+            task = await session.get(CodingTask, task_id)
+            assert task is not None
+            task.status = CodingTaskStatus.RUNNING.value
+            task.active_run_id = run.id
+            await session.commit()
+            run_id = run.id
+
+        async def _locked_discard(_sandbox_path: Path) -> None:
+            raise PermissionError("WinError 32: el proceso tiene un archivo bloqueado")
+
+        monkeypatch.setattr("app.api.coder.discard_task_sandbox", _locked_discard)
+
+        del_res = client.delete(f"/api/v1/projects/{pid}/coder/tasks/{task_id}")
+        assert del_res.status_code == 200
+        assert del_res.json() == {"discarded": True}
+
+        async with app.state.session_factory() as session:
+            refreshed_task = await session.get(CodingTask, task_id)
+            refreshed_run = await session.get(AgentRun, run_id)
+            turns = (
+                (
+                    await session.execute(
+                        select(CodingTaskTurn).where(CodingTaskTurn.task_id == task_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert refreshed_task is not None
+            assert refreshed_task.status == CodingTaskStatus.DISCARDED.value
+            assert refreshed_task.active_run_id is None
+            assert refreshed_run is not None
+            assert refreshed_run.cancel_requested_at is not None
+            assert turns[0].status == "cancelled"
