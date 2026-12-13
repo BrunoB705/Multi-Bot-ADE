@@ -181,6 +181,24 @@ class MemoryEntrySource(StrEnum):
     AGENT_PROPOSAL = "agent_proposal"
 
 
+class CodingTaskStatus(StrEnum):
+    PREPARING = "preparing"
+    QUEUED = "queued"
+    RUNNING = "running"
+    READY_FOR_REVIEW = "ready_for_review"
+    IN_QA = "in_qa"
+    BRANCH_PUBLISHED = "branch_published"
+    FAILED = "failed"
+    DISCARDED = "discarded"
+
+
+class CodingTestStatus(StrEnum):
+    NONE = "none"
+    RUNNING = "running"
+    PASSED = "passed"
+    FAILED = "failed"
+
+
 VALID_RUN_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     RunStatus.QUEUED: {RunStatus.RUNNING, RunStatus.CANCELLED},
     RunStatus.RUNNING: {

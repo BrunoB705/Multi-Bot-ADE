@@ -20,6 +20,8 @@ from app.core.security import generate_uuidv7
 from app.domain.enums import (
     ApprovalStatus,
     BoardNoteKind,
+    CodingTaskStatus,
+    CodingTestStatus,
     ConversationChatMode,
     ConversationType,
     JobStatus,
@@ -942,3 +944,101 @@ class ChannelBinding(Base, TimestampMixin):
     conversation_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
     )
+
+
+class CoderRepoConfig(Base, TimestampMixin):
+    """Preferencias por repositorio local dentro de un proyecto para Modo Coder."""
+
+    __tablename__ = "coder_repo_configs"
+    __table_args__ = (
+        UniqueConstraint("project_id", "repo_rel_path", name="uq_coder_repo_project_path"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    repo_rel_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    default_base_branch: Mapped[str] = mapped_column(
+        String(120), default="main", server_default="main", nullable=False
+    )
+    test_command: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    setup_command: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    copy_untracked_globs_json: Mapped[list[str]] = mapped_column(
+        JSON, default=lambda: [".env", ".env.local"], nullable=False
+    )
+    auto_bootstrap: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class CodingTask(Base, TimestampMixin):
+    """Tarea de código aislada en su propio clon sandbox para Modo Coder."""
+
+    __tablename__ = "coding_tasks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    initial_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    repo_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    repo_rel_path: Mapped[str] = mapped_column(String(512), nullable=False, index=True)
+    base_branch: Mapped[str] = mapped_column(String(120), default="main", nullable=False)
+    base_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    branch_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    sandbox_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default=CodingTaskStatus.PREPARING.value, nullable=False, index=True
+    )
+    current_agent_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    active_run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    provider_connection_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("provider_connections.id", ondelete="SET NULL"), nullable=True
+    )
+    model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    test_command: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    last_test_status: Mapped[str] = mapped_column(
+        String(24), default=CodingTestStatus.NONE.value, nullable=False
+    )
+    last_test_output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_test_duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    diff_stat: Mapped[str | None] = mapped_column(Text, nullable=True)
+    files_changed_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    change_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    published_branch_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bootstrap_log: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class CodingTaskTurn(Base, TimestampMixin):
+    """Turno de ejecución dentro de una CodingTask (inicial, redirección, posta o ajuste)."""
+
+    __tablename__ = "coding_task_turns"
+    __table_args__ = (
+        UniqueConstraint("task_id", "turn_index", name="uq_coding_task_turn_index"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuidv7)
+    task_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("coding_tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    turn_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    agent_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_profiles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(24), default="initial", nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
+    summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    steps_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)

@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     sandbox_root: Path = Path("./sandbox_workspace")
     github_api_base_url: str = "https://api.github.com"
 
+    # Modo Coder: raíz de repositorios locales del host y timeouts de ejecución
+    host_projects_dir: Path | None = None
+    coder_bootstrap_timeout_seconds: float = 300.0
+    coder_test_timeout_seconds: float = 180.0
+
     # Voz LiveKit (Fase 5 — opcional hasta configurar credenciales)
     livekit_url: str = "ws://localhost:7880"
     livekit_api_key: str = ""

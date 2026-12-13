@@ -28,6 +28,7 @@ services:
         required: false
     environment:
       ADE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ade}:${POSTGRES_PASSWORD:-changeme_local_only}@db:5432/${POSTGRES_DB:-mb_ade}
+      ADE_HOST_PROJECTS_DIR: /host_projects
     ports:
       - "${ADE_API_PORT:-8000}:8000"
     depends_on:
@@ -35,6 +36,7 @@ services:
         condition: service_healthy
     volumes:
       - ./sandbox_workspace:/app/sandbox_workspace
+      - ${ADE_HOST_PROJECTS_DIR:-./sandbox_workspace/local_repos}:/host_projects
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -55,11 +57,13 @@ services:
         required: false
     environment:
       ADE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ade}:${POSTGRES_PASSWORD:-changeme_local_only}@db:5432/${POSTGRES_DB:-mb_ade}
+      ADE_HOST_PROJECTS_DIR: /host_projects
     depends_on:
       db:
         condition: service_healthy
     volumes:
       - ./sandbox_workspace:/app/sandbox_workspace
+      - ${ADE_HOST_PROJECTS_DIR:-./sandbox_workspace/local_repos}:/host_projects
       - ade_opencode_data:/root/.local/share/opencode
       - ade_gemini_data:/root/.gemini
       - ade_claude_data:/root/.claude
