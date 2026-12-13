@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import subprocess
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -11,6 +14,7 @@ from app.core.security import redact_text
 from app.domain.enums import (
     CLI_PROVIDER_TYPES,
     CodingTaskStatus,
+    CodingTestStatus,
     RunStatus,
     RunTriggerType,
 )
@@ -959,3 +963,170 @@ async def handoff_coding_task(
     await _emit_task_updated(session, realtime_bus, task, turn_id=turn.id)
     await session.commit()
     return turn
+
+
+_MAX_TEST_OUTPUT_CHARS = 24_000
+_MAX_TEST_OUTPUT_BYTES = 24 * 1024
+
+
+def _decode_process_stream(data: bytes | str | None) -> str:
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data
+
+
+def _combine_process_output(
+    stdout_raw: bytes | str | None,
+    stderr_raw: bytes | str | None,
+) -> str:
+    stdout = _decode_process_stream(stdout_raw).strip()
+    stderr = _decode_process_stream(stderr_raw).strip()
+    return "\n".join(part for part in (stdout, stderr) if part).strip()
+
+
+def _truncate_test_output(text: str) -> str:
+    if not text:
+        return ""
+    if len(text) > _MAX_TEST_OUTPUT_CHARS:
+        head_len = 6_000
+        tail_len = 17_800
+        omitted = len(text) - head_len - tail_len
+        marker = f"\n\n... [{omitted} caracteres omitidos] ...\n\n"
+        text = f"{text[:head_len].rstrip()}{marker}{text[-tail_len:].lstrip()}"
+    encoded = text.encode("utf-8")
+    if len(encoded) > _MAX_TEST_OUTPUT_BYTES:
+        text = encoded[-_MAX_TEST_OUTPUT_BYTES:].decode("utf-8", errors="ignore")
+    return text[:_MAX_TEST_OUTPUT_CHARS]
+
+
+async def _emit_task_test_completed(
+    session: AsyncSession,
+    realtime_bus: RealtimeBus,
+    task: CodingTask,
+    *,
+    command: str,
+) -> None:
+    preview = task.last_test_output[-1500:] if task.last_test_output else None
+    payload: dict[str, Any] = {
+        "event_type": "coder_task_test_completed",
+        "project_id": task.project_id,
+        "task_id": task.id,
+        "test_command": command[:512],
+        "last_test_status": task.last_test_status,
+        "last_test_duration_ms": task.last_test_duration_ms,
+        "output_preview": preview,
+    }
+    await realtime_bus.notify_in_session(session, "ade_events", payload)
+
+
+async def run_coding_task_tests(
+    session: AsyncSession,
+    *,
+    task_id: str,
+    command: str | None,
+    save_as_repo_default: bool,
+    settings: Settings,
+    realtime_bus: RealtimeBus,
+) -> CodingTask:
+    """Ejecuta la suite de tests bajo demanda estrictamente dentro del sandbox de la tarea."""
+    task = await session.get(CodingTask, task_id)
+    if task is None:
+        raise ValueError(f"CodingTask no encontrada: {task_id}")
+    if task.status == CodingTaskStatus.DISCARDED.value:
+        raise ValueError("No se pueden ejecutar tests en una tarea descartada.")
+
+    raw_sandbox = (task.sandbox_path or "").strip()
+    if not raw_sandbox:
+        raise ValueError("La tarea no tiene un directorio sandbox configurado.")
+    sandbox_path = Path(raw_sandbox)
+    if not sandbox_path.exists() or not sandbox_path.is_dir():
+        raise ValueError("El directorio sandbox de la tarea no existe en disco.")
+
+    repo_cfg = (
+        await session.execute(
+            select(CoderRepoConfig).where(
+                CoderRepoConfig.project_id == task.project_id,
+                CoderRepoConfig.repo_rel_path == task.repo_rel_path,
+            )
+        )
+    ).scalar_one_or_none()
+
+    clean_arg = command.strip() if isinstance(command, str) and command.strip() else None
+    clean_task_cmd = (
+        task.test_command.strip()
+        if isinstance(task.test_command, str) and task.test_command.strip()
+        else None
+    )
+    clean_repo_cmd = (
+        repo_cfg.test_command.strip()
+        if repo_cfg is not None
+        and isinstance(repo_cfg.test_command, str)
+        and repo_cfg.test_command.strip()
+        else None
+    )
+
+    effective_command = clean_arg or clean_task_cmd or clean_repo_cmd
+    if effective_command is None:
+        _, detected_test = detect_repo_commands(sandbox_path)
+        if isinstance(detected_test, str) and detected_test.strip():
+            effective_command = detected_test.strip()
+
+    if not effective_command:
+        raise ValueError(
+            "No hay un comando de tests configurado ni detectado para esta tarea."
+        )
+
+    if clean_arg is not None or not clean_task_cmd:
+        task.test_command = effective_command
+
+    if save_as_repo_default:
+        if repo_cfg is None:
+            repo_cfg = CoderRepoConfig(
+                project_id=task.project_id,
+                repo_rel_path=task.repo_rel_path,
+                default_base_branch=task.base_branch or "main",
+                test_command=effective_command,
+            )
+            session.add(repo_cfg)
+        else:
+            repo_cfg.test_command = effective_command
+
+    task.last_test_status = CodingTestStatus.RUNNING.value
+    await session.commit()
+
+    timeout_seconds = settings.coder_test_timeout_seconds
+
+    def _exec() -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            effective_command,
+            shell=True,
+            cwd=str(sandbox_path),
+            capture_output=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+
+    started_at = time.monotonic()
+    passed = False
+    try:
+        completed = await asyncio.to_thread(_exec)
+        combined = _combine_process_output(completed.stdout, completed.stderr)
+        passed = completed.returncode == 0
+    except subprocess.TimeoutExpired as exc:
+        partial = _combine_process_output(exc.stdout, exc.stderr)
+        timeout_msg = f"Timeout: el comando superó el límite de {timeout_seconds:g}s."
+        combined = f"{partial}\n\n{timeout_msg}" if partial else timeout_msg
+
+    task.last_test_status = (
+        CodingTestStatus.PASSED.value if passed else CodingTestStatus.FAILED.value
+    )
+    task.last_test_output = _truncate_test_output(redact_text(combined))
+    task.last_test_duration_ms = max(0, int((time.monotonic() - started_at) * 1000))
+
+    await _emit_task_test_completed(
+        session, realtime_bus, task, command=effective_command
+    )
+    await session.commit()
+    return task
