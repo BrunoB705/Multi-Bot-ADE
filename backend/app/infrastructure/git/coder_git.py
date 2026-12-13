@@ -626,3 +626,225 @@ async def discard_task_sandbox(sandbox_path: Path) -> None:
         shutil.rmtree(resolved, onexc=_handle_remove_readonly)
 
     await asyncio.to_thread(_remove)
+
+
+@dataclass(slots=True)
+class LocalBranchInfo:
+    name: str
+    is_current: bool
+    is_ade_branch: bool
+    last_commit_sha: str
+    last_commit_subject: str
+
+
+@dataclass(slots=True)
+class LocalCommitInfo:
+    sha: str
+    subject: str
+    author: str
+    relative_date: str
+
+
+@dataclass(slots=True)
+class LocalRepoGitOverview:
+    current_branch: str
+    is_clean: bool
+    status_entries: list[str]
+    branches: list[LocalBranchInfo]
+    recent_commits: list[LocalCommitInfo]
+
+
+async def _ensure_repo_clean(local_root: Path, action_label: str) -> None:
+    st_res = await run_git(["status", "--porcelain"], cwd=local_root)
+    if st_res.returncode != 0:
+        raise CoderGitError(f"No se pudo verificar el estado de Git: {st_res.stderr.strip()}")
+    dirty = [ln for ln in st_res.stdout.splitlines() if ln.strip()]
+    if dirty:
+        raise CoderGitError(
+            f"Hay {len(dirty)} archivo(s) con cambios sin guardar en tu repo local. "
+            f"Guardalos o descartalos antes de {action_label}."
+        )
+
+
+async def get_local_repo_git_overview(
+    local_repo_path: Path, *, max_commits: int = 8
+) -> LocalRepoGitOverview:
+    """Devuelve estado actual, ramas locales y últimos commits de un repositorio local."""
+    local_root = local_repo_path.resolve()
+    if not local_root.exists() or not (local_root / ".git").exists():
+        raise CoderGitError("El repositorio Git local no existe en disco.")
+
+    current_branch = await detect_current_branch(local_root)
+
+    status_res = await run_git(["status", "--short"], cwd=local_root)
+    status_entries = [
+        ln.rstrip() for ln in status_res.stdout.splitlines() if ln.strip()
+    ][:100]
+    is_clean = len(status_entries) == 0
+
+    branch_res = await run_git(
+        [
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)%09%(objectname:short)%09%(subject)",
+            "refs/heads",
+        ],
+        cwd=local_root,
+    )
+    branches: list[LocalBranchInfo] = []
+    if branch_res.returncode == 0:
+        for line in branch_res.stdout.splitlines():
+            if not line.strip():
+                continue
+            parts = line.split("\t", 2)
+            name = parts[0].strip()
+            sha = parts[1].strip() if len(parts) > 1 else ""
+            subj = parts[2].strip() if len(parts) > 2 else ""
+            branches.append(
+                LocalBranchInfo(
+                    name=name,
+                    is_current=(name == current_branch),
+                    is_ade_branch=name.startswith("ade/"),
+                    last_commit_sha=sha,
+                    last_commit_subject=subj[:140],
+                )
+            )
+    # Orden: rama actual primero, luego ramas ade/*, luego el resto (ya ordenadas por fecha)
+    branches.sort(key=lambda b: (not b.is_current, not b.is_ade_branch))
+
+    log_res = await run_git(
+        [
+            "log",
+            f"-n{max(1, min(max_commits, 20))}",
+            "--pretty=format:%h%x09%s%x09%an%x09%cr",
+        ],
+        cwd=local_root,
+    )
+    recent_commits: list[LocalCommitInfo] = []
+    if log_res.returncode == 0:
+        for line in log_res.stdout.splitlines():
+            if not line.strip():
+                continue
+            parts = line.split("\t", 3)
+            recent_commits.append(
+                LocalCommitInfo(
+                    sha=parts[0].strip(),
+                    subject=(parts[1].strip() if len(parts) > 1 else "")[:140],
+                    author=(parts[2].strip() if len(parts) > 2 else "")[:80],
+                    relative_date=(parts[3].strip() if len(parts) > 3 else "")[:60],
+                )
+            )
+
+    return LocalRepoGitOverview(
+        current_branch=current_branch,
+        is_clean=is_clean,
+        status_entries=status_entries,
+        branches=branches,
+        recent_commits=recent_commits,
+    )
+
+
+async def checkout_local_branch(local_repo_path: Path, branch_name: str) -> str:
+    """Cambia la rama activa del repo local si el árbol de trabajo está limpio."""
+    local_root = local_repo_path.resolve()
+    clean_branch = await _validate_branch_name(branch_name, cwd=local_root)
+    if not await _branch_exists_in_repo(local_root, clean_branch):
+        raise CoderGitError(f"La rama '{clean_branch}' no existe en el repositorio local.")
+    current = await detect_current_branch(local_root)
+    if current == clean_branch:
+        return clean_branch
+    await _ensure_repo_clean(local_root, "cambiar de rama")
+    res = await run_git(["checkout", clean_branch], cwd=local_root)
+    if res.returncode != 0:
+        err = res.stderr.strip() or res.stdout.strip()
+        raise CoderGitError(f"No se pudo cambiar a la rama '{clean_branch}': {err}")
+    return clean_branch
+
+
+async def merge_local_branch(
+    local_repo_path: Path,
+    *,
+    source_branch: str,
+    target_branch: str | None = None,
+) -> str:
+    """Mergea `source_branch` en `target_branch` (o actual), abortando si hay conflictos."""
+    local_root = local_repo_path.resolve()
+    clean_source = await _validate_branch_name(source_branch, cwd=local_root)
+    if not await _branch_exists_in_repo(local_root, clean_source):
+        raise CoderGitError(f"La rama origen '{clean_source}' no existe en el repositorio local.")
+
+    current = await detect_current_branch(local_root)
+    clean_target = (
+        await _validate_branch_name(target_branch, cwd=local_root)
+        if target_branch and target_branch.strip()
+        else current
+    )
+    if clean_source == clean_target:
+        raise CoderGitError("La rama origen y la rama destino no pueden ser la misma.")
+    if not await _branch_exists_in_repo(local_root, clean_target):
+        raise CoderGitError(f"La rama destino '{clean_target}' no existe en el repositorio local.")
+
+    await _ensure_repo_clean(local_root, f"mergear '{clean_source}' en '{clean_target}'")
+
+    if current != clean_target:
+        co = await run_git(["checkout", clean_target], cwd=local_root)
+        if co.returncode != 0:
+            err = co.stderr.strip() or co.stdout.strip()
+            raise CoderGitError(f"No se pudo cambiar a '{clean_target}': {err}")
+
+    merge_res = await run_git(
+        [
+            "merge",
+            "--no-ff",
+            "-m",
+            f"Merge branch '{clean_source}' into {clean_target}",
+            clean_source,
+        ],
+        cwd=local_root,
+    )
+    if merge_res.returncode != 0:
+        await run_git(["merge", "--abort"], cwd=local_root)
+        detail = (merge_res.stderr.strip() or merge_res.stdout.strip())[:400]
+        raise CoderGitError(
+            f"El merge de '{clean_source}' en '{clean_target}' tuvo conflictos y fue abortado "
+            f"para proteger tu repositorio local: {detail}"
+        )
+    summary = merge_res.stdout.strip() or f"Merge completado: '{clean_source}' -> '{clean_target}'"
+    return summary[:500]
+
+
+async def pull_local_repo(local_repo_path: Path) -> str:
+    """Ejecuta un `git pull --ff-only` seguro sobre el repo local si está limpio."""
+    local_root = local_repo_path.resolve()
+    await _ensure_repo_clean(local_root, "hacer pull")
+    res = await run_git(["pull", "--ff-only"], cwd=local_root, timeout_seconds=60.0)
+    if res.returncode != 0:
+        err = res.stderr.strip() or res.stdout.strip()
+        raise CoderGitError(f"No se pudo hacer pull (--ff-only): {err}")
+    return (res.stdout.strip() or "Repositorio actualizado.")[:500]
+
+
+async def delete_local_ade_branch(
+    local_repo_path: Path, branch_name: str, *, force: bool = False
+) -> str:
+    """Elimina una rama `ade/*` del repo local (nunca la rama activa ni ramas fuera de `ade/`)."""
+    local_root = local_repo_path.resolve()
+    clean_branch = await _validate_branch_name(branch_name, cwd=local_root)
+    if not clean_branch.startswith("ade/"):
+        raise CoderGitError(
+            "Por seguridad, desde aquí solo se pueden borrar ramas creadas por el ADE (`ade/*`)."
+        )
+    current = await detect_current_branch(local_root)
+    if current == clean_branch:
+        raise CoderGitError(
+            f"No podés borrar la rama '{clean_branch}' porque estás parado en ella."
+        )
+    if not await _branch_exists_in_repo(local_root, clean_branch):
+        raise CoderGitError(f"La rama '{clean_branch}' no existe en el repositorio local.")
+
+    flag = "-D" if force else "-d"
+    res = await run_git(["branch", flag, clean_branch], cwd=local_root)
+    if res.returncode != 0:
+        err = res.stderr.strip() or res.stdout.strip()
+        raise CoderGitError(f"No se pudo borrar la rama '{clean_branch}': {err}")
+    return clean_branch

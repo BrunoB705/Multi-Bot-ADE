@@ -2,6 +2,7 @@
 
 import {
   FolderGit2,
+  GitBranch,
   Loader2,
   PanelRight,
   Plus,
@@ -24,6 +25,7 @@ interface CoderTopBarProps {
   counters: { running: number; ready: number; inQa: number };
   rightCollapsed: boolean;
   onExpandRight: () => void;
+  onOpenLocalGit: () => void;
   onNewTask: () => void;
 }
 
@@ -38,6 +40,7 @@ export function CoderTopBar({
   counters,
   rightCollapsed,
   onExpandRight,
+  onOpenLocalGit,
   onNewTask,
 }: CoderTopBarProps) {
   const activeRepo = repos.find((r) => r.rel_path === selectedRepoRelPath) ?? null;
@@ -122,19 +125,36 @@ export function CoderTopBar({
             </button>
 
             {activeRepo && (
-              <button
-                type="button"
-                onClick={() => setShowRepoConfig((v) => !v)}
-                title="Configurar comandos de setup y tests del repo"
-                aria-label="Configurar repositorio"
-                className={`rounded-xl border p-1.5 transition-colors cursor-pointer ${
-                  showRepoConfig
-                    ? "border-accent bg-accent/15 text-accent"
-                    : "border-border-strong bg-elevated text-muted hover:text-foreground"
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onOpenLocalGit}
+                  title="Ver estado, ramas, checkout, merge y pull de este repositorio local"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-elevated px-2.5 py-1.5 text-xs font-medium text-foreground hover:border-accent cursor-pointer"
+                >
+                  <GitBranch className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                  <span>Git local</span>
+                  {!activeRepo.is_clean && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-amber-400"
+                      title="Hay cambios locales sin guardar"
+                    />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowRepoConfig((v) => !v)}
+                  title="Configurar comandos de setup y tests del repo"
+                  aria-label="Configurar repositorio"
+                  className={`rounded-xl border p-1.5 transition-colors cursor-pointer ${
+                    showRepoConfig
+                      ? "border-accent bg-accent/15 text-accent"
+                      : "border-border-strong bg-elevated text-muted hover:text-foreground"
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </>
             )}
           </div>
         )}

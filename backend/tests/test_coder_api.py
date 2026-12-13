@@ -767,3 +767,72 @@ async def test_coder_api_allows_shared_cli_provider_from_another_owned_project(
         assert created.json()["provider_connection_id"] == ids["cli_provider_id"]
 
 
+async def test_coder_api_local_git_overview_checkout_merge_and_delete(tmp_path: Path) -> None:
+    host_dir = tmp_path / "host_projects"
+    repo_dir = _init_git_repo(host_dir / "mi-app")
+    # Crear una rama ade/demo con un commit adicional
+    subprocess.run(["git", "checkout", "-b", "ade/demo"], cwd=repo_dir, check=True)
+    (repo_dir / "feature.txt").write_text("hola mundo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "feature.txt"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "feat: agregar feature"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "checkout", "main"], cwd=repo_dir, check=True)
+
+    settings = _make_settings(tmp_path, host_projects_dir=host_dir)
+    app = _make_app(settings)
+
+    with TestClient(app) as client:
+        ids = _login_and_seed_project(client)
+        pid = ids["project_id"]
+
+        ov = client.get(
+            f"/api/v1/projects/{pid}/coder/repos/git-overview",
+            params={"repo_rel_path": "mi-app"},
+        )
+        assert ov.status_code == 200, ov.text
+        ov_data = ov.json()
+        assert ov_data["current_branch"] == "main"
+        assert ov_data["is_clean"] is True
+        branch_names = [b["name"] for b in ov_data["branches"]]
+        assert "main" in branch_names and "ade/demo" in branch_names
+        assert len(ov_data["recent_commits"]) >= 1
+
+        # Bloquear borrado de main
+        del_main = client.post(
+            f"/api/v1/projects/{pid}/coder/repos/git/delete-branch",
+            json={"repo_rel_path": "mi-app", "branch_name": "main"},
+        )
+        assert del_main.status_code == 400
+
+        # Checkout ade/demo
+        co = client.post(
+            f"/api/v1/projects/{pid}/coder/repos/git/checkout",
+            json={"repo_rel_path": "mi-app", "branch_name": "ade/demo"},
+        )
+        assert co.status_code == 200, co.text
+        assert co.json()["overview"]["current_branch"] == "ade/demo"
+
+        # Volver a main y mergear ade/demo explícitamente
+        co_main = client.post(
+            f"/api/v1/projects/{pid}/coder/repos/git/checkout",
+            json={"repo_rel_path": "mi-app", "branch_name": "main"},
+        )
+        assert co_main.status_code == 200
+
+        merged = client.post(
+            f"/api/v1/projects/{pid}/coder/repos/git/merge",
+            json={"repo_rel_path": "mi-app", "source_branch": "ade/demo"},
+        )
+        assert merged.status_code == 200, merged.text
+        assert (repo_dir / "feature.txt").exists()
+
+        # Borrar ade/demo ya mergeada
+        deleted = client.post(
+            f"/api/v1/projects/{pid}/coder/repos/git/delete-branch",
+            json={"repo_rel_path": "mi-app", "branch_name": "ade/demo"},
+        )
+        assert deleted.status_code == 200, deleted.text
+        remaining = [b["name"] for b in deleted.json()["overview"]["branches"]]
+        assert "ade/demo" not in remaining
+
+
+

@@ -950,6 +950,36 @@ export interface DiscardCodingTaskResponse {
   discarded: boolean;
 }
 
+export interface LocalBranchItem {
+  name: string;
+  is_current: boolean;
+  is_ade_branch: boolean;
+  last_commit_sha: string;
+  last_commit_subject: string;
+}
+
+export interface LocalCommitItem {
+  sha: string;
+  subject: string;
+  author: string;
+  relative_date: string;
+}
+
+export interface LocalRepoGitOverview {
+  repo_rel_path: string;
+  current_branch: string;
+  is_clean: boolean;
+  status_entries: string[];
+  branches: LocalBranchItem[];
+  recent_commits: LocalCommitItem[];
+}
+
+export interface GitActionResult {
+  ok: boolean;
+  message: string;
+  overview: LocalRepoGitOverview;
+}
+
 /**
  * Publishes the task sandbox branch to the local repository, preserving the 409
  * branch-collision payload (including `suggested_branch_name`) instead of

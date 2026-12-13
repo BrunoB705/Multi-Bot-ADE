@@ -32,11 +32,16 @@ from app.infrastructure.git.coder_git import (
     _get_protected_branch_names,
     _is_unsafe_relative_input,
     _validate_branch_name,
+    checkout_local_branch,
+    delete_local_ade_branch,
     detect_repo_commands,
     discard_task_sandbox,
     discover_local_repos,
+    get_local_repo_git_overview,
     inspect_sandbox_diff,
+    merge_local_branch,
     publish_sandbox_branch,
+    pull_local_repo,
     resolve_safe_local_repo,
     slugify_branch_name,
 )
@@ -640,6 +645,192 @@ async def upsert_repo_config(
     await session.commit()
     await session.refresh(cfg)
     return _serialize_repo_config(cfg)
+
+
+class LocalBranchOut(BaseModel):
+    name: str
+    is_current: bool
+    is_ade_branch: bool
+    last_commit_sha: str
+    last_commit_subject: str
+
+
+class LocalCommitOut(BaseModel):
+    sha: str
+    subject: str
+    author: str
+    relative_date: str
+
+
+class LocalRepoGitOverviewOut(BaseModel):
+    repo_rel_path: str
+    current_branch: str
+    is_clean: bool
+    status_entries: list[str] = Field(default_factory=list)
+    branches: list[LocalBranchOut] = Field(default_factory=list)
+    recent_commits: list[LocalCommitOut] = Field(default_factory=list)
+
+
+class GitCheckoutRequest(BaseModel):
+    repo_rel_path: str = Field(min_length=1, max_length=512)
+    branch_name: str = Field(min_length=1, max_length=160)
+
+
+class GitMergeRequest(BaseModel):
+    repo_rel_path: str = Field(min_length=1, max_length=512)
+    source_branch: str = Field(min_length=1, max_length=160)
+    target_branch: str | None = Field(default=None, max_length=160)
+
+
+class GitPullRequest(BaseModel):
+    repo_rel_path: str = Field(min_length=1, max_length=512)
+
+
+class GitDeleteBranchRequest(BaseModel):
+    repo_rel_path: str = Field(min_length=1, max_length=512)
+    branch_name: str = Field(min_length=1, max_length=160)
+    force: bool = False
+
+
+class GitActionResultOut(BaseModel):
+    ok: bool = True
+    message: str
+    overview: LocalRepoGitOverviewOut
+
+
+async def _build_git_overview_out(
+    local_repo_path: Path, normalized_rel_path: str
+) -> LocalRepoGitOverviewOut:
+    ov = await get_local_repo_git_overview(local_repo_path)
+    return LocalRepoGitOverviewOut(
+        repo_rel_path=normalized_rel_path,
+        current_branch=ov.current_branch,
+        is_clean=ov.is_clean,
+        status_entries=ov.status_entries,
+        branches=[
+            LocalBranchOut(
+                name=b.name,
+                is_current=b.is_current,
+                is_ade_branch=b.is_ade_branch,
+                last_commit_sha=b.last_commit_sha,
+                last_commit_subject=b.last_commit_subject,
+            )
+            for b in ov.branches
+        ],
+        recent_commits=[
+            LocalCommitOut(
+                sha=c.sha,
+                subject=c.subject,
+                author=c.author,
+                relative_date=c.relative_date,
+            )
+            for c in ov.recent_commits
+        ],
+    )
+
+
+@router.get("/repos/git-overview", response_model=LocalRepoGitOverviewOut)
+async def get_local_repo_git_overview_endpoint(
+    project_id: str,
+    repo_rel_path: str = Query(min_length=1, max_length=512),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> LocalRepoGitOverviewOut:
+    await get_owned_project(project_id, current_user, session)
+    host_dir = _require_host_projects_dir(settings)
+    try:
+        local_repo_path = resolve_safe_local_repo(host_dir, repo_rel_path)
+        normalized = local_repo_path.relative_to(host_dir.resolve()).as_posix()
+        return await _build_git_overview_out(local_repo_path, normalized)
+    except CoderGitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/repos/git/checkout", response_model=GitActionResultOut)
+async def checkout_local_branch_endpoint(
+    project_id: str,
+    payload: GitCheckoutRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> GitActionResultOut:
+    await get_owned_project(project_id, current_user, session)
+    host_dir = _require_host_projects_dir(settings)
+    try:
+        local_repo_path = resolve_safe_local_repo(host_dir, payload.repo_rel_path)
+        normalized = local_repo_path.relative_to(host_dir.resolve()).as_posix()
+        branch = await checkout_local_branch(local_repo_path, payload.branch_name)
+        overview = await _build_git_overview_out(local_repo_path, normalized)
+    except CoderGitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return GitActionResultOut(message=f"Ahora estás en la rama '{branch}'.", overview=overview)
+
+
+@router.post("/repos/git/merge", response_model=GitActionResultOut)
+async def merge_local_branch_endpoint(
+    project_id: str,
+    payload: GitMergeRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> GitActionResultOut:
+    await get_owned_project(project_id, current_user, session)
+    host_dir = _require_host_projects_dir(settings)
+    try:
+        local_repo_path = resolve_safe_local_repo(host_dir, payload.repo_rel_path)
+        normalized = local_repo_path.relative_to(host_dir.resolve()).as_posix()
+        msg = await merge_local_branch(
+            local_repo_path,
+            source_branch=payload.source_branch,
+            target_branch=payload.target_branch,
+        )
+        overview = await _build_git_overview_out(local_repo_path, normalized)
+    except CoderGitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return GitActionResultOut(message=msg, overview=overview)
+
+
+@router.post("/repos/git/pull", response_model=GitActionResultOut)
+async def pull_local_repo_endpoint(
+    project_id: str,
+    payload: GitPullRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> GitActionResultOut:
+    await get_owned_project(project_id, current_user, session)
+    host_dir = _require_host_projects_dir(settings)
+    try:
+        local_repo_path = resolve_safe_local_repo(host_dir, payload.repo_rel_path)
+        normalized = local_repo_path.relative_to(host_dir.resolve()).as_posix()
+        msg = await pull_local_repo(local_repo_path)
+        overview = await _build_git_overview_out(local_repo_path, normalized)
+    except CoderGitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return GitActionResultOut(message=msg, overview=overview)
+
+
+@router.post("/repos/git/delete-branch", response_model=GitActionResultOut)
+async def delete_local_ade_branch_endpoint(
+    project_id: str,
+    payload: GitDeleteBranchRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> GitActionResultOut:
+    await get_owned_project(project_id, current_user, session)
+    host_dir = _require_host_projects_dir(settings)
+    try:
+        local_repo_path = resolve_safe_local_repo(host_dir, payload.repo_rel_path)
+        normalized = local_repo_path.relative_to(host_dir.resolve()).as_posix()
+        deleted = await delete_local_ade_branch(
+            local_repo_path, payload.branch_name, force=payload.force
+        )
+        overview = await _build_git_overview_out(local_repo_path, normalized)
+    except CoderGitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return GitActionResultOut(message=f"Rama '{deleted}' eliminada.", overview=overview)
 
 
 @router.get("/tasks", response_model=list[CodingTaskOut])

@@ -27,6 +27,7 @@ import {
   PublishBranchResponse,
 } from "@/lib/api";
 import { CoderDiffAndTestsPanel, CoderRightTab } from "./CoderDiffAndTestsPanel";
+import { CoderLocalGitModal } from "./CoderLocalGitModal";
 import { HandoffTaskModal, NewCodingTaskModal, PublishBranchModal } from "./CoderModals";
 import { CoderSidebarFilter, CoderTasksSidebar } from "./CoderTasksSidebar";
 import { CoderTaskTimeline } from "./CoderTaskTimeline";
@@ -98,6 +99,7 @@ export function CoderWorkspaceView({
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showLocalGitModal, setShowLocalGitModal] = useState(false);
   const [showHandoffModal, setShowHandoffModal] = useState(false);
   const [showPublishModal, setShowPublishModal] = useState(false);
 
@@ -620,6 +622,7 @@ export function CoderWorkspaceView({
         counters={counters}
         rightCollapsed={rightCollapsed}
         onExpandRight={() => setRightCollapsed(false)}
+        onOpenLocalGit={() => setShowLocalGitModal(true)}
         onNewTask={() => setShowNewModal(true)}
       />
 
@@ -714,6 +717,15 @@ export function CoderWorkspaceView({
         onClose={() => setShowPublishModal(false)}
         task={selectedTask}
         onPublish={handlePublishBranch}
+      />
+
+      <CoderLocalGitModal
+        open={showLocalGitModal}
+        projectId={projectId}
+        repo={repos.find((r) => r.rel_path === selectedRepoRelPath) ?? null}
+        onClose={() => setShowLocalGitModal(false)}
+        onRepoMutated={loadLocalRepos}
+        onError={onError}
       />
     </div>
   );
