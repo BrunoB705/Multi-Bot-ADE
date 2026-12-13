@@ -980,6 +980,13 @@ export interface GitActionResult {
   overview: LocalRepoGitOverview;
 }
 
+export interface CodingTestPreset {
+  id: string;
+  label: string;
+  command: string;
+  kind: "suite" | "file";
+}
+
 /**
  * Publishes the task sandbox branch to the local repository, preserving the 409
  * branch-collision payload (including `suggested_branch_name`) instead of

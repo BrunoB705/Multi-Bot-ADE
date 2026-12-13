@@ -15,9 +15,11 @@ import {
 import { FormEvent, useEffect, useState } from "react";
 import { BotAvatar } from "@/components/BotAvatar";
 import {
+  apiFetch,
   CodingTaskDetail,
   CodingTaskDiff,
   CodingTaskRunTestsRequestBody,
+  CodingTestPreset,
 } from "@/lib/api";
 import { CoderDiffTab } from "./CoderDiffTab";
 
@@ -54,6 +56,7 @@ function getTurnStatusLabel(status: string): { label: string; cls: string } {
 }
 
 interface CoderDiffAndTestsPanelProps {
+  projectId: string;
   task: CodingTaskDetail | null;
   diff: CodingTaskDiff | null;
   loadingDiff: boolean;
@@ -68,6 +71,7 @@ interface CoderDiffAndTestsPanelProps {
 }
 
 export function CoderDiffAndTestsPanel({
+  projectId,
   task,
   diff,
   loadingDiff,
@@ -82,6 +86,8 @@ export function CoderDiffAndTestsPanel({
 }: CoderDiffAndTestsPanelProps) {
   const [testCmdInput, setTestCmdInput] = useState("");
   const [saveAsRepoDefault, setSaveAsRepoDefault] = useState(false);
+  const [testPresets, setTestPresets] = useState<CodingTestPreset[]>([]);
+  const [loadingPresets, setLoadingPresets] = useState(false);
 
   const taskId = task?.id ?? null;
   const taskTestCmd = task?.test_command ?? "";
@@ -90,6 +96,27 @@ export function CoderDiffAndTestsPanel({
     setTestCmdInput(taskTestCmd);
     setSaveAsRepoDefault(false);
   }, [taskId, taskTestCmd]);
+
+  useEffect(() => {
+    if (!taskId || activeTab !== "tests") return;
+    let cancelled = false;
+    setLoadingPresets(true);
+    void apiFetch<CodingTestPreset[]>(
+      `/api/v1/projects/${projectId}/coder/tasks/${taskId}/test-presets`
+    )
+      .then((list) => {
+        if (!cancelled) setTestPresets(list);
+      })
+      .catch(() => {
+        if (!cancelled) setTestPresets([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPresets(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, taskId, activeTab]);
 
   const filesCount = diff?.files_changed.length ?? task?.files_changed.length ?? 0;
 
@@ -202,9 +229,51 @@ export function CoderDiffAndTestsPanel({
       ) : activeTab === "tests" ? (
         <div className="flex flex-1 min-h-0 flex-col p-3 gap-3 overflow-hidden">
           <form onSubmit={handleRunTestsSubmit} className="space-y-2 shrink-0">
-            <label htmlFor="coder-test-cmd" className="block text-[11px] font-medium text-secondary">
-              Comando de tests (corre dentro del sandbox)
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="coder-test-cmd" className="block text-[11px] font-medium text-secondary">
+                Comando de tests (corre dentro del sandbox)
+              </label>
+              {loadingPresets && (
+                <span className="text-[10px] text-muted">Detectando tests…</span>
+              )}
+            </div>
+            {testPresets.length > 0 && (
+              <select
+                aria-label="Seleccionar test del repositorio"
+                value={testPresets.some((p) => p.command === testCmdInput) ? testCmdInput : ""}
+                disabled={
+                  task.status === "discarded" || task.status === "preparing" || runningTests
+                }
+                onChange={(e) => {
+                  if (e.target.value) setTestCmdInput(e.target.value);
+                }}
+                className="w-full rounded-xl border border-border-strong bg-input px-2.5 py-1.5 text-xs text-foreground focus:border-accent disabled:opacity-50"
+              >
+                <option value="">Elegir test o suite del repositorio…</option>
+                {testPresets.some((p) => p.kind === "suite") && (
+                  <optgroup label="Suites y chequeos del proyecto">
+                    {testPresets
+                      .filter((p) => p.kind === "suite")
+                      .map((p) => (
+                        <option key={p.id} value={p.command}>
+                          {p.label}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+                {testPresets.some((p) => p.kind === "file") && (
+                  <optgroup label="Archivos de test individuales">
+                    {testPresets
+                      .filter((p) => p.kind === "file")
+                      .map((p) => (
+                        <option key={p.id} value={p.command}>
+                          {p.label}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+              </select>
+            )}
             <div className="flex items-center gap-1.5">
               <input
                 id="coder-test-cmd"

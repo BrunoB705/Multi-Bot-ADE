@@ -864,4 +864,49 @@ async def test_coder_api_local_git_overview_checkout_merge_and_delete(tmp_path: 
         assert pushed.json()["ok"] is True
 
 
+async def test_coder_api_discovers_repo_test_presets_for_task(tmp_path: Path) -> None:
+    host_dir = tmp_path / "host_projects"
+    repo_dir = _init_git_repo(host_dir / "monorepo")
+    (repo_dir / "backend" / "tests").mkdir(parents=True)
+    (repo_dir / "backend" / "pyproject.toml").write_text("[project]\nname='b'\n", encoding="utf-8")
+    (repo_dir / "backend" / "uv.lock").write_text("", encoding="utf-8")
+    (repo_dir / "backend" / "tests" / "test_auth.py").write_text(
+        "def test_ok():\n    assert True\n", encoding="utf-8"
+    )
+    (repo_dir / "frontend").mkdir(parents=True)
+    (repo_dir / "frontend" / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    (repo_dir / "frontend" / "package.json").write_text(
+        '{"name":"web","scripts":{"typecheck":"tsc --noEmit","test":"vitest run"}}',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "feat: estructura tests"], cwd=repo_dir, check=True)
+
+    settings = _make_settings(tmp_path, host_projects_dir=host_dir)
+    app = _make_app(settings)
+
+    with TestClient(app) as client:
+        ids = _login_and_seed_project(client)
+        pid = ids["project_id"]
+        created = client.post(
+            f"/api/v1/projects/{pid}/coder/tasks",
+            json={
+                "title": "Probar presets",
+                "prompt": "Revisar tests",
+                "repo_rel_path": "monorepo",
+                "agent_id": ids["cli_agent_id"],
+            },
+        )
+        assert created.status_code == 201, created.text
+        task_id = created.json()["id"]
+
+        presets_res = client.get(f"/api/v1/projects/{pid}/coder/tasks/{task_id}/test-presets")
+        assert presets_res.status_code == 200, presets_res.text
+        cmds = [p["command"] for p in presets_res.json()]
+        assert "cd backend && uv run pytest" in cmds
+        assert "cd backend && uv run pytest tests/test_auth.py" in cmds
+        assert "cd frontend && pnpm test" in cmds
+        assert "cd frontend && pnpm typecheck" in cmds
+
+
 

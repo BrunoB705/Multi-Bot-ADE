@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ from app.infrastructure.git.coder_git import (
     detect_repo_commands,
     discard_task_sandbox,
     discover_local_repos,
+    discover_repo_test_presets,
     get_local_repo_git_overview,
     inspect_sandbox_diff,
     merge_local_branch,
@@ -221,6 +223,13 @@ class CodingTaskHandoffRequest(BaseModel):
 class CodingTaskRunTestsRequest(BaseModel):
     command: str | None = Field(default=None, max_length=512)
     save_as_repo_default: bool = False
+
+
+class CodingTestPresetOut(BaseModel):
+    id: str
+    label: str
+    command: str
+    kind: str
 
 
 class PublishBranchRequest(BaseModel):
@@ -1235,6 +1244,27 @@ async def handoff_coding_task_endpoint(
 
     refreshed = await _get_project_coding_task(session, project_id=project_id, task_id=task_id)
     return await _build_task_detail(session, refreshed)
+
+
+@router.get("/tasks/{task_id}/test-presets", response_model=list[CodingTestPresetOut])
+async def list_coding_task_test_presets(
+    project_id: str,
+    task_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+) -> list[CodingTestPresetOut]:
+    await get_owned_project(project_id, current_user, session)
+    task = await _get_project_coding_task(session, project_id=project_id, task_id=task_id)
+    target_path = Path(task.sandbox_path)
+    if not target_path.exists():
+        try:
+            host_dir = _require_host_projects_dir(settings)
+            target_path = resolve_safe_local_repo(host_dir, task.repo_rel_path)
+        except (HTTPException, CoderGitError):
+            return []
+    presets = await asyncio.to_thread(discover_repo_test_presets, target_path)
+    return [CodingTestPresetOut(**item) for item in presets]
 
 
 @router.post("/tasks/{task_id}/run-tests", response_model=CodingTaskOut)

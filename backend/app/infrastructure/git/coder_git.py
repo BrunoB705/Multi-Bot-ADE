@@ -902,6 +902,212 @@ async def commit_local_changes(
     return f"Commit {short_sha} creado: {clean_msg}".strip()
 
 
+_TEST_SCAN_SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    ".next",
+    ".turbo",
+    "dist",
+    "build",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "target",
+}
+
+
+def _detect_package_scripts(pkg_dir: Path, prefix_cd: str) -> list[dict[str, str]]:
+    pkg_json = pkg_dir / "package.json"
+    if not pkg_json.is_file():
+        return []
+    try:
+        pkg = json.loads(pkg_json.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
+    if not isinstance(scripts, dict):
+        return []
+    pm = "pnpm" if (pkg_dir / "pnpm-lock.yaml").is_file() else (
+        "yarn" if (pkg_dir / "yarn.lock").is_file() else "npm"
+    )
+    presets: list[dict[str, str]] = []
+    scope = f"{pkg_dir.name}: " if prefix_cd else ""
+    for script_name, label_base in (
+        ("test", "Tests"),
+        ("test:e2e", "Tests E2E"),
+        ("typecheck", "Typecheck"),
+        ("lint", "Lint"),
+    ):
+        raw = scripts.get(script_name)
+        if not isinstance(raw, str) or not raw.strip() or "no test specified" in raw:
+            continue
+        run_verb = f"{pm} test" if (script_name == "test" and pm in ("npm", "pnpm", "yarn")) else (
+            f"{pm} run {script_name}" if pm == "npm" else f"{pm} {script_name}"
+        )
+        cmd = f"{prefix_cd}{run_verb}"
+        presets.append(
+            {
+                "id": f"suite:{cmd}",
+                "label": f"{scope}{label_base} ({run_verb})",
+                "command": cmd,
+                "kind": "suite",
+            }
+        )
+    return presets
+
+
+def _detect_python_runner(py_dir: Path) -> str | None:
+    if (py_dir / "uv.lock").is_file():
+        return "uv run pytest"
+    if (py_dir / "poetry.lock").is_file():
+        return "poetry run pytest"
+    if (py_dir / "pyproject.toml").is_file() or (py_dir / "requirements.txt").is_file():
+        return "pytest"
+    return None
+
+
+def discover_repo_test_presets(repo_path: Path, *, max_files: int = 80) -> list[dict[str, str]]:
+    """Detecta comandos de tests y archivos de test individuales dentro del repo/sandbox."""
+    root = repo_path.resolve()
+    if not root.exists():
+        return []
+
+    presets: list[dict[str, str]] = []
+    seen_cmds: set[str] = set()
+
+    def _add(item: dict[str, str]) -> None:
+        if item["command"] not in seen_cmds:
+            seen_cmds.add(item["command"])
+            presets.append(item)
+
+    # 1. Suites en raíz y subcarpetas típicas de monorepo (1 nivel)
+    candidate_dirs = [root]
+    for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if (
+            child.is_dir()
+            and not child.name.startswith(".")
+            and child.name not in _TEST_SCAN_SKIP_DIRS
+        ):
+            candidate_dirs.append(child)
+
+    py_roots: list[tuple[Path, str, str]] = []  # (dir, prefix_cd, runner)
+    for cdir in candidate_dirs:
+        rel_dir = "" if cdir == root else cdir.relative_to(root).as_posix()
+        prefix_cd = f"cd {rel_dir} && " if rel_dir else ""
+        scope = f"{rel_dir}: " if rel_dir else ""
+
+        py_runner = _detect_python_runner(cdir)
+        has_py_tests = (cdir / "tests").is_dir() or (cdir / "test").is_dir()
+        if py_runner and (cdir == root or has_py_tests):
+            py_roots.append((cdir, prefix_cd, py_runner))
+            if has_py_tests:
+                _add(
+                    {
+                        "id": f"suite:{prefix_cd}{py_runner}",
+                        "label": f"{scope}Todos los tests ({py_runner})",
+                        "command": f"{prefix_cd}{py_runner}",
+                        "kind": "suite",
+                    }
+                )
+
+        for js_item in _detect_package_scripts(cdir, prefix_cd):
+            _add(js_item)
+
+        if (cdir / "Cargo.toml").is_file():
+            _add(
+                {
+                    "id": f"suite:{prefix_cd}cargo test",
+                    "label": f"{scope}Cargo test",
+                    "command": f"{prefix_cd}cargo test",
+                    "kind": "suite",
+                }
+            )
+        if (cdir / "go.mod").is_file():
+            _add(
+                {
+                    "id": f"suite:{prefix_cd}go test ./...",
+                    "label": f"{scope}Go test",
+                    "command": f"{prefix_cd}go test ./...",
+                    "kind": "suite",
+                }
+            )
+
+    # 2. Archivos individuales de test
+    file_count = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in _TEST_SCAN_SKIP_DIRS and not d.startswith(".")
+        )
+        cur = Path(dirpath)
+        for fname in sorted(filenames):
+            if file_count >= max_files:
+                return presets
+            is_py_test = (
+                fname.endswith(".py")
+                and (fname.startswith("test_") or fname.endswith("_test.py"))
+            )
+            is_js_test = fname.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"))
+            if not is_py_test and not is_js_test:
+                continue
+
+            fpath = cur / fname
+            rel_from_root = fpath.relative_to(root).as_posix()
+
+            if is_py_test:
+                matched = next(
+                    ((d, pcd, run) for (d, pcd, run) in reversed(py_roots) if d in fpath.parents),
+                    None,
+                )
+                if matched:
+                    pdir, prefix_cd, runner = matched
+                    rel_arg = fpath.relative_to(pdir).as_posix()
+                    cmd = f"{prefix_cd}{runner} {rel_arg}"
+                else:
+                    cmd = f"pytest {rel_from_root}"
+                _add(
+                    {
+                        "id": f"file:{rel_from_root}",
+                        "label": rel_from_root,
+                        "command": cmd,
+                        "kind": "file",
+                    }
+                )
+                file_count += 1
+            elif is_js_test:
+                # Buscar package.json más cercano
+                pkg_dir = next(
+                    (
+                        p
+                        for p in [cur, *cur.parents]
+                        if (p == root or root in p.parents) and (p / "package.json").is_file()
+                    ),
+                    root,
+                )
+                rel_pkg = "" if pkg_dir == root else pkg_dir.relative_to(root).as_posix()
+                prefix_cd = f"cd {rel_pkg} && " if rel_pkg else ""
+                rel_arg = fpath.relative_to(pkg_dir).as_posix()
+                pm = "pnpm" if (pkg_dir / "pnpm-lock.yaml").is_file() else "npm"
+                cmd = (
+                    f"{prefix_cd}{pm} test {rel_arg}"
+                    if pm == "pnpm"
+                    else f"{prefix_cd}{pm} test -- {rel_arg}"
+                )
+                _add(
+                    {
+                        "id": f"file:{rel_from_root}",
+                        "label": rel_from_root,
+                        "command": cmd,
+                        "kind": "file",
+                    }
+                )
+                file_count += 1
+
+    return presets
+
+
 async def push_local_repo(local_repo_path: Path) -> str:
     """Hace `git push -u origin <rama_actual>` sin force-push sobre el repositorio local."""
     local_root = local_repo_path.resolve()

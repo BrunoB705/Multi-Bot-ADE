@@ -708,6 +708,7 @@ export function CoderWorkspaceView({
 
           {!rightCollapsed && (
             <CoderDiffAndTestsPanel
+              projectId={projectId}
               task={selectedTask}
               diff={selectedDiff}
               loadingDiff={loadingDiff}
