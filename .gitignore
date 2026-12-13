@@ -38,6 +38,8 @@ docs/PRODUCT.md
 docs/implementation-plan.md
 docs/risks-and-spikes.md
 docs/superpowers/
+.superpowers/
+.worktrees/
 docs/guia-de-uso.pdf
 multi_bot_ade_planning_brief.md
 design-system/multi-bot-ade/MASTER.md
