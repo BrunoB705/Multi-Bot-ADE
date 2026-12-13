@@ -23,6 +23,7 @@ from app.infrastructure.db.models import (
     CoderRepoConfig,
     CodingTask,
     CodingTaskTurn,
+    Project,
     ProviderConnection,
     User,
 )
@@ -433,13 +434,24 @@ async def _validate_cli_provider(
     session: AsyncSession,
     *,
     project_id: str,
+    owner_user_id: str,
     provider_connection_id: str | None,
 ) -> ProviderConnection:
     clean_id = (provider_connection_id or "").strip()
     provider = await session.get(ProviderConnection, clean_id) if clean_id else None
+    cross_project_allowed = True
+    if (
+        provider is not None
+        and provider.project_id is not None
+        and provider.project_id != project_id
+    ):
+        prov_project = await session.get(Project, provider.project_id)
+        cross_project_allowed = (
+            prov_project is not None and prov_project.owner_user_id == owner_user_id
+        )
     if (
         provider is None
-        or (provider.project_id is not None and provider.project_id != project_id)
+        or not cross_project_allowed
         or not provider.is_enabled
         or provider.provider_type not in CLI_PROVIDER_TYPES
     ):
@@ -704,7 +716,10 @@ async def create_coding_task(
         else agent.provider_connection_id
     )
     provider = await _validate_cli_provider(
-        session, project_id=project_id, provider_connection_id=effective_provider_id
+        session,
+        project_id=project_id,
+        owner_user_id=current_user.id,
+        provider_connection_id=effective_provider_id,
     )
 
     try:
@@ -905,7 +920,10 @@ async def redirect_coding_task_endpoint(
 
     if payload.provider_connection_id and payload.provider_connection_id.strip():
         await _validate_cli_provider(
-            session, project_id=project_id, provider_connection_id=payload.provider_connection_id
+            session,
+            project_id=project_id,
+            owner_user_id=current_user.id,
+            provider_connection_id=payload.provider_connection_id,
         )
 
     bus = _get_realtime_bus_from_request(request, settings)
@@ -951,7 +969,10 @@ async def handoff_coding_task_endpoint(
         else target_agent.provider_connection_id
     )
     provider = await _validate_cli_provider(
-        session, project_id=project_id, provider_connection_id=effective_provider_id
+        session,
+        project_id=project_id,
+        owner_user_id=current_user.id,
+        provider_connection_id=effective_provider_id,
     )
 
     bus = _get_realtime_bus_from_request(request, settings)

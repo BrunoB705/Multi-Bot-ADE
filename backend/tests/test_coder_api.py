@@ -723,3 +723,47 @@ async def test_coder_api_rejects_invalid_base_branch_and_active_publish(tmp_path
             )
             assert "Detené" in pub_res.json()["detail"]
 
+
+async def test_coder_api_allows_shared_cli_provider_from_another_owned_project(
+    tmp_path: Path,
+) -> None:
+    host_dir = tmp_path / "host_projects"
+    _init_git_repo(host_dir / "mi-app")
+    settings = _make_settings(tmp_path, host_projects_dir=host_dir)
+    app = _make_app(settings)
+
+    with TestClient(app) as client:
+        ids = _login_and_seed_project(client)
+        # Crear un segundo proyecto del mismo owner con un agente que reutiliza el CLI provider
+        proj_b = client.post(
+            "/api/v1/projects",
+            json={"name": "Proyecto Secundario", "description": "Comparte proveedor CLI"},
+        )
+        assert proj_b.status_code == 201
+        pid_b = proj_b.json()["id"]
+
+        agent_b = client.post(
+            f"/api/v1/projects/{pid_b}/agents",
+            json={
+                "slug": "frontend",
+                "name": "Frontend",
+                "provider_connection_id": ids["cli_provider_id"],
+                "model_id": "deepseek-v4.1-flash",
+            },
+        )
+        assert agent_b.status_code == 201
+        agent_b_id = agent_b.json()["id"]
+
+        created = client.post(
+            f"/api/v1/projects/{pid_b}/coder/tasks",
+            json={
+                "title": "Usar proveedor compartido",
+                "prompt": "Revisar pantalla",
+                "repo_rel_path": "mi-app",
+                "agent_id": agent_b_id,
+            },
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["provider_connection_id"] == ids["cli_provider_id"]
+
+
