@@ -99,6 +99,7 @@ class Settings(BaseSettings):
     opencode_cli_max_diff_block_chars: int = 2500
     opencode_cli_max_tool_output_chars: int = 800
     opencode_cli_max_delta_prompt_chars: int = 6000
+    opencode_cli_turn_timeout_seconds: float = 900.0
 
     # Gemini CLI vía ACP (`gemini --acp`). Autenticación: OAuth persistido en ~/.gemini
     # (Google AI Pro) o GEMINI_API_KEY asociada al proveedor.

@@ -570,6 +570,8 @@ async def execute_cli_provider_run(
                 if auto_approve_in_workspace
                 else ("plan" if permission_mode == "strict" else "acceptEdits")
             )
+        elif not is_codex:
+            extra_kwargs["timeout_seconds"] = settings.opencode_cli_turn_timeout_seconds
         return await adapter.run_turn(
             prompt=turn_prompt,
             cwd=workspace_path,

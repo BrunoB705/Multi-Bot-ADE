@@ -850,5 +850,18 @@ async def test_coder_api_local_git_overview_checkout_merge_and_delete(tmp_path: 
             "chore: guardar notas locales"
         )
 
+        # Push hacia un remoto bare local configurado como origin
+        bare_remote = tmp_path / "origin.git"
+        subprocess.run(["git", "init", "--bare", str(bare_remote)], check=True)
+        subprocess.run(
+            ["git", "remote", "add", "origin", str(bare_remote)], cwd=repo_dir, check=True
+        )
+        pushed = client.post(
+            f"/api/v1/projects/{pid}/coder/repos/git/push",
+            json={"repo_rel_path": "mi-app"},
+        )
+        assert pushed.status_code == 200, pushed.text
+        assert pushed.json()["ok"] is True
+
 
 

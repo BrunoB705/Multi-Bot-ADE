@@ -10,6 +10,7 @@ import {
   Loader2,
   RefreshCw,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useState } from "react";
@@ -131,6 +132,18 @@ export function CoderLocalGitModal({
     await runAction("pull", "pull", { repo_rel_path: repo.rel_path });
   }
 
+  async function handlePush() {
+    if (!repo || !overview) return;
+    const ok = await confirm({
+      title: `Hacer push de '${overview.current_branch}'`,
+      message: `Se va a subir la rama '${overview.current_branch}' al remoto origin (git push -u origin ${overview.current_branch}).`,
+      confirmLabel: "Hacer push",
+      cancelLabel: "Cancelar",
+    });
+    if (!ok) return;
+    await runAction("push", "push", { repo_rel_path: repo.rel_path });
+  }
+
   async function handleDeleteBranch(branchName: string) {
     if (!repo) return;
     const ok = await confirm({
@@ -197,6 +210,20 @@ export function CoderLocalGitModal({
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               <span>Pull</span>
+            </button>
+            <button
+              type="button"
+              disabled={loading || busyAction !== null || !overview}
+              onClick={() => void handlePush()}
+              title="Subir commits de la rama actual al remoto (git push -u origin)"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-elevated px-2.5 py-1.5 text-xs font-medium text-foreground hover:border-accent disabled:opacity-40 cursor-pointer"
+            >
+              {busyAction === "push" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>Push</span>
             </button>
             <button
               type="button"

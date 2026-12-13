@@ -264,7 +264,7 @@ class _FakeOpenCodeCliAdapter(OpenCodeCliAdapter):
         external_session_id: str | None = None,
         conversation_id: str | None = None,
         reasoning_effort: str | None = None,
-        timeout_seconds: float = 240.0,
+        timeout_seconds: float = 900.0,
         cancel_poll_interval_seconds: float = 0.4,
         should_cancel: Any = None,
         on_text_delta: Any = None,

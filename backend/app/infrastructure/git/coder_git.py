@@ -894,3 +894,27 @@ async def commit_local_changes(
     sha_res = await run_git(["rev-parse", "--short", "HEAD"], cwd=local_root)
     short_sha = sha_res.stdout.strip() if sha_res.returncode == 0 else ""
     return f"Commit {short_sha} creado: {clean_msg}".strip()
+
+
+async def push_local_repo(local_repo_path: Path) -> str:
+    """Hace `git push -u origin <rama_actual>` sin force-push sobre el repositorio local."""
+    local_root = local_repo_path.resolve()
+    if not local_root.exists() or not (local_root / ".git").exists():
+        raise CoderGitError("El repositorio Git local no existe en disco.")
+
+    remote_res = await run_git(["remote", "get-url", "origin"], cwd=local_root)
+    if remote_res.returncode != 0 or not remote_res.stdout.strip():
+        raise CoderGitError("Este repositorio local no tiene configurado un remoto `origin`.")
+
+    current = await detect_current_branch(local_root)
+    push_res = await run_git(
+        ["push", "-u", "origin", current],
+        cwd=local_root,
+        timeout_seconds=60.0,
+    )
+    if push_res.returncode != 0:
+        err = push_res.stderr.strip() or push_res.stdout.strip()
+        raise CoderGitError(f"No se pudo hacer push de '{current}' a origin: {err}")
+
+    out = push_res.stdout.strip() or push_res.stderr.strip()
+    return (out or f"Push de '{current}' a origin completado.")[:500]
