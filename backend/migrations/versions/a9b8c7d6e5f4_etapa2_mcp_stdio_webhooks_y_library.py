@@ -1,7 +1,7 @@
 """etapa2_mcp_stdio_webhooks_y_library
 
 Revision ID: a9b8c7d6e5f4
-Revises: f8a1b2c3d4e5
+Revises: f6a7b8c906
 Create Date: 2026-12-12 20:20:00.000000
 """
 
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "a9b8c7d6e5f4"
-down_revision: str | None = "f8a1b2c3d4e5"
+down_revision: str | None = "f6a7b8c906"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
