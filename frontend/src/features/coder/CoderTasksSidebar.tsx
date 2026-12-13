@@ -10,11 +10,21 @@ import {
   Loader2,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import {
+  CSSProperties,
+  PointerEvent as ReactPointerEvent,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { BotAvatar } from "@/components/BotAvatar";
 import { CodingTaskItem, CodingTaskStatus } from "@/lib/api";
 
 export type CoderSidebarFilter = "active" | "published" | "all";
+
+export const CODER_SIDEBAR_MIN_WIDTH = 240;
+export const CODER_SIDEBAR_MAX_WIDTH = 560;
+export const CODER_SIDEBAR_DEFAULT_WIDTH = 288;
 
 const LIVE_TICK_STATUSES: ReadonlySet<CodingTaskStatus> = new Set([
   "preparing",
@@ -105,6 +115,8 @@ interface CoderTasksSidebarProps {
   filter: CoderSidebarFilter;
   onFilterChange: (next: CoderSidebarFilter) => void;
   loading: boolean;
+  width: number;
+  onWidthChange: (nextWidth: number) => void;
 }
 
 export function CoderTasksSidebar({
@@ -114,6 +126,8 @@ export function CoderTasksSidebar({
   filter,
   onFilterChange,
   loading,
+  width,
+  onWidthChange,
 }: CoderTasksSidebarProps) {
   const hasTickingTask = useMemo(
     () => tasks.some((t) => LIVE_TICK_STATUSES.has(t.status)),
@@ -121,6 +135,42 @@ export function CoderTasksSidebar({
   );
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [isResizing, setIsResizing] = useState(false);
+
+  function handleResizeStart(e: ReactPointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = width;
+    setIsResizing(true);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+
+    const maxAllowed = Math.min(
+      CODER_SIDEBAR_MAX_WIDTH,
+      Math.max(CODER_SIDEBAR_MIN_WIDTH, window.innerWidth - 420)
+    );
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const next = Math.round(
+        Math.min(
+          maxAllowed,
+          Math.max(CODER_SIDEBAR_MIN_WIDTH, startWidth + (ev.clientX - startX))
+        )
+      );
+      onWidthChange(next);
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      setIsResizing(false);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+  }
 
   useEffect(() => {
     if (!hasTickingTask) return;
@@ -154,7 +204,11 @@ export function CoderTasksSidebar({
   }, [tasks]);
 
   return (
-    <aside className="flex h-full w-full flex-col border-b border-border-subtle bg-surface/70 lg:w-72 lg:shrink-0 lg:border-b-0 lg:border-r">
+    <aside
+      aria-label="Tareas en paralelo"
+      style={{ "--coder-sidebar-width": `${width}px` } as CSSProperties}
+      className="relative flex h-full w-full flex-col border-b border-border-subtle bg-surface/70 lg:w-[var(--coder-sidebar-width)] lg:shrink-0 lg:border-b-0 lg:border-r"
+    >
       <div className="border-b border-border-subtle px-3 py-2.5 space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
@@ -342,6 +396,32 @@ export function CoderTasksSidebar({
           })
         )}
       </div>
+
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Redimensionar panel de tareas en paralelo"
+        aria-valuemin={CODER_SIDEBAR_MIN_WIDTH}
+        aria-valuemax={CODER_SIDEBAR_MAX_WIDTH}
+        aria-valuenow={width}
+        tabIndex={0}
+        title="Arrastrá para cambiar el ancho de las tareas en paralelo"
+        onPointerDown={handleResizeStart}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+          e.preventDefault();
+          const delta = e.key === "ArrowRight" ? 16 : -16;
+          onWidthChange(
+            Math.min(
+              CODER_SIDEBAR_MAX_WIDTH,
+              Math.max(CODER_SIDEBAR_MIN_WIDTH, width + delta)
+            )
+          );
+        }}
+        className={`absolute inset-y-0 -right-1 z-20 hidden w-2 cursor-col-resize transition-colors lg:block ${
+          isResizing ? "bg-accent/50" : "hover:bg-accent/30 focus-visible:bg-accent/40"
+        }`}
+      />
     </aside>
   );
 }

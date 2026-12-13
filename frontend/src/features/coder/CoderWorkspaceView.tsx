@@ -28,7 +28,13 @@ import {
 } from "@/lib/api";
 import { CoderDiffAndTestsPanel, CoderRightTab } from "./CoderDiffAndTestsPanel";
 import { HandoffTaskModal, NewCodingTaskModal, PublishBranchModal } from "./CoderModals";
-import { CoderSidebarFilter, CoderTasksSidebar } from "./CoderTasksSidebar";
+import {
+  CODER_SIDEBAR_DEFAULT_WIDTH,
+  CODER_SIDEBAR_MAX_WIDTH,
+  CODER_SIDEBAR_MIN_WIDTH,
+  CoderSidebarFilter,
+  CoderTasksSidebar,
+} from "./CoderTasksSidebar";
 import { CoderTaskTimeline } from "./CoderTaskTimeline";
 import { CoderEmptyReposState, CoderTopBar } from "./CoderTopBar";
 
@@ -36,6 +42,8 @@ export interface CoderSseEvent {
   type: string;
   payload: Record<string, unknown>;
 }
+
+const STORAGE_CODER_SIDEBAR_WIDTH = "ade:coder:tasksSidebarWidth";
 
 export interface CoderWorkspaceViewProps {
   projectId: string;
@@ -77,6 +85,8 @@ export function CoderWorkspaceView({
   const [tasks, setTasks] = useState<CodingTaskItem[]>([]);
   const [loadingTasks, setLoadingTasks] = useState(false);
   const [sidebarFilter, setSidebarFilter] = useState<CoderSidebarFilter>("active");
+  const [coderSidebarWidth, setCoderSidebarWidth] = useState(CODER_SIDEBAR_DEFAULT_WIDTH);
+  const [layoutHydrated, setLayoutHydrated] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<CodingTaskDetail | null>(null);
   const [selectedDiff, setSelectedDiff] = useState<CodingTaskDiff | null>(null);
@@ -304,6 +314,33 @@ export function CoderWorkspaceView({
   loadTaskDetailRef.current = loadTaskDetail;
   const loadTaskDiffRef = useRef(loadTaskDiff);
   loadTaskDiffRef.current = loadTaskDiff;
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_CODER_SIDEBAR_WIDTH);
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (!Number.isNaN(parsed)) {
+          setCoderSidebarWidth(
+            Math.min(CODER_SIDEBAR_MAX_WIDTH, Math.max(CODER_SIDEBAR_MIN_WIDTH, parsed))
+          );
+        }
+      }
+    } catch {
+      // Ignorar si storage está bloqueado
+    } finally {
+      setLayoutHydrated(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!layoutHydrated) return;
+    try {
+      localStorage.setItem(STORAGE_CODER_SIDEBAR_WIDTH, String(coderSidebarWidth));
+    } catch {
+      // Ignorar errores de cuota
+    }
+  }, [layoutHydrated, coderSidebarWidth]);
 
   useEffect(() => {
     modelsCacheRef.current = {};
@@ -645,6 +682,8 @@ export function CoderWorkspaceView({
             filter={sidebarFilter}
             onFilterChange={setSidebarFilter}
             loading={loadingTasks}
+            width={coderSidebarWidth}
+            onWidthChange={setCoderSidebarWidth}
           />
 
           <CoderTaskTimeline
