@@ -211,10 +211,10 @@ export function CoderLocalGitModal({
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           {feedback && (
             <div
-              className={`rounded-xl border px-3 py-2 text-xs ${
+              className={`rounded-xl border px-3 py-2 text-xs font-medium ${
                 feedback.kind === "ok"
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                  : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                  ? "border-emerald-600/35 bg-emerald-500/12 text-emerald-800 dark:border-emerald-500/40 dark:text-emerald-300"
+                  : "border-rose-600/35 bg-rose-500/12 text-rose-800 dark:border-rose-500/40 dark:text-rose-300"
               }`}
             >
               {feedback.text}
@@ -240,12 +240,12 @@ export function CoderLocalGitModal({
                     </code>
                   </div>
                   {overview.is_clean ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-600/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:border-emerald-500/35 dark:text-emerald-300">
                       <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                       Árbol limpio
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-400">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-600/35 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 dark:border-amber-500/35 dark:text-amber-300">
                       <AlertTriangle className="h-3 w-3" aria-hidden="true" />
                       {overview.status_entries.length} cambio(s) sin guardar
                     </span>
@@ -285,7 +285,7 @@ export function CoderLocalGitModal({
                             </span>
                           )}
                           {b.is_ade_branch && (
-                            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
                               ADE
                             </span>
                           )}
@@ -321,7 +321,7 @@ export function CoderLocalGitModal({
                                 : "Guardá o descartá tus cambios locales antes de mergear"
                             }
                             onClick={() => void handleMerge(b.name)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-600/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer dark:border-emerald-500/40 dark:text-emerald-300"
                           >
                             <GitMerge className="h-3 w-3" aria-hidden="true" />
                             <span>
@@ -338,7 +338,7 @@ export function CoderLocalGitModal({
                               title={`Borrar rama ${b.name}`}
                               aria-label={`Borrar rama ${b.name}`}
                               onClick={() => void handleDeleteBranch(b.name)}
-                              className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20 disabled:opacity-40 cursor-pointer"
+                              className="rounded-lg border border-rose-600/35 bg-rose-500/10 p-1.5 text-rose-700 hover:bg-rose-500/20 disabled:opacity-40 cursor-pointer dark:border-rose-500/35 dark:text-rose-300"
                             >
                               <Trash2 className="h-3 w-3" aria-hidden="true" />
                             </button>
