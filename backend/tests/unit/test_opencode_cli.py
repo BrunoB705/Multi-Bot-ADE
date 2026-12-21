@@ -135,14 +135,16 @@ def test_opencode_config_and_jsonl_event_parsers() -> None:
 async def test_opencode_cli_adapter_passes_variant_streams_tools_and_cancels(
     tmp_path: Path,
 ) -> None:
-    # 1. Verifica --variant, OPENCODE_CONFIG_CONTENT, streaming de texto y on_tool_event en vivo
+    # 1. Verifica --model provider/model#variant, --server, streaming de texto y on_tool_event
     script_ok = r"""
 import json, os, sys
 argv = sys.argv[1:]
 cfg = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{}"))
-assert "--variant" in argv
-idx = argv.index("--variant")
-assert argv[idx + 1] == "medium"
+assert "--variant" not in argv
+assert "--attach" not in argv
+assert "--model" in argv
+idx = argv.index("--model")
+assert argv[idx + 1] == "ade/mimo-v2.6-flash#medium"
 m_cfg = cfg["provider"]["ade"]["models"]["mimo-v2.6-flash"]
 assert m_cfg["options"]["reasoningEffort"] == "medium"
 

@@ -475,12 +475,11 @@ class OpenCodeCliAdapter:
                 config_json=config_json,
             )
 
+        effective_model = f"{cli_model}#{clean_effort}" if clean_effort else cli_model
         cmd = [self._binary, "run"]
         if server_url:
-            cmd.extend(["--attach", server_url])
-        cmd.extend(["--format", "json", "--model", cli_model])
-        if clean_effort:
-            cmd.extend(["--variant", clean_effort])
+            cmd.extend(["--server", server_url])
+        cmd.extend(["--format", "json", "--model", effective_model])
         if external_session_id:
             cmd.extend(["--session", external_session_id])
         cmd.append(prompt)
@@ -665,12 +664,14 @@ class OpenCodeCliAdapter:
         if should_cancel is not None and await should_cancel():
             raise OpenCodeCliCancelledError("Ejecución de OpenCode CLI detenida por el usuario.")
 
-        final_content = "".join(text_parts).strip() or "\n".join(fallback_plain_lines).strip()
+        structured_content = "".join(text_parts).strip()
+        final_content = structured_content or "\n".join(fallback_plain_lines).strip()
 
-        if returncode != 0 and not final_content:
+        if returncode != 0 and not structured_content:
             err_detail = (
                 "; ".join(cli_errors).strip()[:500]
                 or (stderr_text or "").strip()[:500]
+                or "\n".join(fallback_plain_lines).strip()[:500]
                 or f"exit code {returncode}"
             )
             raise OpenCodeCliError(f"OpenCode CLI falló: {err_detail}")
